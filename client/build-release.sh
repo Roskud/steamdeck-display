@@ -20,22 +20,32 @@ WORK="${WORK:-$HERE/build/deps}"
 PREFIX="$WORK/prefix"
 JOBS="$(nproc)"
 
-FFMPEG_VERSION="${FFMPEG_VERSION:-7.1.1}"
+# FFmpeg 6.1.1 is the version this exact configuration was verified with. (7.1.x does not
+# link when only the H.264 decoder is enabled: h2645_sei.o needs aom_film_grain.o.)
+FFMPEG_VERSION="${FFMPEG_VERSION:-6.1.1}"
+FFMPEG_SHA256="${FFMPEG_SHA256-8684f4b00f94b85461884c3719382f1261f0d9eb3d59640a1f4ac0873616f968}"
 SDL_VERSION="${SDL_VERSION:-2.30.9}"
+SDL_SHA256="${SDL_SHA256-}"
 
 mkdir -p "$WORK" "$PREFIX"
 
-fetch() { # url file
+fetch() { # url file [sha256]
     if [ ! -s "$2" ]; then
         echo "downloading $1"
         curl -fL --retry 3 --retry-delay 2 -o "$2.part" "$1"
         mv "$2.part" "$2"
     fi
-    echo "sha256 $(sha256sum "$2")"
+    local actual
+    actual="$(sha256sum "$2" | cut -d' ' -f1)"
+    echo "sha256 $actual  $(basename "$2")"
+    if [ -n "${3:-}" ] && [ "$actual" != "$3" ]; then
+        echo "error: $(basename "$2") does not have the expected checksum $3" >&2
+        exit 1
+    fi
 }
 
 if [ ! -f "$PREFIX/lib/libavcodec.a" ]; then
-    fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" "$WORK/ffmpeg-$FFMPEG_VERSION.tar.xz"
+    fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" "$WORK/ffmpeg-$FFMPEG_VERSION.tar.xz" "$FFMPEG_SHA256"
     rm -rf "$WORK/ffmpeg-$FFMPEG_VERSION"
     tar -C "$WORK" -xf "$WORK/ffmpeg-$FFMPEG_VERSION.tar.xz"
     (
@@ -55,7 +65,7 @@ fi
 
 if [ ! -f "$PREFIX/lib/libSDL2.a" ]; then
     fetch "https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VERSION/SDL2-$SDL_VERSION.tar.gz" \
-        "$WORK/SDL2-$SDL_VERSION.tar.gz"
+        "$WORK/SDL2-$SDL_VERSION.tar.gz" "$SDL_SHA256"
     rm -rf "$WORK/SDL2-$SDL_VERSION" "$WORK/sdl-build"
     tar -C "$WORK" -xf "$WORK/SDL2-$SDL_VERSION.tar.gz"
     cmake -S "$WORK/SDL2-$SDL_VERSION" -B "$WORK/sdl-build" -DCMAKE_BUILD_TYPE=Release \

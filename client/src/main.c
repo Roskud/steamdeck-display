@@ -56,6 +56,7 @@ static struct {
     int64_t clock_offset_us;
     uint32_t rtt_us;
     uint64_t last_rx_us;
+    int decoder_queue;
 } S;
 
 static struct {
@@ -622,6 +623,12 @@ static void draw_stats(void) {
     } else {
         snprintf(l2, sizeof(l2), "%s %.1f %s", tr(STR_DECODE), U.decode_ms, tr(STR_MS));
     }
+    if (S.decoder_queue > 0) {
+        /* Normally absent: the decoder returns every frame at once. If it holds some back,
+         * that adds whole frames of delay and is worth seeing. */
+        size_t used = strlen(l2);
+        snprintf(l2 + used, sizeof(l2) - used, "  ·  %s %d", tr(STR_BUFFER), S.decoder_queue);
+    }
     float w = fmaxf(gfx_text_width(FONT_SMALL, l1), gfx_text_width(FONT_SMALL, l2)) + 28;
     float lh = (float)gfx_line_height(FONT_SMALL);
     gfx_round_rect(g, 14, 14, w, lh * 2 + 22, 10, (SDL_Color){0, 0, 0, 170});
@@ -707,8 +714,10 @@ static void update_stats(double seconds) {
 
     if (S.conn_state == CONN_STREAMING) {
         char text[256];
-        snprintf(text, sizeof(text), "fps=%.1f\nmbit=%.2f\nlatency_ms=%.1f\ndecode_ms=%.2f\ndropped=%llu\ndecoder=%s\n",
-                 U.fps, U.mbit, S.clock_valid ? U.latency_ms : -1.0, U.decode_ms, (unsigned long long)dropped, S.decoder);
+        snprintf(text, sizeof(text),
+                 "fps=%.1f\nmbit=%.2f\nlatency_ms=%.1f\ndecode_ms=%.2f\ndropped=%llu\ndecoder=%s\nqueue=%d\n", U.fps,
+                 U.mbit, S.clock_valid ? U.latency_ms : -1.0, U.decode_ms, (unsigned long long)dropped, S.decoder,
+                 S.decoder_queue);
         net_send_text(g_net, DD_MSG_STATS, text);
     }
     if (U.show_stats) {
@@ -942,6 +951,7 @@ int main(int argc, char **argv) {
         S.clock_offset_us = g_app.clock_offset_us;
         S.rtt_us = g_app.rtt_us;
         S.last_rx_us = g_app.last_rx_us;
+        S.decoder_queue = g_app.decoder_queue;
         S.format_error = g_app.format_error;
         S.video_w = g_app.video_w;
         S.video_h = g_app.video_h;
@@ -1038,8 +1048,9 @@ int main(int argc, char **argv) {
     SDL_LockMutex(g_app.lock);
     unsigned long long received = g_app.frames_received, dropped = g_app.frames_dropped;
     SDL_UnlockMutex(g_app.lock);
-    printf("RESULT rendered=%llu received=%llu dropped=%llu decoder=%s size=%dx%d\n", (unsigned long long)U.rendered,
-           received, dropped, S.decoder[0] ? S.decoder : "none", S.video_w, S.video_h);
+    printf("RESULT rendered=%llu received=%llu dropped=%llu decoder=%s size=%dx%d queue=%d\n",
+           (unsigned long long)U.rendered, received, dropped, S.decoder[0] ? S.decoder : "none", S.video_w, S.video_h,
+           S.decoder_queue);
     fflush(stdout);
 
     net_stop(g_net);

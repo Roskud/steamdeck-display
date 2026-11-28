@@ -36,7 +36,7 @@ enum {
     STR_NO_NETWORK, STR_MENU_HINT, STR_CONNECTED_TO, STR_STARTING, STR_NO_SIGNAL, STR_LOST,
     STR_MENU_TITLE, STR_MENU_RESUME, STR_MENU_STATS_ON, STR_MENU_STATS_OFF,
     STR_MENU_DISCONNECT, STR_MENU_QUIT, STR_FPS, STR_MBIT, STR_LATENCY, STR_NETWORK,
-    STR_DECODE, STR_MS, STR_UNSUPPORTED, STR_COUNT
+    STR_DECODE, STR_MS, STR_UNSUPPORTED, STR_BUFFER, STR_COUNT
 };
 enum { LANG_EN = 0, LANG_RU = 1 };
 extern int g_lang;
@@ -73,6 +73,7 @@ typedef struct App {
     uint32_t rtt_us;
     uint64_t frames_received, frames_dropped, bytes_received, decode_us_total, frames_decoded;
     uint64_t last_rx_us; /* when the host was last heard from (frames or pings) */
+    int decoder_queue;   /* frames the decoder is holding back; should stay 0 */
     bool format_error;
 } App;
 

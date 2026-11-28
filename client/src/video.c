@@ -104,6 +104,7 @@ static int open_decoder(Video *v) {
     }
     v->ctx = ctx;
     v->errors = 0;
+    v->packets_in = v->frames_out = 0;
     return 0;
 }
 
@@ -158,11 +159,13 @@ int video_decode(Video *v, const uint8_t *data, int size, bool keyframe, bool wa
         return -1;
     }
 
+    v->packets_in++;
     int result = 0;
     while (avcodec_receive_frame(v->ctx, v->frame) >= 0) {
         bool hw = v->frame->format == AV_PIX_FMT_VAAPI;
         v->hw_in_use = hw;
         v->errors = 0;
+        v->frames_out++;
         if (want_output) {
             AVFrame *o = av_frame_alloc();
             int err = o ? 0 : -1;

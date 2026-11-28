@@ -335,6 +335,7 @@ static void handle_video_frame(Net *n, const uint8_t *p, size_t len, int flags, 
     if (bad_format) {
         a->format_error = true;
     }
+    a->decoder_queue = (int)(n->video->packets_in - n->video->frames_out);
     if (out) {
         if (a->pending) {
             av_frame_free(&a->pending);

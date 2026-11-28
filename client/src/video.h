@@ -21,6 +21,7 @@ typedef struct Video {
     int extradata_len;
     int width, height;
     int errors; /* consecutive decode errors */
+    uint64_t packets_in, frames_out; /* their difference is what the decoder is holding back */
 } Video;
 
 int video_init(Video *v, int pref);

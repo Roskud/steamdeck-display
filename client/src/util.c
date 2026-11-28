@@ -187,6 +187,7 @@ static const char *const strings[STR_COUNT][2] = {
     [STR_DECODE] = {"decode", "декод."},
     [STR_MS] = {"ms", "мс"},
     [STR_UNSUPPORTED] = {"Unsupported video format", "Неподдерживаемый формат видео"},
+    [STR_BUFFER] = {"decoder buffer", "буфер декодера"},
 };
 
 const char *tr(int id) {
