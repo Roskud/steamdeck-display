@@ -1,30 +1,15 @@
-# DeckDisplay 🎮🖥️
+# DeckDisplay
 
-**DeckDisplay** — это высокопроизводительное решение с открытым исходным кодом, превращающее ваш **Steam Deck** в быстрый проводной второй монитор для ПК по кабелю USB-C.
+**DeckDisplay** превращает Steam Deck во второй монитор для ПК с Windows — по Wi‑Fi, локальной сети или USB‑кабелю, с сенсорным вводом.
 
-[English Version](README_EN.md)
+> ⚙️ Идёт полная переработка проекта (версия 2.0): старый прототип удалён, новый код добавляется по частям.
+> Подробная инструкция по установке появится здесь, как только будут готовы обе половины программы.
 
----
+Что уже есть в репозитории:
 
-## 🚀 Установка
+| Каталог | Что это |
+|---|---|
+| `client/` | Клиент для Steam Deck (C, SDL2 + FFmpeg): принимает и показывает картинку, передаёт касания |
+| `host/` | Программа для Windows (в работе) |
 
-### Вариант 1: Decky Loader Plugin (Рекомендуется для SteamOS)
-Самый удобный способ интеграции в систему.
-1. Установите **Decky Loader** на Steam Deck.
-2. Скачайте `DeckDisplay_Plugin.zip` из [Releases](https://github.com/Roskud/steamdeck-display/releases).
-3. Перетащите архив в папку `/home/deck/homebrew/plugins/` или используйте "USB-установку" в Decky.
-
-### Вариант 2: Портативный клиент (Без установки)
-Если не хотите устанавливать Decky:
-1. Скачайте `DeckDisplay_Static.tar.gz`.
-2. Распакуйте на Steam Deck.
-3. Запустите `launch_deckdisplay.sh`.
-
----
-
-## 💻 Для ПК (Windows)
-1. Скачайте [DeckDisplay.exe](https://github.com/Roskud/steamdeck-display/releases).
-2. Запустите и подключите Steam Deck кабелем Type-C.
-
----
-*Сделано с любовью для сообщества Steam Deck.*
+[English](README_EN.md)

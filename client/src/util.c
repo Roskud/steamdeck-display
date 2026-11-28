@@ -1,0 +1,253 @@
+/* DeckDisplay client - logging, time, host information and translations. */
+#define _GNU_SOURCE
+#include "common.h"
+
+#include <arpa/inet.h>
+#include <ctype.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+bool g_verbose = false;
+int g_lang = LANG_EN;
+
+void dd_log(const char *level, const char *fmt, ...) {
+    char line[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    struct tm tm;
+    localtime_r(&ts.tv_sec, &tm);
+    fprintf(stderr, "%02d:%02d:%02d.%03ld [%s] %s\n", tm.tm_hour, tm.tm_min, tm.tm_sec,
+            ts.tv_nsec / 1000000, level, line);
+    fflush(stderr);
+}
+
+uint64_t now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
+}
+
+void util_hostname(char *out, size_t size) {
+    if (gethostname(out, size) != 0 || out[0] == '\0') {
+        snprintf(out, size, "steamdeck");
+    }
+    out[size - 1] = '\0';
+}
+
+static bool read_first_line(const char *path, char *out, size_t size) {
+    FILE *f = fopen(path, "r");
+    if (!f) {
+        return false;
+    }
+    bool ok = fgets(out, (int)size, f) != NULL;
+    fclose(f);
+    if (ok) {
+        out[strcspn(out, "\r\n")] = '\0';
+    }
+    return ok && out[0] != '\0';
+}
+
+void util_device_model(char *out, size_t size) {
+    char product[64];
+    if (!read_first_line("/sys/class/dmi/id/product_name", product, sizeof(product))) {
+        snprintf(out, size, "Linux");
+        return;
+    }
+    /* Valve's board names: Jupiter is the LCD Steam Deck, Galileo the OLED one. */
+    if (strcmp(product, "Jupiter") == 0) {
+        snprintf(out, size, "Steam Deck LCD");
+    } else if (strcmp(product, "Galileo") == 0) {
+        snprintf(out, size, "Steam Deck OLED");
+    } else {
+        snprintf(out, size, "%s", product);
+    }
+}
+
+int util_local_addresses(char *out, size_t size) {
+    struct ifaddrs *list = NULL;
+    int count = 0;
+    size_t used = 0;
+    out[0] = '\0';
+    if (getifaddrs(&list) != 0) {
+        return 0;
+    }
+    for (struct ifaddrs *it = list; it; it = it->ifa_next) {
+        if (!it->ifa_addr || it->ifa_addr->sa_family != AF_INET) {
+            continue;
+        }
+        if (!(it->ifa_flags & IFF_UP) || (it->ifa_flags & IFF_LOOPBACK)) {
+            continue;
+        }
+        char ip[INET_ADDRSTRLEN];
+        struct sockaddr_in *sin = (struct sockaddr_in *)it->ifa_addr;
+        if (!inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip))) {
+            continue;
+        }
+        int n = snprintf(out + used, size - used, "%s%s (%s)", count ? "  ·  " : "", ip, it->ifa_name);
+        if (n < 0 || (size_t)n >= size - used) {
+            out[used] = '\0';
+            break;
+        }
+        used += (size_t)n;
+        count++;
+    }
+    freeifaddrs(list);
+    return count;
+}
+
+void util_random_hex(char *out, size_t size) {
+    static const char digits[] = "0123456789abcdef";
+    unsigned char raw[32];
+    size_t want = (size - 1) / 2;
+    if (want > sizeof(raw)) {
+        want = sizeof(raw);
+    }
+    FILE *f = fopen("/dev/urandom", "rb");
+    size_t got = f ? fread(raw, 1, want, f) : 0;
+    if (f) {
+        fclose(f);
+    }
+    if (got != want) {
+        uint64_t seed = now_us() ^ ((uint64_t)getpid() << 32);
+        for (size_t i = 0; i < want; i++) {
+            seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+            raw[i] = (unsigned char)(seed >> 56);
+        }
+    }
+    for (size_t i = 0; i < want; i++) {
+        out[i * 2] = digits[raw[i] >> 4];
+        out[i * 2 + 1] = digits[raw[i] & 15];
+    }
+    out[want * 2] = '\0';
+}
+
+bool util_kv_get(const char *text, size_t len, const char *key, char *out, size_t size) {
+    size_t klen = strlen(key);
+    size_t pos = 0;
+    while (pos < len) {
+        size_t end = pos;
+        while (end < len && text[end] != '\n') {
+            end++;
+        }
+        if (end - pos > klen && memcmp(text + pos, key, klen) == 0 && text[pos + klen] == '=') {
+            size_t vlen = end - pos - klen - 1;
+            if (vlen > 0 && text[end - 1] == '\r') {
+                vlen--;
+            }
+            if (vlen >= size) {
+                vlen = size - 1;
+            }
+            memcpy(out, text + pos + klen + 1, vlen);
+            out[vlen] = '\0';
+            return true;
+        }
+        pos = end + 1;
+    }
+    return false;
+}
+
+/* ---- translations ---------------------------------------------------------------- */
+static const char *const strings[STR_COUNT][2] = {
+    [STR_SUBTITLE] = {"Second monitor for your PC", "Второй монитор для ПК"},
+    [STR_WAITING] = {"Waiting for the computer to connect…", "Ожидание подключения компьютера…"},
+    [STR_HINT1] = {"1. Run DeckDisplay on your Windows PC.", "1. Запустите DeckDisplay на компьютере с Windows."},
+    [STR_HINT2] = {"2. The PC and this device must be on the same network (Wi-Fi, LAN or USB cable).",
+                   "2. ПК и это устройство должны быть в одной сети (Wi-Fi, LAN или USB-кабель)."},
+    [STR_HINT3] = {"3. The picture appears here automatically.", "3. Изображение появится здесь автоматически."},
+    [STR_ADDRESS] = {"Address of this device:", "Адрес этого устройства:"},
+    [STR_PORT] = {"port", "порт"},
+    [STR_NO_NETWORK] = {"no network connection", "нет подключения к сети"},
+    [STR_MENU_HINT] = {"Menu: Start + Select, or tap with three fingers",
+                       "Меню: Start + Select или касание тремя пальцами"},
+    [STR_CONNECTED_TO] = {"Connected to %s", "Подключено к %s"},
+    [STR_STARTING] = {"Starting the stream…", "Запуск трансляции…"},
+    [STR_NO_SIGNAL] = {"No signal from the PC…", "Нет сигнала от ПК…"},
+    [STR_LOST] = {"Connection closed — waiting for the computer…", "Соединение закрыто — ожидание компьютера…"},
+    [STR_MENU_TITLE] = {"Menu", "Меню"},
+    [STR_MENU_RESUME] = {"Continue", "Продолжить"},
+    [STR_MENU_STATS_ON] = {"Statistics: on", "Статистика: вкл"},
+    [STR_MENU_STATS_OFF] = {"Statistics: off", "Статистика: выкл"},
+    [STR_MENU_DISCONNECT] = {"Disconnect from the PC", "Отключиться от ПК"},
+    [STR_MENU_QUIT] = {"Quit DeckDisplay", "Выйти из DeckDisplay"},
+    [STR_FPS] = {"fps", "кадр/с"},
+    [STR_MBIT] = {"Mbit/s", "Мбит/с"},
+    [STR_LATENCY] = {"Latency", "Задержка"},
+    [STR_NETWORK] = {"network", "сеть"},
+    [STR_DECODE] = {"decode", "декод."},
+    [STR_MS] = {"ms", "мс"},
+    [STR_UNSUPPORTED] = {"Unsupported video format", "Неподдерживаемый формат видео"},
+};
+
+const char *tr(int id) {
+    if (id < 0 || id >= STR_COUNT) {
+        return "";
+    }
+    const char *s = strings[id][g_lang == LANG_RU ? 1 : 0];
+    return s ? s : "";
+}
+
+static bool starts_with_ru(const char *s) {
+    return s && tolower((unsigned char)s[0]) == 'r' && tolower((unsigned char)s[1]) == 'u';
+}
+
+/* The Steam client's own language is the best hint on SteamOS, where the system locale
+ * usually stays en_US no matter which language the user picked. */
+static bool steam_language_is_russian(void) {
+    const char *home = getenv("HOME");
+    if (!home) {
+        return false;
+    }
+    const char *paths[] = {"%s/.steam/registry.vdf", "%s/.local/share/Steam/registry.vdf"};
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        char path[512];
+        snprintf(path, sizeof(path), paths[i], home);
+        FILE *f = fopen(path, "r");
+        if (!f) {
+            continue;
+        }
+        char line[512];
+        bool found = false, russian = false;
+        while (!found && fgets(line, sizeof(line), f)) {
+            char *key = strstr(line, "\"language\"");
+            if (key) {
+                found = true;
+                russian = strstr(key + 10, "\"russian\"") != NULL;
+            }
+        }
+        fclose(f);
+        if (found) {
+            return russian;
+        }
+    }
+    return false;
+}
+
+int lang_detect(const char *override) {
+    if (override && override[0]) {
+        return starts_with_ru(override) ? LANG_RU : LANG_EN;
+    }
+    const char *vars[] = {"DECKDISPLAY_LANG", "LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"};
+    for (size_t i = 0; i < sizeof(vars) / sizeof(vars[0]); i++) {
+        const char *v = getenv(vars[i]);
+        if (v && v[0]) {
+            if (starts_with_ru(v)) {
+                return LANG_RU;
+            }
+            if (i == 0) {
+                return LANG_EN; /* an explicit DECKDISPLAY_LANG always wins */
+            }
+        }
+    }
+    return steam_language_is_russian() ? LANG_RU : LANG_EN;
+}
