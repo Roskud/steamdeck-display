@@ -27,7 +27,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libsdl2-dev \
-            libavcodec-dev libavutil-dev ffmpeg xvfb xdotool imagemagick libgl1-mesa-dri shellcheck
+            libavcodec-dev libavutil-dev ffmpeg xvfb xdotool x11-xserver-utils imagemagick libgl1-mesa-dri shellcheck
           python -m pip install --disable-pip-version-check -r tests/requirements.txt
       - name: Build the client
         run: make -C client -j"$(nproc)" CFLAGS="-O2 -g -Werror"

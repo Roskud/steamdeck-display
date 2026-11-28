@@ -104,10 +104,22 @@ class FakeClient:
 
     def bye(self, reason: str) -> None:
         self.send(P.MSG_BYE, reason.encode())
-        time.sleep(0.1)
         conn, self._conn = self._conn, None
         if conn is not None:
-            conn.close()
+            self._close_gracefully(conn)
+
+    @staticmethod
+    def _close_gracefully(conn: socket.socket) -> None:
+        """Half-close and drain before closing, like the real client: closing a socket that
+        still holds unread data resets the connection and the goodbye may never be read."""
+        try:
+            conn.shutdown(socket.SHUT_WR)
+            conn.settimeout(0.5)
+            while conn.recv(65536):
+                pass
+        except OSError:
+            pass
+        conn.close()
 
     def decode_check(self, ffmpeg: str, path: str) -> Tuple[int, int, int]:
         """Decodes the received video with ffmpeg; returns (frames, width, height)."""
@@ -159,7 +171,7 @@ class FakeClient:
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             if self.busy:
                 conn.sendall(P.pack_message(P.MSG_BYE, b"busy"))
-                conn.close()
+                self._close_gracefully(conn)
                 continue
             self._conn = conn
             self.connections += 1

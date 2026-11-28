@@ -141,8 +141,9 @@ def test_test_pattern_is_shown_with_correct_colours_and_touch_comes_back(client_
 
 
 def test_real_x11_screen_is_captured_and_mouse_and_keys_come_back(client_screen, tmp_path):
-    if shutil.which("display") is None or shutil.which("convert") is None or shutil.which("xdotool") is None:
-        pytest.skip("ImageMagick and xdotool are needed for this test")
+    needed = ("display", "convert", "xdotool", "xrandr")
+    if any(shutil.which(tool) is None for tool in needed):
+        pytest.skip("this test needs: " + ", ".join(needed))
     source = XServer(1280, 800)
     painter = None
     try:
@@ -165,9 +166,9 @@ def test_real_x11_screen_is_captured_and_mouse_and_keys_come_back(client_screen,
         if painter is not None:
             painter.terminate()
         source.close()
-    assert code == 0, log
     assert host.returncode == 0 and host_result["streamed"], host.stderr[-2000:]
     assert host_result["pipeline"].startswith("X11")
+    assert code == 0, log
 
     _w, _h, pixel = read_bmp(shot)
     # (the centre is avoided: the source screen's own mouse pointer rests there and is captured too)
