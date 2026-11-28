@@ -100,7 +100,10 @@ class InputInjector:
     def mouse_wheel(self, dx: int, dy: int) -> None: ...
     def key(self, usage: int, down: bool) -> None: ...
     def release_all(self) -> None: ...
-    def close(self) -> None: ...
+
+    def close(self) -> None:
+        """Lets go of everything still held; the injector is not used afterwards."""
+        self.release_all()
 
 
 class RecordingInjector(InputInjector):
@@ -153,6 +156,7 @@ class WindowsInjector(InputInjector):
         self._last_touch_time = 0.0
         self._warned: set = set()
         self._closed = False
+        self.counters = {"input_ok": 0, "input_rejected": 0, "touch_ok": 0, "touch_rejected": 0}
         self.touch_ready = False
         if touch_mode == "touch":
             self.touch_ready = self._init_touch()
@@ -182,9 +186,11 @@ class WindowsInjector(InputInjector):
         sent = w.user32.SendInput(len(inputs), array, w.ctypes.sizeof(w.INPUT))
         if sent != len(inputs):
             # Typically UIPI: the foreground window belongs to an elevated program.
+            self.counters["input_rejected"] += 1
             self._warn_once("sendinput", "Windows rejected simulated input (error %d). To control programs that "
                             "run as administrator, start DeckDisplay as administrator too." % w.ctypes.get_last_error())
             return False
+        self.counters["input_ok"] += 1
         return True
 
     def _mouse_input(self, flags: int, dx: int = 0, dy: int = 0, data: int = 0):
@@ -286,6 +292,7 @@ class WindowsInjector(InputInjector):
         array = (w.POINTER_TOUCH_INFO * len(frame))(*frame)
         ok = bool(w.user32.InjectTouchInput(len(frame), array))
         self._last_touch_time = time.monotonic()
+        self.counters["touch_ok" if ok else "touch_rejected"] += 1
         if not ok:
             self._warn_once("touch", "Windows rejected a simulated touch (error %d)" % w.ctypes.get_last_error())
         return ok

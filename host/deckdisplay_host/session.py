@@ -176,10 +176,13 @@ class StreamSession:
                         sock.sendall(P.pack_message(P.MSG_BYE, b"stopped"))
                 except OSError:
                     pass
-            try:
-                sock.close()
-            except OSError:
-                pass
+            # shutdown() first: close() alone neither wakes the reader thread blocked in
+            # recv() nor tells the client that the connection is over.
+            for finish in (lambda: sock.shutdown(socket.SHUT_RDWR), sock.close):
+                try:
+                    finish()
+                except OSError:
+                    pass
         self._emit("ended", reason=reason, detail=self._end_detail, client=self.client)
         return reason
 

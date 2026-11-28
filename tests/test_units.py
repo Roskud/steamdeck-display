@@ -1,0 +1,357 @@
+"""Unit tests for the platform-independent pieces of the host."""
+import json
+import socket
+import subprocess
+import threading
+
+import pytest
+
+from deckdisplay_host import protocol as P
+from deckdisplay_host.discovery import parse_address, probe_once
+from deckdisplay_host.displays import VENDOR_AMD, VENDOR_INTEL, VENDOR_NVIDIA, Display, choose_display
+from deckdisplay_host.encoder import (FFmpegInfo, Pipeline, PipelinePlan, StreamParams, build_pipelines,
+                                      classify_failure, fit_size)
+from deckdisplay_host.flv import FlvDemuxer, FlvError, VideoConfig, VideoFrame, avcc_to_annexb, parse_avc_config
+from deckdisplay_host.inputs import HID_TO_SCANCODE, RecordingInjector, scale_to_pixels
+from deckdisplay_host.settings import DEFAULTS, Settings
+
+
+# ---- protocol ------------------------------------------------------------------------------
+def test_message_roundtrip_in_small_pieces():
+    stream = (P.pack_message(P.MSG_HELLO, P.pack_kv({"proto": 1, "name": "PC"}))
+              + P.pack_video_frame(7, 1234, 99, b"\x00\x00\x00\x01abc", True)
+              + P.pack_message(P.MSG_REQUEST_IDR))
+    reader, got = P.MessageReader(), []
+    for i in range(0, len(stream), 3):  # arbitrary fragmentation must not matter
+        got += reader.feed(stream[i:i + 3])
+    assert [m[0] for m in got] == [P.MSG_HELLO, P.MSG_VIDEO_FRAME, P.MSG_REQUEST_IDR]
+    assert P.parse_kv(got[0][2]) == {"proto": "1", "name": "PC"}
+    assert got[1][1] == P.FLAG_KEYFRAME
+    assert P.VIDEO_FRAME.unpack_from(got[1][2]) == (7, 1234, 99)
+    assert got[1][2][P.VIDEO_FRAME.size:] == b"\x00\x00\x00\x01abc"
+    assert got[2][2] == b""
+
+
+def test_oversized_message_is_rejected():
+    reader = P.MessageReader()
+    with pytest.raises(P.ProtocolError):
+        reader.feed(P.HEADER.pack(P.MAX_PAYLOAD + 1, P.MSG_VIDEO_FRAME, 0, 0))
+
+
+def test_wire_sizes_match_the_c_client():
+    # These constants are duplicated in client/src/proto.h.
+    assert P.HEADER.size == 8
+    assert P.VIDEO_CONFIG.size == 16
+    assert P.VIDEO_FRAME.size == 16
+    assert P.PING.size == 24 and P.PONG.size == 24
+    assert P.INPUT_EVENT.size == 12
+
+
+def test_proto_header_constants_match_python(repo_root):
+    import os
+    import re
+    text = open(os.path.join(repo_root, "client", "src", "proto.h"), encoding="utf-8").read()
+    constants = {name: int(value, 0) for name, value in re.findall(r"^\s*#define\s+(DD_\w+)\s+(0x[0-9A-Fa-f]+|\d+)\b", text, re.M)}
+    constants.update({name: int(value) for name, value in re.findall(r"\b(DD_\w+) = (\d+)", text)})
+    expected = {
+        "DD_PROTO_VERSION": P.PROTO_VERSION, "DD_DEFAULT_PORT": P.DEFAULT_PORT, "DD_HEADER_SIZE": P.HEADER_SIZE,
+        "DD_MSG_HELLO": P.MSG_HELLO, "DD_MSG_VIDEO_CONFIG": P.MSG_VIDEO_CONFIG, "DD_MSG_VIDEO_FRAME": P.MSG_VIDEO_FRAME,
+        "DD_MSG_PING": P.MSG_PING, "DD_MSG_PONG": P.MSG_PONG, "DD_MSG_STATUS": P.MSG_STATUS, "DD_MSG_BYE": P.MSG_BYE,
+        "DD_MSG_INPUT": P.MSG_INPUT, "DD_MSG_STATS": P.MSG_STATS, "DD_MSG_REQUEST_IDR": P.MSG_REQUEST_IDR,
+        "DD_FLAG_KEYFRAME": P.FLAG_KEYFRAME, "DD_CODEC_H264": P.CODEC_H264,
+        "DD_VIDEO_CONFIG_FIXED": P.VIDEO_CONFIG.size, "DD_VIDEO_FRAME_FIXED": P.VIDEO_FRAME.size,
+        "DD_PING_SIZE": P.PING.size, "DD_PONG_SIZE": P.PONG.size, "DD_INPUT_EVENT_SIZE": P.INPUT_EVENT.size,
+        "DD_IN_TOUCH_DOWN": P.IN_TOUCH_DOWN, "DD_IN_TOUCH_MOVE": P.IN_TOUCH_MOVE, "DD_IN_TOUCH_UP": P.IN_TOUCH_UP,
+        "DD_IN_TOUCH_CANCEL": P.IN_TOUCH_CANCEL, "DD_IN_MOUSE_ABS": P.IN_MOUSE_ABS, "DD_IN_MOUSE_REL": P.IN_MOUSE_REL,
+        "DD_IN_MOUSE_BUTTON": P.IN_MOUSE_BUTTON, "DD_IN_MOUSE_WHEEL": P.IN_MOUSE_WHEEL, "DD_IN_KEY": P.IN_KEY,
+    }
+    for name, value in expected.items():
+        assert constants.get(name) == value, name
+    assert '"%s"' % P.DISCOVERY_PROBE.decode() in text and '"%s"' % P.DISCOVERY_REPLY.decode() in text
+
+
+def test_input_roundtrip():
+    events = [P.InputEvent(P.IN_TOUCH_DOWN, 3, 40000, 65535, 0), P.InputEvent(P.IN_MOUSE_WHEEL, 0, 0, -120, 240)]
+    reader = P.MessageReader()
+    (msg_type, _flags, payload), = reader.feed(P.pack_input(events))
+    assert msg_type == P.MSG_INPUT and P.parse_input(payload) == events
+
+
+def test_kv_values_cannot_inject_lines():
+    assert P.parse_kv(P.pack_kv({"text": "one\ntwo=3", "n": 5})) == {"text": "one two=3", "n": "5"}
+
+
+# ---- FLV --------------------------------------------------------------------------------------
+def _flv_tag(body: bytes, timestamp: int = 0, tag_type: int = 9) -> bytes:
+    header = bytes([tag_type]) + len(body).to_bytes(3, "big") + (timestamp & 0xFFFFFF).to_bytes(3, "big") + bytes([timestamp >> 24]) + b"\0\0\0"
+    return header + body + (len(body) + 11).to_bytes(4, "big")
+
+
+AVC_CONFIG = bytes([1, 0x64, 0, 0x29, 0xFF, 0xE1, 0, 4]) + b"\x67\x64\x00\x29" + bytes([1, 0, 2]) + b"\x68\xEE"
+
+
+def test_flv_demuxer_synthetic_stream():
+    nal = lambda payload: len(payload).to_bytes(4, "big") + payload  # noqa: E731
+    stream = (b"FLV\x01\x01" + (9).to_bytes(4, "big") + (0).to_bytes(4, "big")
+              + _flv_tag(b"\x12scriptdata", tag_type=18)
+              + _flv_tag(b"\x17\x00\x00\x00\x00" + AVC_CONFIG)
+              + _flv_tag(b"\x17\x01\x00\x00\x00" + nal(b"\x65AAAA") + nal(b"\x65BB"), timestamp=0)
+              + _flv_tag(b"\x27\x01\x00\x00\x00" + nal(b"\x41CCC"), timestamp=0x01000010))
+    demuxer, items = FlvDemuxer(), []
+    for i in range(0, len(stream), 5):
+        items += demuxer.feed(stream[i:i + 5])
+    config, key, inter = items
+    assert isinstance(config, VideoConfig) and config.profile == 0x64 and config.level == 0x29
+    assert config.extradata == b"\x00\x00\x00\x01\x67\x64\x00\x29\x00\x00\x00\x01\x68\xEE"
+    assert isinstance(key, VideoFrame) and key.keyframe and key.timestamp_ms == 0
+    # keyframes carry the parameter sets again so that the stream is decodable from any of them
+    assert key.data == config.extradata + b"\x00\x00\x00\x01\x65AAAA\x00\x00\x00\x01\x65BB"
+    assert not inter.keyframe and inter.timestamp_ms == 0x01000010
+    assert inter.data == b"\x00\x00\x00\x01\x41CCC"
+
+
+def test_flv_rejects_garbage():
+    with pytest.raises(FlvError):
+        FlvDemuxer().feed(b"this is definitely not flv data")
+    with pytest.raises(FlvError):
+        avcc_to_annexb(b"\x00\x00\x00\x09ab")
+    with pytest.raises(FlvError):
+        parse_avc_config(b"\x00\x01\x02")
+
+
+def test_flv_demuxer_with_real_encoder_output(ffmpeg_info, tmp_path):
+    cmd = [ffmpeg_info.path, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30",
+           "-frames:v", "45", "-vf", "format=nv12", "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+           "-bf", "0", "-g", "300", "-an", "-flush_packets", "1",
+           "-flvflags", "no_sequence_end+no_metadata+no_duration_filesize", "-f", "flv", "pipe:1"]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
+    demuxer, items = FlvDemuxer(), []
+    while True:
+        chunk = proc.stdout.read(1777)
+        if not chunk:
+            break
+        items += demuxer.feed(chunk)
+    proc.wait()
+    frames = [i for i in items if isinstance(i, VideoFrame)]
+    assert len([i for i in items if isinstance(i, VideoConfig)]) == 1
+    assert len(frames) == 45 and frames[0].keyframe and sum(f.keyframe for f in frames) == 1
+    assert [f.timestamp_ms for f in frames] == sorted(f.timestamp_ms for f in frames)
+    raw = tmp_path / "out.h264"
+    raw.write_bytes(b"".join(f.data for f in frames))
+    check = subprocess.run([ffmpeg_info.path, "-hide_banner", "-i", str(raw), "-f", "null", "-"], capture_output=True)
+    assert check.returncode == 0 and b"frame=   45" in check.stderr.replace(b"\r", b"\n")
+
+
+# ---- pipelines ---------------------------------------------------------------------------------
+def _windows_ffmpeg() -> FFmpegInfo:
+    info = FFmpegInfo(path="ffmpeg.exe", version="9.0",
+                      encoders=frozenset({"libx264", "h264_nvenc", "h264_amf", "h264_qsv", "h264_mf"}),
+                      filters=frozenset({"ddagrab", "gfxcapture", "hwdownload", "scale", "format"}),
+                      devices=frozenset({"gdigrab", "lavfi"}))
+    for encoder in ("h264_nvenc", "h264_amf", "h264_qsv", "h264_mf"):
+        info._options[encoder] = frozenset()  # unknown: pass every option
+    return info
+
+
+def _windows_display(vendor=VENDOR_NVIDIA, width=1280, height=800, **kw) -> Display:
+    return Display(device="\\\\.\\DISPLAY2", name="Virtual", x=1920, y=0, width=width, height=height, refresh=60,
+                   kind="windows", hmonitor=65539, adapter_index=kw.pop("adapter_index", 0), output_index=1,
+                   vendor_id=vendor, **kw)
+
+
+def test_pipelines_prefer_gpu_path_and_end_with_software():
+    pipes = build_pipelines(_windows_display(), StreamParams(fps=60), _windows_ffmpeg(), [VENDOR_NVIDIA, VENDOR_INTEL])
+    keys = [p.key for p in pipes]
+    assert keys[0] == "ddagrab/h264_nvenc/gpu"
+    assert keys[1] == "ddagrab/h264_nvenc/cpu"
+    assert keys[:4] == ["ddagrab/h264_nvenc/gpu", "ddagrab/h264_nvenc/cpu", "ddagrab/h264_qsv/cpu", "ddagrab/libx264/cpu"]
+    assert keys[-1] == "gdigrab/libx264/cpu"
+    assert "gfxcapture/libx264/cpu" in keys
+    gpu = " ".join(pipes[0].args)
+    assert "-init_hw_device d3d11va=dd:0 -filter_hw_device dd" in gpu
+    assert "ddagrab=output_idx=1:framerate=60:draw_mouse=1 -c:v h264_nvenc" in gpu  # no download, no conversion
+    assert gpu.endswith("-f flv pipe:1")
+    cpu = " ".join(pipes[1].args)
+    assert "hwdownload,format=bgra,scale=out_color_matrix=bt709:out_range=tv,format=nv12" in cpu
+    gdi = " ".join(pipes[-1].args)
+    assert "-f gdigrab -framerate 60 -draw_mouse 1 -offset_x 1920 -offset_y 0 -video_size 1280x800 -i desktop" in gdi
+
+
+def test_no_gpu_path_when_scaling_or_foreign_gpu():
+    info = _windows_ffmpeg()
+    scaled = build_pipelines(_windows_display(width=1920, height=1080), StreamParams(width=1280, height=720), info, [VENDOR_NVIDIA])
+    assert all(not p.zero_copy for p in scaled)
+    assert "scale=1280:720:flags=bilinear" in " ".join(scaled[0].args)
+    assert (scaled[0].width, scaled[0].height) == (1280, 720)
+    # the display hangs off an Intel GPU, NVENC is on another card: frames must be downloaded
+    foreign = build_pipelines(_windows_display(vendor=VENDOR_INTEL), StreamParams(), info, [VENDOR_INTEL, VENDOR_NVIDIA])
+    assert all(not p.zero_copy for p in foreign)
+    assert [p.encoder for p in foreign[:3]] == ["h264_qsv", "h264_nvenc", "libx264"]
+
+
+def test_forced_encoder_and_capture():
+    info = _windows_ffmpeg()
+    pipes = build_pipelines(_windows_display(vendor=VENDOR_AMD), StreamParams(encoder="x264", capture="gdigrab"), info, [VENDOR_AMD])
+    assert pipes[0].key == "gdigrab/libx264/cpu"
+    assert {p.encoder for p in pipes} == {"libx264"}
+    amf = build_pipelines(_windows_display(vendor=VENDOR_AMD), StreamParams(), info, [VENDOR_AMD])
+    assert amf[0].key == "ddagrab/h264_amf/gpu" and "-usage ultralowlatency" in " ".join(amf[0].args)
+
+
+def test_display_without_dxgi_mapping_skips_ddagrab():
+    pipes = build_pipelines(_windows_display(adapter_index=None), StreamParams(), _windows_ffmpeg(), [VENDOR_NVIDIA])
+    assert pipes and all(p.capture != "ddagrab" for p in pipes)
+
+
+def test_only_known_encoder_options_are_passed():
+    info = _windows_ffmpeg()
+    info._options["h264_nvenc"] = frozenset({"preset", "rc"})  # an old build without "tune" and friends
+    args = " ".join(build_pipelines(_windows_display(), StreamParams(), info, [VENDOR_NVIDIA])[0].args)
+    assert "-preset p1" in args and "-rc cbr" in args
+    assert "-tune" not in args and "-zerolatency" not in args
+
+
+def test_failure_classification_and_pruning():
+    pipes = build_pipelines(_windows_display(), StreamParams(), _windows_ffmpeg(), [VENDOR_NVIDIA])
+    plan = PipelinePlan(pipes)
+    # 1. NVENC cannot start on the GPU path: only that one candidate goes away
+    first = plan.next()
+    assert first.key == "ddagrab/h264_nvenc/gpu"
+    assert plan.fail(first, "[h264_nvenc @ 0x1] OpenEncodeSessionEx failed: unsupported device (2)") == "encoder"
+    second = plan.next()
+    assert second.key == "ddagrab/h264_nvenc/cpu"
+    # 2. it fails on the CPU path as well: NVENC is dropped everywhere
+    assert plan.fail(second, "[h264_nvenc @ 0x1] Cannot load nvEncodeAPI64.dll\nError while opening encoder") == "encoder"
+    third = plan.next()
+    assert third.key == "ddagrab/libx264/cpu"
+    # 3. Desktop Duplication itself is unavailable: every ddagrab candidate is dropped
+    stderr = ("[Parsed_ddagrab_0 @ 000] Failed to create D3D11VA device.\n"
+              "[vost#0:0/libx264 @ 000] [enc:libx264 @ 000] Could not open encoder before EOF")
+    assert plan.fail(third, stderr) == "capture"
+    assert plan.next().key == "gfxcapture/libx264/cpu"
+    assert all(p.capture != "ddagrab" and p.encoder != "h264_nvenc" for p in plan._queue)
+    plan.reset(prefer_key="gdigrab/libx264/cpu")
+    assert plan.next().key == "gdigrab/libx264/cpu" and len(plan) == len(pipes)
+
+
+def test_unknown_failure_only_removes_that_candidate():
+    pipes = build_pipelines(_windows_display(), StreamParams(), _windows_ffmpeg(), [VENDOR_NVIDIA])
+    plan = PipelinePlan(pipes)
+    assert plan.fail(plan.next(), "Unrecognized option 'frobnicate'.") == "unknown"
+    assert len(plan) == len(pipes) - 1
+    assert classify_failure("", Pipeline("gdigrab", "libx264", False, [], 0, 0, 0, 0)) == "unknown"
+
+
+def test_fit_size():
+    assert fit_size(1280, 800, 1280, 800) == (1280, 800)
+    assert fit_size(1920, 1080, 1280, 800) == (1280, 720)
+    assert fit_size(2560, 1600, 1280, 800) == (1280, 800)
+    assert fit_size(3440, 1440, 1280, 800) == (1280, 536)
+    assert fit_size(800, 600, 1280, 800) == (800, 600)          # never upscaled
+    assert fit_size(1365, 767, 4096, 4096) == (1364, 766)       # even dimensions
+
+
+def test_choose_display():
+    primary = Display("\\\\.\\DISPLAY1", "Main", 0, 0, 2560, 1440, primary=True, monitor_id="DEL1|\\\\.\\DISPLAY1")
+    second = Display("\\\\.\\DISPLAY2", "Second", 2560, 0, 1920, 1080, monitor_id="GSM2|\\\\.\\DISPLAY2")
+    virtual = Display("\\\\.\\DISPLAY3", "VDD", 4480, 0, 1280, 800, virtual=True, monitor_id="MTT1337|\\\\.\\DISPLAY3")
+    assert choose_display([]) is None
+    assert choose_display([primary]) is primary
+    assert choose_display([primary, second]) is second                  # an extra screen beats mirroring the main one
+    assert choose_display([primary, second, virtual]) is virtual        # a virtual display beats both
+    assert choose_display([primary, second, virtual], second.key()) is second
+    renumbered = Display("\\\\.\\DISPLAY5", "VDD", 0, 0, 1280, 800, virtual=True, monitor_id="MTT1337|\\\\.\\DISPLAY5")
+    assert choose_display([primary, renumbered], virtual.key()) is renumbered
+    assert choose_display([primary], virtual.key()) is primary           # saved display is gone
+
+
+# ---- input -------------------------------------------------------------------------------------
+def test_scale_to_pixels_hits_both_edges():
+    assert scale_to_pixels(0, 1920, 1280) == 1920
+    assert scale_to_pixels(65535, 1920, 1280) == 1920 + 1279
+    assert scale_to_pixels(32768, 0, 1280) == 640
+    assert scale_to_pixels(-5, -1280, 1280) == -1280 and scale_to_pixels(99999, -1280, 1280) == -1
+    assert [scale_to_pixels(round(px * 65535 / 1279), 0, 1280) for px in (0, 1, 77, 640, 1278, 1279)] == [0, 1, 77, 640, 1278, 1279]
+
+
+def test_recording_injector_respects_modes():
+    events = [P.InputEvent(P.IN_TOUCH_DOWN, 0, 0, 0, 0), P.InputEvent(P.IN_MOUSE_ABS, 0, 0, 65535, 65535),
+              P.InputEvent(P.IN_MOUSE_BUTTON, 1, 1, 0, 0), P.InputEvent(P.IN_MOUSE_WHEEL, 0, 0, 0, -120),
+              P.InputEvent(P.IN_KEY, 0, 1, 0x04, 0), P.InputEvent(99, 0, 0, 0, 0)]
+    full = RecordingInjector("touch", True)
+    full.set_target(-1280, 200, 1280, 800)
+    full.handle(events)
+    assert full.actions == [("touch", "down", 0, -1280, 200), ("mouse_move", -1, 999), ("mouse_button", 1, True),
+                            ("mouse_wheel", 0, -120), ("key", 0x04, True)]
+    view_only = RecordingInjector("off", False)
+    view_only.handle(events)
+    assert view_only.actions == []
+
+
+def test_scancode_table_is_sane():
+    assert HID_TO_SCANCODE[0x04] == (0x1E, False) and HID_TO_SCANCODE[0x28] == (0x1C, False)   # A, Enter
+    assert HID_TO_SCANCODE[0x4F] == (0x4D, True) and HID_TO_SCANCODE[0xE7] == (0x5C, True)     # Right arrow, right Win
+    plain = [scan for usage, (scan, ext) in HID_TO_SCANCODE.items() if not ext and usage != 0x32]
+    assert len(plain) == len(set(plain)), "two different keys map to the same scan code"
+    assert all(0 < scan < 0x80 for scan, _ in HID_TO_SCANCODE.values())
+
+
+# ---- settings ---------------------------------------------------------------------------------
+def test_settings_validate_and_persist(tmp_path):
+    path = str(tmp_path / "s.json")
+    s = Settings(path)
+    assert s.as_dict() == DEFAULTS
+    s.set("bitrate_mbps", 500)
+    s.set("fps", 77)
+    s.set("encoder", "quantum")
+    s.set("touch_mode", "mouse")
+    assert (s["bitrate_mbps"], s["fps"], s["encoder"], s["touch_mode"]) == (150, 0, "auto", "mouse")
+    with pytest.raises(KeyError):
+        s.set("nope", 1)
+    again = Settings(path)
+    assert again["touch_mode"] == "mouse" and again["bitrate_mbps"] == 150
+    with open(path, "w") as fh:
+        fh.write("{ not json")
+    assert Settings(path).as_dict() == DEFAULTS
+    with open(path, "w") as fh:
+        json.dump({"fps": "ninety", "unknown": 1, "auto_connect": 0}, fh)
+    odd = Settings(path)
+    assert odd["fps"] == 0 and odd["auto_connect"] is False
+
+
+def test_readonly_settings_are_not_written(tmp_path):
+    path = tmp_path / "s.json"
+    s = Settings(str(path))
+    s.readonly = True
+    s.set("fps", 90)
+    assert s["fps"] == 90 and not path.exists()
+
+
+# ---- discovery -----------------------------------------------------------------------------------
+def test_parse_address():
+    assert parse_address("") is None and parse_address("   ") is None
+    assert parse_address("192.168.1.5") == ("192.168.1.5", P.DEFAULT_PORT)
+    assert parse_address(" 10.77.77.2:5000 ") == ("10.77.77.2", 5000)
+    assert parse_address("steamdeck.local") == ("steamdeck.local", P.DEFAULT_PORT)
+
+
+def test_probe_finds_a_responder_by_unicast():
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.bind(("127.0.0.1", 0))
+    udp.settimeout(5)
+    port = udp.getsockname()[1]
+
+    def responder():
+        data, sender = udp.recvfrom(2048)
+        assert data.startswith(P.DISCOVERY_PROBE)
+        udp.sendto(P.DISCOVERY_REPLY + b"\nname=deck\nport=4242\ninstance=abc\nmodel=Steam Deck OLED\n"
+                   b"state=idle\nwidth=1280\nheight=800\nrefresh=90\n", sender)
+
+    thread = threading.Thread(target=responder, daemon=True)
+    thread.start()
+    devices = [d for d in probe_once([("127.0.0.1", port)], wait=2.0) if d.instance == "abc"]
+    thread.join(timeout=5)
+    udp.close()
+    assert len(devices) == 1
+    d = devices[0]
+    assert (d.address, d.port, d.name, d.model, d.refresh, d.state) == ("127.0.0.1", 4242, "deck", "Steam Deck OLED", 90, "idle")

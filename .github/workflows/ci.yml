@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (client build, end-to-end tests)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libsdl2-dev \
+            libavcodec-dev libavutil-dev ffmpeg xvfb xdotool imagemagick libgl1-mesa-dri shellcheck
+          python -m pip install --disable-pip-version-check -r tests/requirements.txt
+      - name: Build the client
+        run: make -C client -j"$(nproc)" CFLAGS="-O2 -g -Werror"
+      - name: Tests (unit, streaming, end to end with the real client)
+        run: python -m pytest tests -v -rs
+
+  windows:
+    name: Windows (real capture, input injection)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check -r host/requirements.txt -r tests/requirements.txt
+      - name: Tests (unit, streaming, real screen capture and input)
+        run: python -m pytest tests -v -s -rs

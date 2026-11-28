@@ -1,0 +1,318 @@
+"""Streams a test pattern to the Python stand-in client and checks the whole protocol.
+
+These run on every platform: the "display" is ffmpeg's built-in test pattern, so no real
+screen or GPU is needed.
+"""
+import threading
+import time
+
+import pytest
+
+from deckdisplay_host import protocol as P
+from deckdisplay_host.displays import test_display as make_test_display
+from deckdisplay_host.inputs import RecordingInjector
+from deckdisplay_host.service import HostService
+from deckdisplay_host.session import SessionConfig, StreamSession
+from deckdisplay_host.settings import Settings
+from fake_client import FakeClient
+
+
+class Events:
+    """Collects the events a session or service emits."""
+
+    def __init__(self):
+        self.items = []
+        self._cond = threading.Condition()
+
+    def __call__(self, name, data):
+        with self._cond:
+            self.items.append((name, data))
+            self._cond.notify_all()
+
+    def names(self):
+        with self._cond:
+            return [name for name, _ in self.items]
+
+    def last(self, name):
+        with self._cond:
+            for item_name, data in reversed(self.items):
+                if item_name == name:
+                    return data
+        return None
+
+    def wait(self, name, timeout=30.0, count=1):
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while sum(1 for n, _ in self.items if n == name) < count:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._cond.wait(remaining)
+        return True
+
+
+class SessionRunner:
+    """Runs a StreamSession on a thread so the test can poke at it."""
+
+    def __init__(self, client, ffmpeg_info, config=None, display=None):
+        self.events = Events()
+        self.injectors = []
+        self.display = display or make_test_display(640, 360, 30)
+        self.session = StreamSession("127.0.0.1", client.port, config or SessionConfig(bitrate=4_000_000),
+                                     ffmpeg_info, lambda: self.display, [], self._make_injector, self.events)
+        self.reason = None
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def _make_injector(self, touch_mode, allow_input):
+        injector = RecordingInjector(touch_mode, allow_input)
+        self.injectors.append(injector)
+        return injector
+
+    def _run(self):
+        self.reason = self.session.run()
+
+    def __enter__(self):
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.session.stop()
+        self._thread.join(timeout=15)
+
+    def join(self, timeout=20.0):
+        self._thread.join(timeout)
+        return self.reason
+
+
+def test_video_reaches_the_client_and_decodes(ffmpeg_info, tmp_path):
+    with FakeClient(width=1280, height=800, refresh=30) as client, SessionRunner(client, ffmpeg_info) as run:
+        assert client.wait_frames(40), "no video arrived: %s" % run.events.names()
+        assert run.events.wait("streaming")
+        streaming = run.events.last("streaming")
+        assert (streaming["width"], streaming["height"], streaming["fps"]) == (640, 360, 30)
+
+        assert client.host_hello["proto"] == str(P.PROTO_VERSION) and client.host_hello["role"] == "host"
+        config = client.configs[0]
+        assert (config["codec"], config["width"], config["height"], config["fps"]) == (P.CODEC_H264, 640, 360, 30)
+        assert config["encoder"] == "x264" and config["extradata"].startswith(b"\x00\x00\x00\x01")
+        assert config["first_frame"] == 0, "the stream configuration must precede the first frame"
+
+        keyframe, index, _pts, host_us, _size = client.frames[0]
+        assert keyframe and index == 0 and host_us > 0
+        assert [f[1] for f in client.frames[:40]] == list(range(40)), "frames must arrive in order, none missing"
+        assert sum(1 for f in client.frames[:40] if f[0]) == 1, "only the first frame should be a keyframe"
+
+        # timing: the encoder runs at 30 fps and every frame is forwarded as it is produced
+        span = (client.frames[39][3] - client.frames[9][3]) / 1e6
+        assert 0.8 < span < 1.3, "30 frames took %.2f s on the host clock" % span
+
+        run.session.stop()
+        assert run.join() == "stopped"
+        assert client.wait_for(lambda: "stopped" in client.byes, 5), "the host must say goodbye when it stops"
+
+        frames, width, height = client.decode_check(ffmpeg_info.path, str(tmp_path / "received.h264"))
+        assert (width, height) == (640, 360)
+        assert frames == len(client.frames), "every forwarded frame must be decodable"
+
+
+def test_input_events_are_mapped_onto_the_display(ffmpeg_info):
+    display = make_test_display(640, 360, 30)
+    display.x, display.y = 1920, -200  # a monitor to the right of and above the primary one
+    with FakeClient() as client, SessionRunner(client, ffmpeg_info, display=display) as run:
+        assert client.wait_frames(3)
+        client.send_input([P.InputEvent(P.IN_TOUCH_DOWN, 0, 30000, 0, 0),
+                           P.InputEvent(P.IN_TOUCH_MOVE, 0, 30000, 65535, 65535),
+                           P.InputEvent(P.IN_TOUCH_UP, 0, 0, 65535, 65535)])
+        client.send_input([P.InputEvent(P.IN_MOUSE_ABS, 0, 0, 32768, 32768), P.InputEvent(P.IN_MOUSE_BUTTON, 3, 1, 0, 0),
+                           P.InputEvent(P.IN_MOUSE_BUTTON, 3, 0, 0, 0), P.InputEvent(P.IN_KEY, 0, 1, 0x2C, 0),
+                           P.InputEvent(P.IN_KEY, 0, 0, 0x2C, 0)])
+        injector = run.injectors[-1]
+        deadline = time.monotonic() + 5
+        while len(injector.actions) < 8 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert injector.actions == [
+            ("touch", "down", 0, 1920, -200), ("touch", "move", 0, 1920 + 639, -200 + 359),
+            ("touch", "up", 0, 1920 + 639, -200 + 359),
+            ("mouse_move", 1920 + 320, -200 + 180), ("mouse_button", 3, True), ("mouse_button", 3, False),
+            ("key", 0x2C, True), ("key", 0x2C, False)]
+
+
+def test_ping_reports_round_trip_and_clock_offset(ffmpeg_info):
+    with FakeClient() as client, SessionRunner(client, ffmpeg_info) as run:
+        assert client.wait_for(lambda: len(client.pings) >= 3, 10)
+        seq, rtt_us, offset_us = client.pings[-1]
+        assert seq >= 3
+        assert 0 < rtt_us < 200_000, "loopback round trip should be well under 200 ms (got %d us)" % rtt_us
+        # both ends use the same clock in this test, so the estimated offset must be tiny
+        assert abs(offset_us) < 100_000
+        assert run.events.wait("stats", 5)
+        assert run.events.last("stats")["rtt_ms"] < 200
+
+
+def test_keyframe_request_restarts_the_stream(ffmpeg_info):
+    with FakeClient() as client, SessionRunner(client, ffmpeg_info) as run:
+        assert client.wait_frames(20)
+        time.sleep(1.6)  # requests right after a start are ignored: that stream begins with a keyframe anyway
+        before = len(client.configs)
+        client.send(P.MSG_REQUEST_IDR)
+        assert client.wait_for(lambda: len(client.configs) > before, 20), "no new stream after the keyframe request"
+        first = client.configs[-1]["first_frame"]
+        assert client.wait_for(lambda: len(client.frames) > first + 5, 20)
+        assert client.frames[first][0], "the restarted stream must begin with a keyframe"
+        assert client.frames[first][1] == 0, "frame numbering restarts with the stream"
+        assert any(s.get("state") == "starting" for s in client.statuses)
+        assert run.events.names().count("streaming") >= 2
+
+
+def test_client_goodbyes_end_the_session_with_the_right_reason(ffmpeg_info):
+    for text, reason in (("quit", "client_quit"), ("user", "client_disconnect")):
+        with FakeClient() as client, SessionRunner(client, ffmpeg_info) as run:
+            assert client.wait_frames(3)
+            client.bye(text)
+            assert run.join() == reason
+
+
+def test_busy_and_wrong_version_clients(ffmpeg_info):
+    with FakeClient(busy=True) as client, SessionRunner(client, ffmpeg_info) as run:
+        assert run.join() == "busy"
+    with FakeClient(proto=99) as client, SessionRunner(client, ffmpeg_info) as run:
+        assert run.join() == "protocol"
+        assert "protocol" in client.byes
+        assert not client.frames
+
+
+def test_connection_refused_and_dead_client(ffmpeg_info):
+    with FakeClient() as client:
+        port = client.port
+    events = Events()
+    session = StreamSession("127.0.0.1", port, SessionConfig(), ffmpeg_info, lambda: make_test_display(), [],
+                            RecordingInjector, events)
+    assert session.run() == "connect_failed"
+    assert events.last("ended")["reason"] == "connect_failed"
+
+    with FakeClient() as client, SessionRunner(client, ffmpeg_info) as run:
+        assert client.wait_frames(3)
+        client._conn.close()  # the client vanishes without a word
+        assert run.join() == "lost"
+
+
+def test_scaling_to_a_smaller_client(ffmpeg_info, tmp_path):
+    display = make_test_display(1920, 1080, 30)
+    with FakeClient(width=1280, height=800) as client, SessionRunner(client, ffmpeg_info, display=display) as run:
+        assert client.wait_frames(5)
+        assert (client.configs[0]["width"], client.configs[0]["height"]) == (1280, 720)
+        run.session.stop()
+        run.join()
+        _frames, width, height = client.decode_check(ffmpeg_info.path, str(tmp_path / "scaled.h264"))
+        assert (width, height) == (1280, 720)
+
+
+def test_settings_change_restarts_with_new_parameters(ffmpeg_info):
+    with FakeClient() as client, SessionRunner(client, ffmpeg_info) as run:
+        assert client.wait_frames(5)
+        run.session.update_config(SessionConfig(bitrate=2_000_000, fps=15, touch_mode="off", allow_input=False))
+        assert client.wait_for(lambda: len(client.configs) >= 2, 20)
+        assert client.configs[-1]["fps"] == 15 and client.configs[-1]["kbps"] == 2000
+        client.send_input([P.InputEvent(P.IN_TOUCH_DOWN, 0, 0, 0, 0), P.InputEvent(P.IN_KEY, 0, 1, 4, 0)])
+        time.sleep(0.5)
+        assert run.injectors[-1].actions == [], "input is disabled in the new settings"
+        assert ("release_all",) in run.injectors[0].actions, "the old injector must let go of everything"
+
+
+def test_broken_pipeline_falls_back_to_the_next_one(ffmpeg_info, monkeypatch):
+    """A capture method that cannot start must not stop the stream: the next candidate is used."""
+    from deckdisplay_host import encoder as enc
+    from deckdisplay_host import session as session_module
+
+    real_build = enc.build_pipelines
+
+    def with_a_broken_first_candidate(display, params, info, vendors=()):
+        good = real_build(display, params, info, vendors)
+        bad_args = [a.replace("testsrc2", "no_such_source_filter") for a in good[0].args]
+        bad = enc.Pipeline("ddagrab", "libx264", False, bad_args, good[0].width, good[0].height, good[0].fps, good[0].bitrate)
+        return [bad] + good
+
+    monkeypatch.setattr(session_module, "build_pipelines", with_a_broken_first_candidate)
+    with FakeClient() as client, SessionRunner(client, ffmpeg_info) as run:
+        assert client.wait_frames(5), run.events.names()
+        failed = run.events.last("pipeline_failed")
+        assert failed is not None and failed["pipeline"].startswith("Desktop Duplication")
+        assert run.events.last("streaming")["pipeline"].startswith("test pattern")
+
+
+def _service(tmp_path, events, **settings):
+    s = Settings(str(tmp_path / "settings.json"))
+    for key, value in {"bitrate_mbps": 4, **settings}.items():
+        s.set(key, value)
+    service = HostService(s, events, RecordingInjector)
+    service.display_override = make_test_display(640, 360, 30)
+    return service
+
+
+def test_service_finds_the_client_and_connects_by_itself(ffmpeg_info, tmp_path):
+    events = Events()
+    with FakeClient() as client:
+        service = _service(tmp_path, events, manual_address="127.0.0.1:%d" % client.udp_port)
+        service.start()
+        try:
+            assert client.wait_frames(5, 40), "auto-connect did not happen: %s" % events.names()
+            assert client.probes >= 1
+            assert service.state == "streaming"
+            assert [d.instance for d in service.devices()] == [client.instance]
+            assert service.settings["last_address"] == "127.0.0.1:%d" % client.port
+
+            # Stop means stop: no reconnect until Start is pressed again
+            service.request_stop()
+            assert events.wait("ended")
+            assert client.wait_for(lambda: client._conn is None, 5)
+            time.sleep(3.0)
+            assert client.connections == 1 and service.state == "idle"
+
+            service.request_start()
+            assert client.wait_for(lambda: client.connections == 2, 20)
+        finally:
+            service.shutdown()
+
+
+def test_service_respects_a_disconnect_chosen_on_the_deck(ffmpeg_info, tmp_path):
+    events = Events()
+    with FakeClient() as client:
+        service = _service(tmp_path, events, manual_address="127.0.0.1:%d" % client.udp_port)
+        service.start()
+        try:
+            assert client.wait_frames(3, 40)
+            client.bye("user")
+            assert events.wait("ended")
+            time.sleep(4.0)
+            assert client.connections == 1, "the host reconnected although the Deck user disconnected"
+            service.request_start()
+            assert client.wait_for(lambda: client.connections == 2, 20)
+        finally:
+            service.shutdown()
+
+
+def test_service_reconnects_after_a_lost_link(ffmpeg_info, tmp_path):
+    events = Events()
+    with FakeClient() as client:
+        service = _service(tmp_path, events, manual_address="127.0.0.1:%d" % client.udp_port)
+        service.start()
+        try:
+            assert client.wait_frames(3, 40)
+            client._conn.close()
+            assert client.wait_for(lambda: client.connections == 2, 30), "no automatic reconnect: %s" % events.names()
+        finally:
+            service.shutdown()
+
+
+def test_service_without_auto_connect_waits_for_start(ffmpeg_info, tmp_path):
+    events = Events()
+    with FakeClient() as client:
+        service = _service(tmp_path, events, auto_connect=False, manual_address="127.0.0.1:%d" % client.udp_port)
+        service.start()
+        try:
+            assert client.wait_for(lambda: client.probes >= 2, 15), "the device list should still be kept fresh"
+            assert client.connections == 0
+            service.request_start("127.0.0.1:%d" % client.port)
+            assert client.wait_frames(3, 40)
+        finally:
+            service.shutdown()

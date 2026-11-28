@@ -1,0 +1,194 @@
+"""End to end on Linux: the real host streams to the real C client under virtual X servers.
+
+Needs the client built (make -C client), Xvfb and ffmpeg. The client runs with its test
+hooks (--screenshot, --test-touch) so that what it rendered can be inspected.
+"""
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import time
+
+import pytest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+CLIENT = os.path.join(ROOT, "client", "build", "deckdisplay-client")
+
+pytestmark = [
+    pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs Linux"),
+    pytest.mark.skipif(not os.path.exists(CLIENT), reason="client is not built (run: make -C client)"),
+    pytest.mark.skipif(shutil.which("Xvfb") is None, reason="Xvfb is not installed"),
+]
+
+PORT = 47955
+
+
+class XServer:
+    """A throw-away X server on a free display number."""
+
+    def __init__(self, width=1280, height=800):
+        read_fd, write_fd = os.pipe()
+        self.proc = subprocess.Popen(["Xvfb", "-displayfd", str(write_fd), "-screen", "0", "%dx%dx24" % (width, height),
+                                      "-nolisten", "tcp"], pass_fds=[write_fd], stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL)
+        os.close(write_fd)
+        with os.fdopen(read_fd) as fh:
+            self.display = ":" + fh.readline().strip()
+
+    def close(self):
+        self.proc.terminate()
+        self.proc.wait(timeout=10)
+
+
+@pytest.fixture
+def client_screen():
+    server = XServer()
+    yield server
+    server.close()
+
+
+def read_bmp(path):
+    """Minimal reader for the 24-bit BMP screenshots the client writes: returns pixel(x, y) -> (r, g, b)."""
+    data = open(path, "rb").read()
+    offset, = struct.unpack_from("<I", data, 10)
+    width, height = struct.unpack_from("<ii", data, 18)
+    bpp, = struct.unpack_from("<H", data, 28)
+    assert bpp == 24
+    stride = (width * 3 + 3) & ~3
+    top_down = height < 0
+    height = abs(height)
+
+    def pixel(x, y):
+        row = y if top_down else height - 1 - y
+        b, g, r = data[offset + row * stride + x * 3: offset + row * stride + x * 3 + 3]
+        return r, g, b
+
+    return width, height, pixel
+
+
+def close_to(colour, expected, tolerance=6):
+    return all(abs(a - b) <= tolerance for a, b in zip(colour, expected))
+
+
+def start_client(display, tmp_path, *args):
+    log = open(tmp_path / "client.log", "w")
+    env = dict(os.environ, DISPLAY=display, DECKDISPLAY_LANG="en")
+    proc = subprocess.Popen([CLIENT, "--windowed=1280x800", "--port", str(PORT), "--no-discovery", "--test-timeout", "60",
+                             *args], env=env, stdout=subprocess.PIPE, stderr=log, text=True)
+    time.sleep(1.0)
+    return proc
+
+
+def run_host(tmp_path, *args, display_env=None, timeout=90):
+    env = dict(os.environ, DECKDISPLAY_CONFIG_DIR=str(tmp_path / "hostcfg"))
+    if display_env:
+        env["DISPLAY"] = display_env
+    else:
+        env.pop("DISPLAY", None)
+    dump = tmp_path / "input.json"
+    proc = subprocess.run([sys.executable, "-m", "deckdisplay_host", "--headless", "--connect", "127.0.0.1:%d" % PORT,
+                           "--exit-when-ended", "--duration", "40", "--dump-input", str(dump), *args],
+                          cwd=os.path.join(ROOT, "host"), env=env, capture_output=True, text=True, timeout=timeout)
+    result = None
+    for line in proc.stdout.splitlines():
+        if line.startswith("RESULT "):
+            result = json.loads(line[7:])
+    actions = json.loads(dump.read_text()) if dump.exists() else []
+    return proc, result, actions
+
+
+def finish_client(proc, tmp_path):
+    try:
+        out, _ = proc.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, _ = proc.communicate()
+    log = (tmp_path / "client.log").read_text()
+    result = {}
+    for line in out.splitlines():
+        if line.startswith("RESULT "):
+            result = dict(item.split("=", 1) for item in line[7:].split())
+    return proc.returncode, result, log
+
+
+def test_test_pattern_is_shown_with_correct_colours_and_touch_comes_back(client_screen, tmp_path):
+    shot = tmp_path / "stream.bmp"
+    client = start_client(client_screen.display, tmp_path, "--screenshot", str(shot), "--screenshot-after", "45",
+                          "--test-touch", "--stats")
+    host, host_result, actions = run_host(tmp_path, "--display", "test", "--fps", "30")
+    code, result, log = finish_client(client, tmp_path)
+    assert code == 0, log
+    assert host.returncode == 0 and host_result["streamed"], host.stderr[-2000:]
+    assert host_result["ended"] == "client_quit", "the client's exit must reach the host as a clean goodbye"
+    assert int(result["rendered"]) >= 45 and result["size"] == "1280x800" and result["decoder"] == "CPU"
+
+    width, height, pixel = read_bmp(shot)
+    assert (width, height) == (1280, 800)
+    # testsrc2 starts with vertical bars of the pure primaries; any wrong YUV matrix or range
+    # (limited vs full) would shift these well beyond the tolerance.
+    bars = {100: (255, 0, 0), 320: (0, 255, 0), 530: (255, 255, 0), 750: (0, 0, 255), 960: (255, 0, 255), 1170: (0, 255, 255)}
+    for x, expected in bars.items():
+        assert close_to(pixel(x, 300), expected), "bar at x=%d is %s, expected %s" % (x, pixel(x, 300), expected)
+    # the statistics overlay darkens the top-left corner
+    assert sum(pixel(30, 70)) < sum(pixel(30, 300)) - 100
+
+    # the client's synthetic drag (25%,25%) -> (50%,50%) arrives as host pixel coordinates
+    touches = [a for a in actions if a[0] == "touch"]
+    assert touches == [["touch", "down", 0, 320, 200], ["touch", "move", 0, 512, 320],
+                       ["touch", "move", 0, 640, 400], ["touch", "up", 0, 640, 400]]
+
+
+def test_real_x11_screen_is_captured_and_mouse_and_keys_come_back(client_screen, tmp_path):
+    if shutil.which("display") is None or shutil.which("convert") is None or shutil.which("xdotool") is None:
+        pytest.skip("ImageMagick and xdotool are needed for this test")
+    source = XServer(1280, 800)
+    painter = None
+    try:
+        # Fill the source screen with one known colour: a borderless window showing a flat image.
+        flat = tmp_path / "flat.png"
+        subprocess.run(["convert", "-size", "1280x800", "xc:#3060C0", str(flat)], check=True)
+        painter = subprocess.Popen(["display", "-display", source.display, "-geometry", "+0+0", str(flat)],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1.5)
+        shot = tmp_path / "screen.bmp"
+        client = start_client(client_screen.display, tmp_path, "--screenshot", str(shot), "--screenshot-after", "210")
+        # While frames flow, move the pointer over the client's window, click and type.
+        poke = subprocess.Popen(["sh", "-c", "sleep 4; xdotool mousemove 320 200 sleep 0.2 mousemove 640 400 "
+                                 "sleep 0.2 click 1 sleep 0.2 key a"],
+                                env=dict(os.environ, DISPLAY=client_screen.display))
+        host, host_result, actions = run_host(tmp_path, "--fps", "30", display_env=source.display)
+        poke.wait(timeout=30)
+        code, result, log = finish_client(client, tmp_path)
+    finally:
+        if painter is not None:
+            painter.terminate()
+        source.close()
+    assert code == 0, log
+    assert host.returncode == 0 and host_result["streamed"], host.stderr[-2000:]
+    assert host_result["pipeline"].startswith("X11")
+
+    _w, _h, pixel = read_bmp(shot)
+    # (the centre is avoided: the source screen's own mouse pointer rests there and is captured too)
+    for x, y in ((200, 150), (1000, 200), (300, 650), (1100, 700)):
+        assert close_to(pixel(x, y), (0x30, 0x60, 0xC0)), "captured screen colour at %s is %s" % ((x, y), pixel(x, y))
+
+    moves = [a for a in actions if a[0] == "mouse_move"]
+    assert moves, "no mouse movement reached the host: %s" % actions
+    assert any(abs(a[1] - 640) <= 2 and abs(a[2] - 400) <= 2 for a in moves), moves
+    assert ["mouse_button", 1, True] in actions and ["mouse_button", 1, False] in actions
+    assert ["key", 4, True] in actions and ["key", 4, False] in actions  # USB usage 4 is the A key
+
+
+def test_waiting_screen_and_menu_render(client_screen, tmp_path):
+    shot = tmp_path / "menu.bmp"
+    client = start_client(client_screen.display, tmp_path, "--screenshot", str(shot), "--test-menu")
+    code, _result, log = finish_client(client, tmp_path)
+    assert code == 0, log
+    width, height, pixel = read_bmp(shot)
+    assert (width, height) == (1280, 800)
+    background, panel, button = pixel(40, 40), pixel(360, 400), pixel(640, 322)
+    assert sum(background) < 60, "the area outside the menu should be dimmed, got %s" % (background,)
+    assert sum(panel) > sum(background), "the menu panel should stand out from the dimmed background"
+    assert button[2] > 150 and button[2] > button[0] + 60, "the selected menu item should be highlighted blue, got %s" % (button,)

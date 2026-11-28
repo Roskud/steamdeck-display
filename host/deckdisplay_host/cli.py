@@ -101,7 +101,7 @@ def run_selftest(settings: Settings, display_arg: str, seconds: float = 3.0) -> 
     print("ok    ffmpeg %s at %s" % (info.version, info.path))
 
     displays = list_displays()
-    print("ok    %d display(s)" % len(displays) if displays else "FAIL  no displays found")
+    print("ok    %d display(s)" % len(displays) if displays else "warn  no real displays found")
     for d in displays:
         print("        %s %dx%d @ %d Hz at (%d, %d) %s%s%s" % (d.device, d.width, d.height, d.refresh, d.x, d.y, d.name,
                                                                 " [primary]" if d.primary else "", " [virtual]" if d.virtual else ""))
@@ -127,8 +127,9 @@ def run_selftest(settings: Settings, display_arg: str, seconds: float = 3.0) -> 
         while encoder.alive and not frames and time.monotonic() < deadline:
             time.sleep(0.05)
         if frames:
+            first = len(frames)
             time.sleep(seconds)
-            count, size = len(frames), sum(frames)
+            count, size = len(frames) - first, sum(frames[first:])
             encoder.stop()
             print("ok    %s: %d frames in %.0f s (%.1f fps, %.1f Mbit/s)" % (pipeline.label, count, seconds, count / seconds,
                                                                              size * 8 / 1e6 / seconds))

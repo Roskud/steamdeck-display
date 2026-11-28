@@ -1,0 +1,6 @@
+# Runtime dependencies of the DeckDisplay host (Windows).
+customtkinter>=5.2
+pystray>=0.19
+Pillow>=10.0
+psutil>=5.9
+imageio-ffmpeg>=0.5   # bundles ffmpeg.exe, which does the screen capture and encoding

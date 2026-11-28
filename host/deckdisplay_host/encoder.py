@@ -267,7 +267,8 @@ def _capture_args(display: Display, p: StreamParams, capture: str, zero_copy: bo
                                    "-video_size", "%dx%d" % (display.width, display.height),
                                    "-i", "%s+%d,%d" % (display.device, display.x, display.y), "-vf", convert]
     if capture == "test":
-        return ["-re", "-f", "lavfi", "-i", "testsrc2=size=%dx%d:rate=%d" % (display.width, display.height, p.fps),
+        # "realtime" paces the pattern like a live source; -re would start with a burst.
+        return ["-f", "lavfi", "-i", "testsrc2=size=%dx%d:rate=%d,realtime" % (display.width, display.height, p.fps),
                 "-vf", convert]
     raise ValueError("unknown capture method %r" % capture)
 
