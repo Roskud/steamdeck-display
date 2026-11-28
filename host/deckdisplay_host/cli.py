@@ -100,6 +100,11 @@ def run_selftest(settings: Settings, display_arg: str, seconds: float = 3.0) -> 
         return 1
     print("ok    ffmpeg %s at %s" % (info.version, info.path))
 
+    if sys.platform == "win32":
+        from . import winapi
+        awareness = winapi.dpi_awareness()
+        print("%s  DPI awareness: %s" % ("ok  " if awareness == "per-monitor" else "FAIL", awareness))
+        ok = ok and awareness == "per-monitor"
     displays = list_displays()
     print("ok    %d display(s)" % len(displays) if displays else "warn  no real displays found")
     for d in displays:

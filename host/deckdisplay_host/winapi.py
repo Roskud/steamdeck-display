@@ -45,6 +45,18 @@ def enable_dpi_awareness() -> None:
         pass
 
 
+def dpi_awareness() -> str:
+    """How this process sees coordinates: "per-monitor" is what DeckDisplay needs."""
+    try:
+        user32.GetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        user32.GetAwarenessFromDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+        user32.GetAwarenessFromDpiAwarenessContext.restype = ctypes.c_int
+        value = user32.GetAwarenessFromDpiAwarenessContext(user32.GetThreadDpiAwarenessContext())
+    except (AttributeError, OSError):
+        return "unknown"
+    return {0: "unaware", 1: "system", 2: "per-monitor"}.get(value, "unknown")
+
+
 # ---- monitors (user32) ---------------------------------------------------------------------
 class RECT(ctypes.Structure):
     _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]

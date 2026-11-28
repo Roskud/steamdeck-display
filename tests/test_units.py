@@ -355,3 +355,11 @@ def test_probe_finds_a_responder_by_unicast():
     assert len(devices) == 1
     d = devices[0]
     assert (d.address, d.port, d.name, d.model, d.refresh, d.state) == ("127.0.0.1", 4242, "deck", "Steam Deck OLED", 90, "idle")
+
+
+def test_version_numbers_agree(repo_root):
+    import os
+    import deckdisplay_host
+    version = open(os.path.join(repo_root, "VERSION"), encoding="utf-8").read().strip()
+    assert deckdisplay_host.__version__ == version
+
