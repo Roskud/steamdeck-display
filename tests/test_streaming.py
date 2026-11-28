@@ -177,7 +177,7 @@ def test_busy_and_wrong_version_clients(ffmpeg_info):
         assert run.join() == "busy"
     with FakeClient(proto=99) as client, SessionRunner(client, ffmpeg_info) as run:
         assert run.join() == "protocol"
-        assert "protocol" in client.byes
+        assert client.wait_for(lambda: "protocol" in client.byes, 5), "the host should say why it hangs up"
         assert not client.frames
 
 

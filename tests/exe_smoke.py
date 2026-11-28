@@ -86,6 +86,8 @@ def window(exe, work, env, screenshot):
     user32.GetClientRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(RECT)]
     user32.ClientToScreen.argtypes = [ctypes.c_void_p, ctypes.POINTER(POINT)]
     user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+    user32.SetWindowPos.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                    ctypes.c_int, ctypes.c_uint]
 
     proc = subprocess.Popen([exe, "--lang", "en"], env=env)
     try:
@@ -98,6 +100,8 @@ def window(exe, work, env, screenshot):
             time.sleep(0.5)
         check(proc.poll() is None, "the window process keeps running")
         check(bool(hwnd) and bool(user32.IsWindowVisible(hwnd)), "a visible window titled DeckDisplay appears")
+        # Top-left corner and on top: the whole window must be on the screen to be photographed.
+        user32.SetWindowPos(hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, 0x0001 | 0x0040)  # TOPMOST, NOSIZE | SHOWWINDOW
         user32.SetForegroundWindow(hwnd)
         time.sleep(4.0)  # let it paint and let the service start up
 
@@ -111,10 +115,14 @@ def window(exe, work, env, screenshot):
         grab = [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "gdigrab", "-framerate", "1", "-draw_mouse", "0",
                 "-offset_x", str(origin.x), "-offset_y", str(origin.y), "-video_size", "%dx%d" % (width & ~1, height & ~1),
                 "-i", "desktop", "-frames:v", "1"]
-        raw = subprocess.run(grab + ["-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, timeout=60).stdout
+        shot = subprocess.run(grab + ["-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, timeout=60)
+        raw = shot.stdout
         if screenshot:
             subprocess.run(grab + ["-y", screenshot], capture_output=True, timeout=60)
         w = width & ~1
+        if len(raw) != w * (height & ~1) * 3:
+            print("      client area %dx%d at (%d, %d); ffmpeg said: %s" % (width, height, origin.x, origin.y,
+                                                                         shot.stderr.decode("utf-8", "replace")[-600:]))
         check(len(raw) == w * (height & ~1) * 3, "the window could be photographed")
 
         def pixel(x, y):

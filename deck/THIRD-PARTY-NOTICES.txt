@@ -1,0 +1,27 @@
+Third-party software in the DeckDisplay client
+==============================================
+
+DeckDisplay itself is released under the MIT License (see LICENSE). Its complete source
+code, including the script that builds this program from the components below, is at
+https://github.com/Roskud/steamdeck-display - so the program can be rebuilt against other
+versions of these libraries.
+
+FFmpeg (libavcodec, libavutil) - statically linked
+    Copyright (c) the FFmpeg developers. GNU Lesser General Public License, version 2.1
+    or later. Built without GPL or non-free components (H.264 decoder and VA-API only).
+    Source: https://ffmpeg.org/download.html
+    License text: https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+
+SDL2 (Simple DirectMedia Layer) - statically linked
+    Copyright (C) 1997-2024 Sam Lantinga. zlib License.
+    Source: https://github.com/libsdl-org/SDL
+    This software is provided 'as-is', without any express or implied warranty. In no
+    event will the authors be held liable for any damages arising from the use of this
+    software. Permission is granted to anyone to use this software for any purpose,
+    including commercial applications, and to alter it and redistribute it freely.
+
+DejaVu Sans - glyphs embedded as a bitmap atlas for the on-screen interface
+    License follows.
+
+--------------------------------------------------------------------------------------
+

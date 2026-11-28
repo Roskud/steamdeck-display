@@ -14,7 +14,8 @@ import time
 import pytest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-CLIENT = os.path.join(ROOT, "client", "build", "deckdisplay-client")
+# DECKDISPLAY_CLIENT points the tests at another build, e.g. the statically linked release binary.
+CLIENT = os.environ.get("DECKDISPLAY_CLIENT") or os.path.join(ROOT, "client", "build", "deckdisplay-client")
 
 pytestmark = [
     pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs Linux"),

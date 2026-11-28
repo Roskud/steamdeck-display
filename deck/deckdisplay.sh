@@ -1,0 +1,20 @@
+#!/bin/bash
+# Starts the DeckDisplay client. This is the file to add to Steam as a non-Steam game.
+# Extra arguments are passed on to the client (try --help).
+
+DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+
+# Steam launches non-Steam programs with its own runtime libraries and overlay
+# hooks in the environment. The client is built against the system libraries
+# and needs neither.
+unset LD_LIBRARY_PATH LD_PRELOAD
+
+STATE="${XDG_STATE_HOME:-$HOME/.local/state}/deckdisplay"
+mkdir -p "$STATE" 2>/dev/null && exec 2>"$STATE/client.log"
+
+# Keep the session from being treated as idle while the picture is shown.
+if command -v systemd-inhibit >/dev/null 2>&1; then
+    exec systemd-inhibit --what=idle --who=DeckDisplay --why="Showing a PC screen" \
+        "$DIR/deckdisplay-client" "$@"
+fi
+exec "$DIR/deckdisplay-client" "$@"
