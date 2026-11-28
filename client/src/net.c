@@ -250,6 +250,7 @@ static void handle_hello(Net *n, const uint8_t *p, size_t len) {
     snprintf(a->host_name, sizeof(a->host_name), "%s", host);
     a->status_state[0] = '\0';
     a->status_text[0] = '\0';
+    a->last_rx_us = now_us();
     SDL_UnlockMutex(a->lock);
     app_wake(a);
 }
@@ -312,9 +313,6 @@ static void handle_video_frame(Net *n, const uint8_t *p, size_t len, int flags, 
             request_keyframe(n);
         } else {
             n->need_keyframe = false;
-            if (r == 0 && !stale) {
-                dropped = false; /* decoder delay: nothing to show yet */
-            }
         }
         if (out && out->format != AV_PIX_FMT_NV12 && out->format != AV_PIX_FMT_YUV420P &&
             out->format != AV_PIX_FMT_YUVJ420P) {
@@ -324,6 +322,7 @@ static void handle_video_frame(Net *n, const uint8_t *p, size_t len, int flags, 
     }
 
     SDL_LockMutex(a->lock);
+    a->last_rx_us = now_us();
     a->frames_received++;
     a->bytes_received += len + DD_HEADER_SIZE;
     if (dropped || stale) {
@@ -364,14 +363,15 @@ static void handle_ping(Net *n, const uint8_t *p, size_t len) {
     memcpy(pong + 8, p + 8, 8);  /* host time, echoed */
     wr64(pong + 16, now_us());
     tx_append(n, DD_MSG_PONG, 0, pong, sizeof(pong));
+    App *a = n->app;
+    SDL_LockMutex(a->lock);
+    a->last_rx_us = now_us();
     if (rtt > 0) {
-        App *a = n->app;
-        SDL_LockMutex(a->lock);
         a->clock_valid = true;
         a->clock_offset_us = offset;
         a->rtt_us = rtt;
-        SDL_UnlockMutex(a->lock);
     }
+    SDL_UnlockMutex(a->lock);
 }
 
 static void handle_status(Net *n, const uint8_t *p, size_t len) {

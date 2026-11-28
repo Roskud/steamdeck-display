@@ -55,13 +55,14 @@ static struct {
     int video_w, video_h, video_fps;
     int64_t clock_offset_us;
     uint32_t rtt_us;
+    uint64_t last_rx_us;
 } S;
 
 static struct {
     bool menu_open, show_stats;
     int menu_items[4], menu_count, menu_sel, menu_pressed;
     double fps, mbit, latency_ms, decode_ms;
-    uint64_t last_frame_us, rendered, rendered_prev, latency_sum_us, latency_count;
+    uint64_t rendered, rendered_prev, latency_sum_us, latency_count;
     uint64_t prev_bytes, prev_decode_us, prev_decoded, dropped;
     char addresses[256];
     int address_count;
@@ -93,6 +94,12 @@ void app_wake(App *app) {
 
 static bool streaming(void) {
     return S.conn_state == CONN_STREAMING && g_gfx.have_video;
+}
+
+/* The host pings every second, so a long silence means the link itself has stalled
+ * (a still desktop alone never triggers this). */
+static bool link_silent(uint64_t now) {
+    return now > S.last_rx_us && now - S.last_rx_us > 2500000ull;
 }
 
 /* ---- input forwarding -------------------------------------------------------------- */
@@ -664,7 +671,7 @@ static void draw(uint64_t now) {
     if (streaming() && !U.fatal) {
         gfx_clear(g, (SDL_Color){0, 0, 0, 255});
         gfx_draw_video(g);
-        if (now - U.last_frame_us > 1500000ull) {
+        if (link_silent(now)) {
             draw_badge(tr(STR_NO_SIGNAL), COL_WARN);
         } else if (U.show_stats) {
             draw_stats();
@@ -934,6 +941,7 @@ int main(int argc, char **argv) {
         S.clock_valid = g_app.clock_valid;
         S.clock_offset_us = g_app.clock_offset_us;
         S.rtt_us = g_app.rtt_us;
+        S.last_rx_us = g_app.last_rx_us;
         S.format_error = g_app.format_error;
         S.video_w = g_app.video_w;
         S.video_h = g_app.video_h;
@@ -964,7 +972,6 @@ int main(int argc, char **argv) {
         if (frame) {
             if (S.conn_state == CONN_STREAMING && gfx_upload_frame(&g_gfx, frame) == 0) {
                 U.rendered++;
-                U.last_frame_us = now;
                 if (S.clock_valid) {
                     int64_t lat = (int64_t)now - ((int64_t)frame_host_us + S.clock_offset_us);
                     if (lat >= 0 && lat < 5000000) {
@@ -1009,7 +1016,7 @@ int main(int argc, char **argv) {
             g_running = false;
         }
 
-        bool stale_badge = streaming() && now - U.last_frame_us > 1500000ull && now - last_draw > 500000ull;
+        bool stale_badge = streaming() && link_silent(now) && now - last_draw > 500000ull;
         if (g_dirty || animate || shot_now || stale_badge) {
             draw(now);
             if (shot_now) {

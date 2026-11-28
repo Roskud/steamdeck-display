@@ -72,6 +72,7 @@ typedef struct App {
     int64_t clock_offset_us; /* client clock - host clock */
     uint32_t rtt_us;
     uint64_t frames_received, frames_dropped, bytes_received, decode_us_total, frames_decoded;
+    uint64_t last_rx_us; /* when the host was last heard from (frames or pings) */
     bool format_error;
 } App;
 
