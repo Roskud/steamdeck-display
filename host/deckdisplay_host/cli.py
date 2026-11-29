@@ -235,6 +235,11 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--list-displays", action="store_true", help="print the displays and exit")
     d.add_argument("--discover", action="store_true", help="search the network for Steam Decks and exit")
     d.add_argument("--selftest", action="store_true", help="check ffmpeg, screen capture and encoding, then exit")
+    v = p.add_argument_group("virtual display (needs administrator rights)")
+    v.add_argument("--install-virtual-display", action="store_true",
+                   help="install the bundled virtual display driver, so the Deck is a separate second screen")
+    v.add_argument("--remove-virtual-display", action="store_true",
+                   help="remove the virtual display again (only if DeckDisplay installed it)")
     return p
 
 
@@ -245,7 +250,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         from . import winapi
         winapi.enable_dpi_awareness()
 
-    cli_mode = args.headless or args.list_displays or args.discover or args.selftest or bool(args.connect)
+    driver_job = args.install_virtual_display or args.remove_virtual_display
+    cli_mode = (args.headless or args.list_displays or args.discover or args.selftest or bool(args.connect)
+                or driver_job)
     setup_logging(args.log_file, args.verbose, console=cli_mode)
     settings = Settings()
     i18n.set_language(args.lang or (settings["language"] if settings["language"] != "auto" else i18n.detect_language()))
@@ -254,6 +261,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         # A windowed build has no console: mirror what would be printed into the log file.
         sys.stdout = _Tee(sys.stdout, args.log_file)
 
+    if driver_job:
+        from . import vdisplay
+        action = vdisplay.install if args.install_virtual_display else vdisplay.remove
+        result = action(print)
+        print("RESULT %s" % result)
+        return vdisplay.EXIT_CODES.get(result, 12)
     if args.list_displays:
         return _print_displays()
     if args.discover:

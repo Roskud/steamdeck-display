@@ -1,21 +1,103 @@
-"""Helper for the "Virtual Display Driver" project's settings file.
+"""The virtual display: a driver that makes Windows believe one more monitor is connected.
 
-The driver (https://github.com/VirtualDrivers/Virtual-Display-Driver) reads the modes it
-offers from C:\\VirtualDisplayDriver\\vdd_settings.xml. Out of the box that file lists
-1920x1080, 2560x1440 and 3840x2160 but not the Steam Deck's own 1280x800, so this module
-can add it. The file is edited as text - one <resolution> block is inserted and nothing
-else is touched - and the previous version is kept next to it as a backup.
+DeckDisplay ships the "Virtual Display Driver" (https://github.com/VirtualDrivers/Virtual-Display-Driver,
+MIT licence) and can install it, so that the Steam Deck becomes a separate second screen
+instead of a copy of the main one. Installing follows that project's own unattended
+procedure: the certificates of the driver's signature go into the machine's "trusted
+publishers" (Windows then installs the driver without a prompt), and nefcon
+(https://github.com/nefarius/nefcon) creates the device and installs the driver.
+
+The driver reads the modes it offers from C:\\VirtualDisplayDriver\\vdd_settings.xml. The
+first mode listed there is the one Windows starts with, so the file written here begins
+with the Steam Deck's own 1280x800.
+
+Everything this module adds is recorded under HKLM\\SOFTWARE\\DeckDisplay, and removing the
+display takes away exactly that: a driver the user installed some other way is left alone.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Callable, List, Optional, Tuple
 
-VDD_CONFIG = r"C:\VirtualDisplayDriver\vdd_settings.xml"
+VDD_DIR = r"C:\VirtualDisplayDriver"
+VDD_CONFIG = VDD_DIR + r"\vdd_settings.xml"
+HARDWARE_ID = r"Root\MttVDD"
+DISPLAY_CLASS_GUID = "4d36e968-e325-11ce-bfc1-08002be10318"
+REGISTRY_KEY = r"SOFTWARE\DeckDisplay"
+STORE = "TrustedPublisher"
+STORE_KEY = r"SOFTWARE\Microsoft\SystemCertificates\TrustedPublisher\Certificates"
+
+# Exit codes of "DeckDisplay.exe --install-virtual-display" / "--remove-virtual-display".
+EXIT_CODES = {"installed": 0, "present": 0, "removed": 0, "absent": 0, "not_ours": 0, "reboot": 0,
+              "no_files": 10, "not_admin": 11, "failed": 12}
+
+# What the driver offers. The first resolution is the mode Windows starts with; its refresh
+# rate is the starting one, the global list is offered for every resolution.
+DEFAULT_SETTINGS = """<?xml version='1.0' encoding='utf-8'?>
+<vdd_settings>
+    <monitors>
+        <count>1</count>
+    </monitors>
+    <gpu>
+        <friendlyname>default</friendlyname>
+    </gpu>
+    <global>
+        <g_refresh_rate>60</g_refresh_rate>
+        <g_refresh_rate>90</g_refresh_rate>
+        <g_refresh_rate>120</g_refresh_rate>
+    </global>
+    <resolutions>
+        <resolution>
+            <width>1280</width>
+            <height>800</height>
+            <refresh_rate>60</refresh_rate>
+        </resolution>
+        <resolution>
+            <width>1920</width>
+            <height>1200</height>
+            <refresh_rate>60</refresh_rate>
+        </resolution>
+        <resolution>
+            <width>1920</width>
+            <height>1080</height>
+            <refresh_rate>60</refresh_rate>
+        </resolution>
+        <resolution>
+            <width>2560</width>
+            <height>1600</height>
+            <refresh_rate>60</refresh_rate>
+        </resolution>
+        <resolution>
+            <width>2560</width>
+            <height>1440</height>
+            <refresh_rate>60</refresh_rate>
+        </resolution>
+    </resolutions>
+    <options>
+        <CustomEdid>false</CustomEdid>
+        <PreventSpoof>false</PreventSpoof>
+        <EdidCeaOverride>false</EdidCeaOverride>
+        <HardwareCursor>true</HardwareCursor>
+        <SDR10bit>false</SDR10bit>
+        <HDRPlus>false</HDRPlus>
+        <logging>false</logging>
+        <debuglogging>false</debuglogging>
+    </options>
+</vdd_settings>
+"""
 
 _ENTRY = r"<resolution>\s*<width>\s*%d\s*</width>\s*<height>\s*%d\s*</height>"
+Log = Callable[[str], None]
 
+
+# ---- the settings file ------------------------------------------------------------------------
 
 def has_resolution(xml_text: str, width: int, height: int) -> bool:
     return re.search(_ENTRY % (width, height), xml_text) is not None
@@ -77,3 +159,351 @@ def ensure_resolution(width: int = 1280, height: int = 800, path: str = VDD_CONF
     except OSError:
         return "denied"
     return "added"
+
+
+# ---- the certificates of the driver's signature ----------------------------------------------------
+
+def _der_items(data: bytes, start: int, end: int) -> List[Tuple[int, int, int, int]]:
+    """The DER elements between start and end: (tag, start of the element, start of its content, end)."""
+    items = []
+    pos = start
+    while pos < end:
+        tag = data[pos]
+        length = data[pos + 1]
+        header = 2
+        if length & 0x80:
+            count = length & 0x7F
+            if count == 0 or count > 4:
+                raise ValueError("unsupported length encoding")
+            length = int.from_bytes(data[pos + 2:pos + 2 + count], "big")
+            header += count
+        content = pos + header
+        if content + length > end:
+            raise ValueError("element runs past its container")
+        items.append((tag, pos, content, content + length))
+        pos = content + length
+    return items
+
+
+def certificates_in_catalog(data: bytes) -> List[bytes]:
+    """The certificates (DER) carried in a signed catalog file: the signer's and those above it.
+
+    A .cat file is a PKCS #7 "signed data" structure:
+        ContentInfo { type, [0] SignedData { version, digests, content, [0] certificates, ..., signers } }
+    """
+    try:
+        outer = _der_items(data, 0, len(data))
+        if not outer or outer[0][0] != 0x30:
+            return []
+        info = _der_items(data, outer[0][2], outer[0][3])
+        wrapped = next((item for item in info if item[0] == 0xA0), None)
+        if wrapped is None:
+            return []
+        signed = _der_items(data, wrapped[2], wrapped[3])
+        if not signed or signed[0][0] != 0x30:
+            return []
+        fields = _der_items(data, signed[0][2], signed[0][3])
+        carried = next((item for item in fields[3:] if item[0] == 0xA0), None)
+        if carried is None:
+            return []
+        return [data[begin:end] for tag, begin, _content, end in _der_items(data, carried[2], carried[3]) if tag == 0x30]
+    except (ValueError, IndexError):
+        return []
+
+
+def thumbprint(certificate: bytes) -> str:
+    """What Windows calls a certificate's thumbprint: the SHA-1 of its DER form, in upper-case hex."""
+    return hashlib.sha1(certificate).hexdigest().upper()  # noqa: S324 - an identifier, not a security measure
+
+
+# ---- what is installed ---------------------------------------------------------------------------------
+
+def bundled_driver_dir() -> Optional[str]:
+    """The folder with the driver files shipped with DeckDisplay, if they are there."""
+    candidates = [os.environ.get("DECKDISPLAY_VDD_DIR", "")]
+    if getattr(sys, "frozen", False):
+        candidates.append(os.path.join(os.path.dirname(sys.executable), "drivers", "vdd"))
+    else:
+        here = os.path.dirname(os.path.abspath(__file__))
+        candidates.append(os.path.join(os.path.dirname(here), "dist", "DeckDisplay", "drivers", "vdd"))
+    for folder in candidates:
+        if folder and all(os.path.isfile(os.path.join(folder, name)) for name in ("MttVDD.inf", "mttvdd.cat", "nefconc.exe")):
+            return folder
+    return None
+
+
+def driver_installed() -> bool:
+    """Is the virtual display's device known to Windows (installed by DeckDisplay or by anyone else)?"""
+    if sys.platform != "win32":
+        return False
+    import winreg
+    try:
+        root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Enum\ROOT")
+    except OSError:
+        return False
+    with root:
+        for group in _subkeys(root):
+            try:
+                with winreg.OpenKey(root, group) as devices:
+                    for instance in _subkeys(devices):
+                        try:
+                            with winreg.OpenKey(devices, instance) as device:
+                                ids, _kind = winreg.QueryValueEx(device, "HardwareID")
+                        except OSError:
+                            continue
+                        if isinstance(ids, str):
+                            ids = [ids]
+                        if any(str(item).lower() == HARDWARE_ID.lower() for item in ids or ()):
+                            return True
+            except OSError:
+                continue
+    return False
+
+
+def _subkeys(key) -> List[str]:
+    import winreg
+    names = []
+    index = 0
+    while True:
+        try:
+            names.append(winreg.EnumKey(key, index))
+        except OSError:
+            return names
+        index += 1
+
+
+def installed_by_us() -> bool:
+    return bool(_recorded("VirtualDisplay", 0))
+
+
+def is_admin() -> bool:
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except OSError:
+        return False
+
+
+def _recorded(name: str, default):
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, REGISTRY_KEY) as key:
+            return winreg.QueryValueEx(key, name)[0]
+    except OSError:
+        return default
+
+
+def _record(name: str, value) -> None:
+    import winreg
+    with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, REGISTRY_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        if isinstance(value, int):
+            winreg.SetValueEx(key, name, 0, winreg.REG_DWORD, value)
+        else:
+            winreg.SetValueEx(key, name, 0, winreg.REG_MULTI_SZ, list(value))
+
+
+def _forget() -> None:
+    import winreg
+    for name in ("VirtualDisplay", "VirtualDisplayCertificates", "VirtualDisplaySettings"):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, REGISTRY_KEY, 0, winreg.KEY_SET_VALUE) as key:
+                winreg.DeleteValue(key, name)
+        except OSError:
+            pass
+    try:
+        winreg.DeleteKey(winreg.HKEY_LOCAL_MACHINE, REGISTRY_KEY)   # only succeeds once it is empty
+    except OSError:
+        pass
+
+
+def _certificate_trusted(mark: str) -> bool:
+    import winreg
+    try:
+        winreg.CloseKey(winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, STORE_KEY + "\\" + mark))
+        return True
+    except OSError:
+        return False
+
+
+def _run(command: List[str], log: Log, timeout: float = 120.0) -> int:
+    """Runs a helper program without a console window; its output goes to the log."""
+    try:
+        done = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                              timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log("%s: %s" % (os.path.basename(command[0]), exc))
+        return -1
+    for line in done.stdout.decode("utf-8", "replace").splitlines():
+        if line.strip():
+            log("  " + line.strip())
+    return done.returncode
+
+
+# ---- installing and removing ---------------------------------------------------------------------------
+
+def install(log: Log = lambda _text: None) -> str:
+    """Installs the virtual display. Needs administrator rights.
+
+    Returns "installed", "present" (the driver was there already), "reboot" (installed, Windows
+    wants a restart), "no_files" (this copy of DeckDisplay has no driver files), "not_admin"
+    or "failed".
+    """
+    if sys.platform != "win32":
+        return "failed"
+    if driver_installed():
+        log("the virtual display driver is already installed")
+        state = ensure_resolution(1280, 800)
+        if state == "added":
+            log("added 1280x800 to %s (the old file is kept as a backup)" % VDD_CONFIG)
+        return "present"
+    folder = bundled_driver_dir()
+    if folder is None:
+        log("the driver files are not part of this copy of DeckDisplay")
+        return "no_files"
+    if not is_admin():
+        log("installing a driver needs administrator rights")
+        return "not_admin"
+
+    # 1. The modes: written before the driver starts, so that it comes up in 1280x800.
+    try:
+        if os.path.exists(VDD_CONFIG):
+            state = ensure_resolution(1280, 800)
+            log("settings file kept (%s): 1280x800 %s" % (VDD_CONFIG, state))
+        else:
+            os.makedirs(VDD_DIR, exist_ok=True)
+            with open(VDD_CONFIG, "w", encoding="utf-8", newline="\r\n") as fh:
+                fh.write(DEFAULT_SETTINGS)
+            _record("VirtualDisplaySettings", 1)
+            log("wrote %s" % VDD_CONFIG)
+    except OSError as exc:
+        log("could not write %s: %s" % (VDD_CONFIG, exc))
+
+    # 2. The publisher of the driver becomes a trusted one: no "install this device software?" prompt.
+    with open(os.path.join(folder, "mttvdd.cat"), "rb") as fh:
+        certificates = certificates_in_catalog(fh.read())
+    if not certificates:
+        log("the driver's catalog carries no certificates")
+        return "failed"
+    added = list(_recorded("VirtualDisplayCertificates", []) or [])
+    work = tempfile.mkdtemp(prefix="deckdisplay-vdd-")
+    try:
+        for certificate in certificates:
+            mark = thumbprint(certificate)
+            if _certificate_trusted(mark):
+                continue
+            path = os.path.join(work, mark + ".cer")
+            with open(path, "wb") as fh:
+                fh.write(certificate)
+            if _run(["certutil.exe", "-addstore", "-f", STORE, path], log) != 0:
+                log("could not add certificate %s to the trusted publishers" % mark)
+                return "failed"
+            added.append(mark)
+            _record("VirtualDisplayCertificates", added)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+    # 3. The device and its driver.
+    code = _run([os.path.join(folder, "nefconc.exe"), "install", os.path.join(folder, "MttVDD.inf"), HARDWARE_ID], log)
+    if code not in (0, 3010):
+        log("the driver installer ended with code %d" % code)
+        return "failed"
+    _record("VirtualDisplay", 1)
+    for _attempt in range(30):
+        if driver_installed():
+            break
+        time.sleep(0.5)
+    else:
+        log("the driver was installed but its device did not appear")
+        return "failed"
+    log("the virtual display is installed")
+    return "reboot" if code == 3010 else "installed"
+
+
+def remove(log: Log = lambda _text: None, only_ours: bool = True) -> str:
+    """Removes the virtual display again. Needs administrator rights.
+
+    Returns "removed", "absent" (there was nothing to remove), "not_ours" (the driver is
+    there but DeckDisplay did not install it, so it stays), "not_admin" or "failed".
+    """
+    if sys.platform != "win32":
+        return "failed"
+    present, ours = driver_installed(), installed_by_us()
+    if not present and not ours:
+        return "absent"
+    if present and only_ours and not ours:
+        log("the virtual display driver was not installed by DeckDisplay: leaving it in place")
+        return "not_ours"
+    if not is_admin():
+        log("removing a driver needs administrator rights")
+        return "not_admin"
+    result = "removed"
+    if present:
+        tool = os.path.join(bundled_driver_dir() or "", "nefconc.exe")
+        code = _run([tool, "--remove-device-node", "--hardware-id", HARDWARE_ID, "--class-guid", DISPLAY_CLASS_GUID], log)
+        if code not in (0, 3010):
+            log("the driver could not be removed (code %d)" % code)
+            result = "failed"
+    for mark in _recorded("VirtualDisplayCertificates", []) or []:
+        _run(["certutil.exe", "-delstore", STORE, mark], log)
+    if _recorded("VirtualDisplaySettings", 0):
+        for name in (VDD_CONFIG, VDD_CONFIG + ".deckdisplay-backup"):
+            try:
+                os.remove(name)
+            except OSError:
+                pass
+        try:
+            os.rmdir(VDD_DIR)      # only if nothing else lives there
+        except OSError:
+            pass
+    if result == "removed":
+        _forget()
+        log("the virtual display is removed")
+    return result
+
+
+def run_elevated(action: str, log_file: str = "") -> str:
+    """Runs "install" or "remove" in a copy of this program started as administrator (Windows asks).
+
+    Returns what install()/remove() returned there, or "not_admin" if the question was declined.
+    """
+    if sys.platform != "win32":
+        return "failed"
+    import ctypes
+    from ctypes import wintypes
+
+    class ShellExecuteInfo(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("fMask", ctypes.c_ulong), ("hwnd", wintypes.HWND),
+                    ("lpVerb", wintypes.LPCWSTR), ("lpFile", wintypes.LPCWSTR), ("lpParameters", wintypes.LPCWSTR),
+                    ("lpDirectory", wintypes.LPCWSTR), ("nShow", ctypes.c_int), ("hInstApp", wintypes.HINSTANCE),
+                    ("lpIDList", ctypes.c_void_p), ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY),
+                    ("dwHotKey", wintypes.DWORD), ("hIcon", wintypes.HANDLE), ("hProcess", wintypes.HANDLE)]
+
+    arguments = ["--%s-virtual-display" % action]
+    if log_file:
+        arguments += ["--log-file", log_file]
+    if getattr(sys, "frozen", False):
+        program = sys.executable
+    else:
+        program = sys.executable
+        arguments = ["-m", "deckdisplay_host"] + arguments
+    info = ShellExecuteInfo()
+    info.cbSize = ctypes.sizeof(info)
+    info.fMask = 0x00000040          # SEE_MASK_NOCLOSEPROCESS: hand back the process to wait for
+    info.lpVerb = "runas"
+    info.lpFile = program
+    info.lpParameters = subprocess.list2cmdline(arguments)
+    info.lpDirectory = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) if not getattr(sys, "frozen", False) else None
+    info.nShow = 0
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    if not shell32.ShellExecuteExW(ctypes.byref(info)) or not info.hProcess:
+        return "not_admin"           # the person said no at the Windows prompt
+    kernel32.WaitForSingleObject(wintypes.HANDLE(info.hProcess), 0xFFFFFFFF)
+    code = wintypes.DWORD()
+    kernel32.GetExitCodeProcess(wintypes.HANDLE(info.hProcess), ctypes.byref(code))
+    kernel32.CloseHandle(wintypes.HANDLE(info.hProcess))
+    if code.value == 0:
+        return "installed" if action == "install" else "removed"
+    return {10: "no_files", 11: "not_admin"}.get(code.value, "failed")

@@ -65,15 +65,19 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: python -m pip install --disable-pip-version-check -r host/requirements.txt -r tests/requirements.txt pyinstaller
-      - name: Build DeckDisplay.exe
-        run: python host/build_windows.py
+      - name: Build DeckDisplay.exe and the installer
+        run: python host/build_windows.py --installer
       - name: Smoke-test the packaged program (diagnostics, streaming, window)
         run: python tests/exe_smoke.py host/dist/DeckDisplay/DeckDisplay.exe host/dist/window.png
+      - name: Test the installer (silent install, virtual display driver, streaming from it, uninstall)
+        run: python tests/installer_smoke.py host/dist/DeckDisplay-Setup-x64.exe
       - name: Upload the build
         uses: actions/upload-artifact@v4
         with:
           name: DeckDisplay-Windows-x64
-          path: host/dist/DeckDisplay-Windows-x64.zip
+          path: |
+            host/dist/DeckDisplay-Setup-x64.exe
+            host/dist/DeckDisplay-Windows-x64.zip
           if-no-files-found: error
       - name: Upload a screenshot of the window
         if: always()
@@ -175,6 +179,7 @@ jobs:
           ls -lR artifacts
           gh release create "$tag" --target "$GITHUB_SHA" --title "DeckDisplay $version" \
             --notes-file docs/RELEASE_NOTES.md \
+            artifacts/DeckDisplay-Windows-x64/DeckDisplay-Setup-x64.exe \
             artifacts/DeckDisplay-Windows-x64/DeckDisplay-Windows-x64.zip \
             artifacts/DeckDisplay-SteamDeck/DeckDisplay-SteamDeck.tar.gz \
             artifacts/DeckDisplay-SteamDeck/install.sh

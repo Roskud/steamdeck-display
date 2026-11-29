@@ -456,3 +456,49 @@ def test_a_deck_with_two_network_addresses_keeps_the_one_in_use():
     assert [d.address for d in scanner.devices()] == ["192.168.1.20"], "no hopping between equal links"
     scanner._merge([_seen("192.168.1.77", instance="deck-2")])     # a different Deck is a different entry
     assert sorted(d.instance for d in scanner.devices()) == ["deck-1", "deck-2"]
+
+
+# ---- the virtual display driver ------------------------------------------------------------------
+
+def _der(tag, content):
+    size = len(content)
+    if size < 0x80:
+        head = bytes([size])
+    else:
+        encoded = size.to_bytes((size.bit_length() + 7) // 8, "big")
+        head = bytes([0x80 | len(encoded)]) + encoded
+    return bytes([tag]) + head + content
+
+
+def test_certificates_are_read_from_a_signed_catalog():
+    """The driver's signature carries its publisher's certificates; they are what Windows has to trust."""
+    from deckdisplay_host.vdisplay import certificates_in_catalog, thumbprint
+    small = _der(0x30, _der(0x02, b"\x05"))
+    large = _der(0x30, _der(0x04, b"x" * 300))                      # needs the long form of a length
+    signed = _der(0x30, _der(0x02, b"\x01") + _der(0x31, b"") + _der(0x30, _der(0x06, b"\x2a"))
+                  + _der(0xA0, small + large) + _der(0x31, b""))
+    catalog = _der(0x30, _der(0x06, b"\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02") + _der(0xA0, signed))
+    assert certificates_in_catalog(catalog) == [small, large]
+    assert len(thumbprint(small)) == 40 and thumbprint(small) == thumbprint(small).upper()
+
+    unsigned = _der(0x30, _der(0x06, b"\x2a") + _der(0xA0, _der(0x30, _der(0x02, b"\x01") + _der(0x31, b"")
+                                                                 + _der(0x30, b"") + _der(0x31, b""))))
+    assert certificates_in_catalog(unsigned) == []
+    for broken in (b"", b"not a catalog", catalog[:40], b"\x30\x84\xff\xff\xff\xff"):
+        assert certificates_in_catalog(broken) == []
+
+
+def test_the_virtual_display_starts_in_the_decks_own_mode():
+    from deckdisplay_host import vdisplay
+    import xml.dom.minidom
+    document = xml.dom.minidom.parseString(vdisplay.DEFAULT_SETTINGS)
+    first = document.getElementsByTagName("resolution")[0]
+    values = {name: first.getElementsByTagName(name)[0].firstChild.data for name in ("width", "height", "refresh_rate")}
+    assert values == {"width": "1280", "height": "800", "refresh_rate": "60"}, "the first mode is the one Windows starts with"
+    rates = [node.firstChild.data for node in document.getElementsByTagName("g_refresh_rate")]
+    assert "60" in rates and "90" in rates, "60 Hz for the LCD model, 90 Hz for the OLED one"
+    assert document.getElementsByTagName("count")[0].firstChild.data == "1"
+    assert vdisplay.has_resolution(vdisplay.DEFAULT_SETTINGS, 1280, 800)
+    assert vdisplay.add_resolution(vdisplay.DEFAULT_SETTINGS, 1280, 800) == vdisplay.DEFAULT_SETTINGS
+    assert set(vdisplay.EXIT_CODES) >= {"installed", "present", "removed", "no_files", "not_admin", "failed"}
+    assert vdisplay.EXIT_CODES["installed"] == 0 and vdisplay.EXIT_CODES["failed"] != 0
