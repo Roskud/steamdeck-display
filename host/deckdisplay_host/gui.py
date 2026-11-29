@@ -241,7 +241,7 @@ _ENCODERS = [("auto", "enc_auto"), ("nvenc", "NVIDIA NVENC"), ("amf", "AMD AMF")
              ("x264", "enc_x264"), ("mf", "Media Foundation")]
 _CAPTURES = [("auto", "enc_auto"), ("ddagrab", "Desktop Duplication"), ("gfxcapture", "Windows Graphics Capture"),
              ("gdigrab", "GDI")]
-_FPS = [(0, "auto"), (30, "30"), (60, "60"), (90, "90"), (120, "120")]
+_FPS = [(0, "auto"), (30, "30"), (60, "60")]
 _TOUCH = [("touch", "touch_touch"), ("mouse", "touch_mouse"), ("off", "touch_off")]
 _SCALES = [("fit", "scale_fit"), ("native", "scale_native")]
 _LANGS = [("auto", "auto"), ("ru", "Русский"), ("en", "English")]

@@ -234,7 +234,7 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--display", metavar="N|NAME|test", help="display to stream (see --list-displays)")
     g.add_argument("--link", choices=("auto", "usb", "network"),
                    help="which connection to use: the USB cable when plugged in (auto), only the cable, only the network")
-    g.add_argument("--fps", type=int, help="frames per second (default: automatic)")
+    g.add_argument("--fps", type=int, help="frames per second, at most 60 (default: automatic)")
     g.add_argument("--bitrate", type=int, metavar="MBIT", help="video bitrate in Mbit/s")
     g.add_argument("--encoder", choices=("auto", "nvenc", "amf", "qsv", "x264", "mf"))
     g.add_argument("--capture", choices=("auto", "ddagrab", "gfxcapture", "gdigrab"))

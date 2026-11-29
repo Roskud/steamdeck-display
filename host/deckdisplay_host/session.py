@@ -350,7 +350,9 @@ class StreamSession:
     def _params_for(self, display: Display) -> StreamParams:
         cfg, client = self._config, self.client
         fps = cfg.fps or min(client.refresh or 60, display.refresh or 60)
-        fps = max(10, min(240, fps))
+        # 60 at most: faster streams only add load on the graphics driver, and the virtual
+        # display runs at 60 Hz anyway.
+        fps = max(10, min(60, fps))
         if cfg.scale == "native":
             width, height = display.width & ~1, display.height & ~1
         else:

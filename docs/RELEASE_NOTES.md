@@ -1,4 +1,4 @@
-## DeckDisplay 2.1.2 — Steam Deck как второй монитор для ПК
+## DeckDisplay 2.1.3 — Steam Deck как второй монитор для ПК
 
 ### Что скачать
 
@@ -16,6 +16,10 @@ curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/
 ```
 
 **Обновление.** На ПК запустите новый установщик поверх старой версии (с галочкой «Установить виртуальный дисплей») и перезагрузите ПК. С 2.1.0 на Deck ничего обновлять не нужно; с 2.0 выполните на Deck ту же команду ещё раз — она обновит и программу, и службу USB‑связи (спросит пароль `sudo`). Версии 2.0 и 2.1 совместимы между собой; чтобы способ подключения был виден и на ПК, и на Deck, обновите обе стороны.
+
+### Что нового в 2.1.3
+
+- **Не больше 60 кадров в секунду.** В настройках остались «Авто», 30 и 60; 90 и 120 убраны, а «Авто» не поднимается выше 60. Если раньше было выбрано 90 или 120, программа переключится на «Авто».
 
 ### Что нового в 2.1.2
 
@@ -50,12 +54,16 @@ curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/
 
 ---
 
-## DeckDisplay 2.1.2 — your Steam Deck as a second monitor for a PC
+## DeckDisplay 2.1.3 — your Steam Deck as a second monitor for a PC
 
 - **Windows 10/11:** run **`DeckDisplay-Setup-x64.exe`**. It installs the program, FFmpeg and the virtual display driver — nothing else to download. (`DeckDisplay-Windows-x64.zip` is the same without installing; the virtual display is then set up with a button in the program.)
 - **Steam Deck:** in Desktop Mode open Konsole and run
   `curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/install.sh | bash -s -- --usb`
   (or unpack `DeckDisplay-SteamDeck.tar.gz` and run `./install.sh`). Coming from 2.1.0 the Deck needs no update; from 2.0, run the same command again: it updates the USB link service too.
+
+New in 2.1.3:
+
+- **No more than 60 frames a second.** The settings offer "Auto", 30 and 60; 90 and 120 are gone, and "Auto" never goes above 60. A saved 90 or 120 becomes "Auto".
 
 New in 2.1.2 — for PCs that froze while streaming (the picture stops while the sound goes on, sometimes the cursor too), mostly with AMD Radeon cards:
 

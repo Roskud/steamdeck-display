@@ -93,7 +93,7 @@ class Settings:
             except (TypeError, ValueError):
                 return default
             if key == "fps":
-                return value if value in (0, 30, 60, 90, 120) else default
+                return value if value in (0, 30, 60) else default    # 90/120 from older versions -> auto
             if key == "bitrate_mbps":
                 return max(2, min(150, value))
             return value

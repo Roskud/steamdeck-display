@@ -325,8 +325,8 @@ def test_readonly_settings_are_not_written(tmp_path):
     path = tmp_path / "s.json"
     s = Settings(str(path))
     s.readonly = True
-    s.set("fps", 90)
-    assert s["fps"] == 90 and not path.exists()
+    s.set("fps", 30)
+    assert s["fps"] == 30 and not path.exists()
 
 
 # ---- discovery -----------------------------------------------------------------------------------
@@ -560,3 +560,24 @@ def test_tune_settings_of_an_installed_virtual_display(tmp_path):
     assert vdisplay.apply_safe_settings(str(path)) == "present"
     path.write_text("not the driver's settings")
     assert vdisplay.apply_safe_settings(str(path)) == "invalid"
+
+
+def test_frame_rate_is_at_most_60(tmp_path):
+    import json
+    path = tmp_path / "settings.json"
+    for old in (90, 120):
+        path.write_text(json.dumps({"fps": old}))
+        assert Settings(str(path))["fps"] == 0, "a saved 90/120 from an older version becomes automatic"
+    path.write_text(json.dumps({"fps": 30}))
+    assert Settings(str(path))["fps"] == 30
+
+
+def test_the_stream_never_runs_above_60_fps():
+    from types import SimpleNamespace
+    from deckdisplay_host.session import SessionConfig, StreamSession
+    fast = _windows_display(width=1280, height=800)
+    fast.refresh = 144
+    for wanted, client_refresh, expected in ((0, 90, 60), (0, 60, 60), (120, 90, 60), (30, 90, 30)):
+        fake = SimpleNamespace(_config=SessionConfig(fps=wanted), _bitrate=20_000_000,
+                               client=SimpleNamespace(refresh=client_refresh, width=1280, height=800))
+        assert StreamSession._params_for(fake, fast).fps == expected, (wanted, client_refresh)

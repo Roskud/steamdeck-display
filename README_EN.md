@@ -152,7 +152,7 @@ Client log: `~/.local/state/deckdisplay/client.log`.
 | Setting | What it does |
 |---|---|
 | Connection (on the main tab) | "Automatic" — the USB cable when plugged in, otherwise the network; "USB cable" — the cable only; "Wi‑Fi / network" — the network only |
-| Frames per second | "Auto" = the Deck's refresh rate (60 Hz on the LCD model, 90 Hz on the OLED), but no more than the Windows monitor's |
+| Frames per second | "Auto", 30 or 60. "Auto" = the Deck's refresh rate, but no more than the Windows monitor's and no more than 60 (since 2.1.3 never above 60 fps: extra load on the graphics driver) |
 | Bitrate | 20 Mbit/s suits Wi‑Fi; over a wire 40–80 gives a perfectly crisp picture |
 | Picture size | "Fit the Deck's screen" scales large monitors down to 1280×800; "As is" sends them unchanged |
 | Video encoder | "Automatic" picks the graphics card the monitor is connected to and falls back to the CPU |
@@ -214,7 +214,7 @@ DeckDisplay.exe --minimized                             # start minimised to the
 - Turn on the statistics on the Deck (menu → "Statistics: on"). "network" is the round-trip time, "Latency" is from encoding to display. A "decoder buffer" entry should never appear; if it does, please report it.
 - On Wi‑Fi: move to 5 GHz, lower the bitrate to 8–12 Mbit/s or connect the Deck by Ethernet.
 - If the PC's log says the encoder is "x264", the CPU is doing the work. Pick the matching hardware encoder or update the graphics driver.
-- Set 60 frames per second instead of 90.
+- Set 30 frames per second instead of 60.
 </details>
 
 <details>
