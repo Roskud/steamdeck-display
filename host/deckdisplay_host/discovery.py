@@ -21,6 +21,15 @@ from . import protocol as P
 log = logging.getLogger("deckdisplay.discovery")
 
 DEVICE_TTL = 6.0  # seconds without an answer before a device is forgotten
+USB_LINK_ADDRESS = "10.77.77.2"  # where a Deck plugged in by USB cable answers (deck/usb-gadget.sh)
+
+
+def link_rank(address: str) -> int:
+    """Which of a client's addresses to use when it answers on several: lower wins.
+
+    A Deck that is on Wi-Fi and also plugged in by cable answers on both; the cable is
+    the link to use."""
+    return 0 if address == USB_LINK_ADDRESS else 1
 
 
 @dataclass
@@ -42,7 +51,7 @@ class Device:
         title = self.name or self.address
         if self.model and self.model not in title:
             title = "%s (%s)" % (title, self.model)
-        return "%s - %s" % (title, self.address)
+        return "%s - %s%s" % (title, self.address, ", USB" if link_rank(self.address) == 0 else "")
 
 
 def local_ipv4() -> List[Tuple[str, Optional[str]]]:
@@ -164,7 +173,10 @@ def probe_once(extra_targets: List[Tuple[str, int]] = (), port: int = P.DEFAULT_
                     continue
                 device = _parse_reply(data, sender)
                 if device is not None:
-                    devices[device.instance or device.address] = device
+                    key = device.instance or device.address
+                    # one client, several addresses: the best link, else the quickest answer
+                    if key not in devices or link_rank(device.address) < link_rank(devices[key].address):
+                        devices[key] = device
     finally:
         for s in sockets:
             s.close()
@@ -221,7 +233,14 @@ class Scanner:
         with self._lock:
             before = {k: (d.address, d.state, d.name) for k, d in self._devices.items()}
             for device in found:
-                self._devices[device.instance or device.address] = device
+                key = device.instance or device.address
+                known = self._devices.get(key)
+                # A client answering on another of its addresses does not displace the one in
+                # use - unless the new link is better, or the known address has gone quiet.
+                if (known is not None and known.address != device.address and now - known.last_seen < DEVICE_TTL
+                        and link_rank(known.address) <= link_rank(device.address)):
+                    continue
+                self._devices[key] = device
             for key in [k for k, d in self._devices.items() if now - d.last_seen > DEVICE_TTL]:
                 del self._devices[key]
             after = {k: (d.address, d.state, d.name) for k, d in self._devices.items()}

@@ -24,6 +24,8 @@ _STRINGS: Dict[str, Tuple[str, str]] = {
                            "укажите путь к ffmpeg.exe в настройках."),
     "log_ffmpeg_found": ("FFmpeg %s: %s", "FFmpeg %s: %s"),
     "log_connected": ("Connected to %s (%s, %dx%d @ %d Hz)", "Подключено к %s (%s, %dx%d @ %d Гц)"),
+    "log_switch_to_cable": ("The Steam Deck is now plugged in by USB cable: moving the stream onto the cable",
+                            "Steam Deck подключён кабелем USB: переношу трансляцию на кабель"),
     "log_streaming": ("Streaming %dx%d @ %d fps, %.0f Mbit/s - %s", "Трансляция %dx%d @ %d кадр/с, %.0f Мбит/с — %s"),
     "log_pipeline_failed": ("\"%s\" did not work (%s) - trying the next method",
                             "«%s» не заработал (%s) — пробую следующий способ"),

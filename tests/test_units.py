@@ -7,7 +7,7 @@ import threading
 import pytest
 
 from deckdisplay_host import protocol as P
-from deckdisplay_host.discovery import parse_address, probe_once
+from deckdisplay_host.discovery import DEVICE_TTL, USB_LINK_ADDRESS, Device, Scanner, link_rank, parse_address, probe_once
 from deckdisplay_host.displays import VENDOR_AMD, VENDOR_INTEL, VENDOR_NVIDIA, Display, choose_display
 from deckdisplay_host.encoder import (FFmpegInfo, Pipeline, PipelinePlan, StreamParams, build_pipelines,
                                       classify_failure, fit_size)
@@ -420,3 +420,39 @@ def test_vdd_settings_gain_exactly_one_resolution_block(tmp_path):
     path.write_text("not the driver's file")
     assert ensure_resolution(path=str(path)) == "invalid"
 
+
+
+# ---- one client, several addresses ---------------------------------------------------------------
+
+def _seen(address, ago=0.0, instance="deck-1"):
+    import time
+    return Device(address=address, port=47800, name="steamdeck", instance=instance, last_seen=time.monotonic() - ago)
+
+
+def test_the_usb_cable_is_the_preferred_way_to_reach_a_deck():
+    assert USB_LINK_ADDRESS == "10.77.77.2" and link_rank(USB_LINK_ADDRESS) < link_rank("192.168.1.20")
+    assert _seen(USB_LINK_ADDRESS).label.endswith("10.77.77.2, USB") and "USB" not in _seen("192.168.1.20").label
+
+    changes = []
+    scanner = Scanner(lambda devices: changes.append([d.address for d in devices]))
+    scanner._merge([_seen("192.168.1.20")])                       # on Wi-Fi only
+    assert [d.address for d in scanner.devices()] == ["192.168.1.20"]
+    scanner._merge([_seen("192.168.1.20"), _seen(USB_LINK_ADDRESS)])   # plugged in: answers on both
+    assert [d.address for d in scanner.devices()] == [USB_LINK_ADDRESS]
+    scanner._merge([_seen("192.168.1.20")])                       # one answer over the cable got lost
+    assert [d.address for d in scanner.devices()] == [USB_LINK_ADDRESS], "a single missed answer must not change the link"
+    assert changes == [["192.168.1.20"], [USB_LINK_ADDRESS]]
+
+    # the cable is unplugged: its address goes quiet and the network one takes over at once
+    scanner._devices["deck-1"].last_seen -= DEVICE_TTL + 1
+    scanner._merge([_seen("192.168.1.20")])
+    assert [d.address for d in scanner.devices()] == ["192.168.1.20"]
+
+
+def test_a_deck_with_two_network_addresses_keeps_the_one_in_use():
+    scanner = Scanner()
+    scanner._merge([_seen("192.168.1.20")])                        # Wi-Fi
+    scanner._merge([_seen("192.168.1.77")])                        # the same Deck on a dock's Ethernet
+    assert [d.address for d in scanner.devices()] == ["192.168.1.20"], "no hopping between equal links"
+    scanner._merge([_seen("192.168.1.77", instance="deck-2")])     # a different Deck is a different entry
+    assert sorted(d.instance for d in scanner.devices()) == ["deck-1", "deck-2"]

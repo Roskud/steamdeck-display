@@ -165,6 +165,9 @@ release_role() {
 prepare_kernel() {
     [ -n "$ROOT" ] && return 0
     modprobe libcomposite 2>/dev/null
+    # Normally the kernel loads these by itself when the function is created.
+    modprobe usb_f_rndis 2>/dev/null
+    modprobe usb_f_ncm 2>/dev/null
     if ! mountpoint -q /sys/kernel/config; then
         mount -t configfs none /sys/kernel/config 2>/dev/null
     fi
@@ -262,6 +265,7 @@ attach_gadget() {
         return 1
     fi
     discard_gadget
+    [ -d "$GADGET" ] && return 1                  # the old one is still being torn down: next pass
     create_gadget
     echo "$udc" > "$GADGET/UDC" 2>/dev/null
     if gadget_attached "$udc"; then
@@ -273,7 +277,8 @@ attach_gadget() {
     ATTACH_FAILURES=$((${ATTACH_FAILURES:-0} + 1))
     ATTACH_HOLD_OFF=$((ATTACH_FAILURES < 6 ? 5 * ATTACH_FAILURES : 30))
     echo "$udc" > "$RUN/failed"
-    say "the kernel did not start the gadget on $udc (attempt $ATTACH_FAILURES; see dmesg)"
+    say "the kernel did not start the gadget on $udc (attempt $ATTACH_FAILURES). Its last messages:"
+    [ -n "$ROOT" ] || dmesg 2>/dev/null | tail -n 4 | sed 's/^/    /'
     return 1
 }
 

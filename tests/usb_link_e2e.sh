@@ -251,12 +251,16 @@ link_up() { # dhcp function-asked-for function-expected
 # record of the old one. The service has to sit that out without making things worse - it
 # reports "failed" and waits - and the test lets the controller return a few more times.
 port_comes_back() {
-    local attempt
+    local attempt i
     ip netns del "$NS" 2>/dev/null || true
     unplug
     for attempt in 1 2 3 4 5 6; do
         echo "$UDC" > "/sys/bus/platform/drivers/$UDC_DRIVER/unbind"
         wait_state "host|no-controller" || fail "[$TAG] the service did not notice that the controller went away"
+        for ((i = 0; i < 40; i++)); do      # discarded on the service's next pass
+            [ -d "$GADGET" ] || break
+            sleep 0.25
+        done
         [ ! -d "$GADGET" ] || fail "[$TAG] the gadget was kept although its controller is gone"
         echo "$UDC" > "/sys/bus/platform/drivers/$UDC_DRIVER/bind"
         if wait_state ready 40; then

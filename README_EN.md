@@ -1,8 +1,282 @@
 # DeckDisplay
 
-**DeckDisplay** turns a Steam Deck into a second monitor for a Windows PC — over Wi‑Fi, LAN or a USB cable, with touch input.
+**Your Steam Deck as a second monitor for a Windows PC** — over a USB‑C cable, Wi‑Fi or the local network, with touch input.
 
-> ⚙️ The project is being rewritten from scratch (version 2.0): the old prototype is gone and the new code is landing piece by piece.
-> Full installation instructions will appear here once both halves of the program are in place.
+[![CI](https://github.com/Roskud/steamdeck-display/actions/workflows/ci.yml/badge.svg)](https://github.com/Roskud/steamdeck-display/actions/workflows/ci.yml)
+ · [Русский](README.md)
 
-[Русский](README.md)
+| On the Steam Deck | On the PC |
+|---|---|
+| ![Waiting screen on the Steam Deck](docs/images/deck-waiting.png) | ![The program window on the PC](docs/images/host-window.png) |
+
+DeckDisplay is two programs that find each other by themselves:
+
+- **on the PC** — `DeckDisplay.exe` captures the monitor you choose, compresses the picture on the graphics card and sends it to the Deck;
+- **on the Steam Deck** — a client that shows the picture full screen and sends touches, mouse and keyboard back.
+
+## Features
+
+- Shows any Windows monitor: an extra one, the main one or a **virtual** one — then the Deck is a real second screen you can drag windows onto.
+- Hardware encoding with NVIDIA NVENC, AMD AMF or Intel QuickSync; if the graphics card cannot do it, the program switches to the CPU by itself. On the Deck, VA‑API hardware decoding with the same automatic fallback.
+- The Deck's touchscreen works as a Windows touch monitor (multi-touch, scrolling, pinch zoom) and lands on the very monitor that is being shown. The Deck's mouse (trackpad) and keyboard control the PC too.
+- The Deck is found automatically, connected automatically and reconnected after an interruption. The cable comes first: when the Deck is on Wi‑Fi and also plugged in with a USB‑C cable, the stream uses the cable, and a cable plugged in mid-stream is picked up by itself.
+- Low latency: every frame goes onto the wire the moment it is encoded and onto the screen the moment it is decoded; a latency counter can be shown on the Deck.
+- English and Russian interface. No administrator rights on the PC; on the Deck the `sudo` password is only needed to turn on the USB link.
+
+## Quick start
+
+### 1. Steam Deck
+
+Switch to **Desktop Mode** (Steam button → Power → Switch to Desktop), open **Konsole** and run:
+
+```bash
+curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/install.sh | bash -s -- --usb
+```
+
+The installer puts the program into your home folder (SteamOS updates leave it alone), creates a desktop icon and adds **DeckDisplay** to your Steam library under Non‑Steam. `--usb` turns on the cable connection (what to prepare is described [below](#connecting-with-a-usbc-cable)); without it DeckDisplay works over Wi‑Fi and Ethernet.
+
+<details>
+<summary>Without the command: install from the archive</summary>
+
+1. Download `DeckDisplay-SteamDeck.tar.gz` from the [releases page](https://github.com/Roskud/steamdeck-display/releases/latest).
+2. Unpack it (in Dolphin: right-click → Extract).
+3. Open the `DeckDisplay-SteamDeck` folder, right-click an empty spot → "Open Terminal Here" and run `./install.sh` (it asks whether to turn on the cable connection).
+
+</details>
+
+If the shortcut did not appear in Steam: Steam → Games → Add a Non‑Steam Game to My Library → tick **DeckDisplay**.
+
+### 2. Windows 10/11 PC
+
+1. Download `DeckDisplay-Windows-x64.zip` from the [releases page](https://github.com/Roskud/steamdeck-display/releases/latest) and unpack it anywhere.
+2. Run `DeckDisplay.exe`. FFmpeg is already in the same folder; there is nothing else to install.
+
+On the first start Windows may show the blue SmartScreen window ("Windows protected your PC") — the program is not signed with a paid certificate. Click "More info" → "Run anyway".
+
+### 3. Connect
+
+1. Start DeckDisplay on the Steam Deck (from Gaming Mode or the desktop) — the waiting screen appears.
+2. Connect the Deck to the PC with a USB‑C cable (or simply leave both on the same Wi‑Fi network).
+3. The program on the PC finds the Deck and starts streaming.
+
+The Deck's waiting screen shows the state of the cable ("USB cable: ready — plug it into the PC") and the Deck's addresses. If the Deck is not found automatically, type one of those addresses into the window on the PC and click "Connect".
+
+## Connecting with a USB‑C cable
+
+Over the cable the Deck presents itself to the PC as a USB network adapter: the picture travels through the wire only, with no Wi‑Fi or router involved and with the lowest latency. Normally the Deck's USB‑C port can only *host* devices, so three things have to be done once.
+
+**1. Allow the port to act as a device (BIOS).**
+Power the Deck off. Hold Volume + and press the power button, release both. *Setup Utility* → *Advanced* → *USB Configuration* → **USB Dual‑Role Device** → choose **DRD** → *Exit Saving Changes*. Docks, USB sticks and charging are not affected.
+
+**2. Set a user password** (needed for `sudo`) if there is none yet: run `passwd` in Konsole.
+
+**3. Turn on the USB link.** If you installed DeckDisplay with `--usb`, this is done already. Otherwise run:
+
+```bash
+sudo ~/.local/share/deckdisplay/usb-gadget.sh install
+```
+
+The service starts at every boot and attaches whenever the port is free. Now connect a USB port of the PC to the USB‑C port of the Deck:
+
+- Windows shows a new network adapter — *Remote NDIS Compatible Device* (every Windows has a driver for it; phones in USB tethering mode connect the same way). It is given the address `10.77.77.1` automatically, the Deck is `10.77.77.2`; the PC's internet access is left alone;
+- DeckDisplay on the PC checks that address all the time and connects by itself. In the device list such a Deck is marked "USB". If a stream was already running over Wi‑Fi, it moves onto the cable a few seconds after the cable is plugged in; pull the cable and it goes back to Wi‑Fi.
+
+| Question | Answer |
+|---|---|
+| Which cable? | Any USB‑C cable that carries data (not "charge only"). The surest is **USB‑A (PC) → USB‑C (Deck)**: with two USB‑C ports the devices may agree on the opposite roles, and the Deck starts hosting the PC. If nothing shows up over C‑to‑C, take an A‑to‑C cable or another port |
+| How do I check the state? | The "USB cable: …" line on the Deck's waiting screen, or `~/.local/share/deckdisplay/usb-gadget.sh status` |
+| The adapter shows up with an exclamation mark or under "Other devices" | Device Manager → the device → Update driver → Browse my computer → Let me pick → Network adapters → Microsoft → *Remote NDIS Compatible Device* |
+| Can I have NCM instead of RNDIS? | Yes: `sudo ~/.local/share/deckdisplay/usb-gadget.sh install --ncm`. It is the newer protocol, known to Windows 11 and to Windows 10 from version 2004; the adapter is then called *UsbNcm Host Device*. The same command without the option brings RNDIS back |
+| The Deck loses charge | A PC port supplies little current, so the Deck slowly discharges under load. Lower the brightness or start with more charge |
+| How do I turn it off? | `sudo ~/.local/share/deckdisplay/usb-gadget.sh uninstall` (setting the BIOS back to XHCI is optional) |
+
+The USB link is checked by automated tests on a "virtual cable": the real Linux USB gadget, built by this very script, is plugged into the USB host of the same machine — the answers to the questions Windows asks to pick its driver, the address hand-out, discovery, streaming, and recovery after the port has been a host for a while. But it has **not been tried on a real Steam Deck, nor with a real Windows at the other end of the cable** — there was no device to develop on. If the cable does not work for you, please attach the output of the `status` command to a [bug report](https://github.com/Roskud/steamdeck-display/issues); over Wi‑Fi and Ethernet the program needs no setup at all.
+
+### Other ways to connect
+
+| Way | What you need | Notes |
+|---|---|---|
+| Wi‑Fi | PC and Deck on the same network | Nothing to set up. 5 GHz and a nearby router are best; on a weak signal the program lowers the bitrate by itself |
+| Ethernet | A dock or a USB‑C adapter with a network port | As steady as the USB cable, and no BIOS change |
+
+## A second monitor, not a copy
+
+Windows only extends the desktop onto a monitor it believes is connected. The options:
+
+1. **A virtual display (recommended).** The free [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) adds a monitor that does not physically exist.
+   - Install it with the *Virtual Driver Control* app from the [driver's releases page](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/latest) (unpack → run → **Install**) or with
+     `winget install --id=VirtualDrivers.Virtual-Display-Driver -e`.
+   - In Settings → System → Display choose "Extend these displays" for the new monitor.
+   - In DeckDisplay click "Refresh" and pick the monitor marked "virtual" (in "Automatic" mode it is picked for you).
+   - **Resolution.** By default the driver offers 1920×1080 and larger — DeckDisplay scales the picture down to the Deck's screen. For a pixel-sharp image add the Deck's native 1280×800: in DeckDisplay click "How to add one" → "Add 1280 x 800" (or put the block below into `C:\VirtualDisplayDriver\vdd_settings.xml` inside `<resolutions>` by hand), restart the driver and choose 1280×800 in the Windows display settings.
+
+     ```xml
+     <resolution>
+         <width>1280</width>
+         <height>800</height>
+         <refresh_rate>60</refresh_rate>
+     </resolution>
+     ```
+2. **An HDMI/DisplayPort dummy plug** ("monitor emulator") — goes into a free video output, no drivers needed.
+3. **Just a copy of the main screen** — nothing to set up, pick the main monitor.
+
+## Controls on the Steam Deck
+
+| Action | How |
+|---|---|
+| Open the menu (statistics, disconnect, quit) | **Start + Select** together, a **three-finger** tap on the screen, or `Ctrl+Alt+Shift+M` |
+| Quit | menu → "Quit DeckDisplay", Steam button → "Exit game", or `Ctrl+Alt+Shift+Q` |
+| Show/hide statistics | the menu or `Ctrl+Alt+Shift+S` |
+
+Useful Steam settings for the DeckDisplay shortcut in Gaming Mode:
+
+- **Touchscreen.** By default Gaming Mode turns a touch into a mouse click — enough to press and drag. For real multi-touch (two-finger scrolling, pinch) turn on "Touchscreen Native Support" for DeckDisplay in the controller settings; where the option sits depends on the Steam version. In Desktop Mode multi-touch works straight away.
+- **Trackpad as a mouse.** In the controller settings pick the "Keyboard (WASD) and Mouse" or "Web Browser" template: the right trackpad moves the Windows pointer and the triggers are the mouse buttons.
+- **Keeping the screen on.** Steam → Settings → Display: lengthen the time before dimming and sleeping on mains power — a Deck used as a monitor is not touched for long stretches.
+
+Client log: `~/.local/state/deckdisplay/client.log`.
+
+## Settings on the PC
+
+| Setting | What it does |
+|---|---|
+| Frames per second | "Auto" = the Deck's refresh rate (60 Hz on the LCD model, 90 Hz on the OLED), but no more than the Windows monitor's |
+| Bitrate | 20 Mbit/s suits Wi‑Fi; over a wire 40–80 gives a perfectly crisp picture |
+| Picture size | "Fit the Deck's screen" scales large monitors down to 1280×800; "As is" sends them unchanged |
+| Video encoder | "Automatic" picks the graphics card the monitor is connected to and falls back to the CPU |
+| Capture method | Desktop Duplication → Windows Graphics Capture → GDI, one after another until one works |
+| Touch screen | "Windows touch" (multi-touch), "Acts as mouse" or "Off" |
+
+The **"Run diagnostics"** button in the settings checks FFmpeg, the monitors, capture and encoding and writes a report to the log.
+
+Command line (the program has no console, so output goes to the file given with `--log-file`):
+
+```powershell
+DeckDisplay.exe --selftest --log-file report.txt        # diagnostics
+DeckDisplay.exe --list-displays --log-file displays.txt # list the monitors
+DeckDisplay.exe --discover --log-file found.txt         # look for a Steam Deck on the network
+DeckDisplay.exe --headless --connect 192.168.1.50       # stream without a window
+DeckDisplay.exe --minimized                             # start minimised to the notification area
+```
+
+## If something does not work
+
+<details>
+<summary><b>The USB‑C cable is plugged in but the Deck is not found</b></summary>
+
+- Look at the "USB cable" line on the Deck's waiting screen:
+  - "not set up yet" — run `sudo ~/.local/share/deckdisplay/usb-gadget.sh install`;
+  - "switch … to DRD in the BIOS first" — DRD mode is not enabled, see [connecting with a cable](#connecting-with-a-usbc-cable);
+  - "the USB‑C port is busy as a host" — the Deck believes a device is plugged into it. Use a USB‑A → USB‑C cable or another port of the PC;
+  - "ready" — the Deck is waiting but the PC does not see it: the cable has no data lines or the PC's port is disabled;
+  - "connected to the PC" — the link is there; check in Windows that the new adapter has the address `10.77.77.1`, and type `10.77.77.2` into DeckDisplay by hand;
+  - "the system did not start the USB link" — the SteamOS kernel refused to enable device mode; please send the output of `sudo dmesg | tail -n 30`.
+- In Windows: Device Manager → Network adapters — *Remote NDIS Compatible Device* should appear (*UsbNcm Host Device* in `--ncm` mode). If the adapter has an address like `169.254.x.x`, unplug the cable and plug it in again.
+- Details on the Deck: `~/.local/share/deckdisplay/usb-gadget.sh status` and `journalctl -u deckdisplay-usb.service`.
+</details>
+
+<details>
+<summary><b>The PC does not find the Steam Deck on the network</b></summary>
+
+- Make sure DeckDisplay is running on the Deck and the waiting screen with its address is visible.
+- The PC and the Deck must be on the same network. Guest Wi‑Fi networks and "client isolation" on the router stop devices from seeing each other; a VPN on the PC can get in the way too.
+- Type the Deck's address into the program window and click "Connect".
+- A check from the command line: `DeckDisplay.exe --discover --log-file found.txt`.
+</details>
+
+<details>
+<summary><b>Connected, but no picture</b></summary>
+
+- Open the "Log" tab: it shows which capture and encoding methods were tried and why they were rejected. Click "Run diagnostics".
+- The lock screen and the UAC prompt cannot be captured — the picture comes back when they close.
+- Try the "Processor (x264)" encoder and the "GDI" capture method in the settings — the most compatible combination.
+- Update the graphics driver: the hardware encoders in the bundled FFmpeg need recent drivers.
+</details>
+
+<details>
+<summary><b>The picture lags or stutters</b></summary>
+
+- Turn on the statistics on the Deck (menu → "Statistics: on"). "network" is the round-trip time, "Latency" is from encoding to display. A "decoder buffer" entry should never appear; if it does, please report it.
+- On Wi‑Fi: move to 5 GHz, lower the bitrate to 8–12 Mbit/s or connect the Deck by Ethernet.
+- If the PC's log says the encoder is "x264", the CPU is doing the work. Pick the matching hardware encoder or update the graphics driver.
+- Set 60 frames per second instead of 90.
+</details>
+
+<details>
+<summary><b>Touches land in the wrong place or do nothing</b></summary>
+
+- Touches are tied to the monitor being streamed; check that the right one is selected in the program.
+- Windows does not let simulated input into windows started as administrator (Task Manager, installers). To control those too, run DeckDisplay as administrator.
+- In Gaming Mode a touch is a mouse click by default; see "Controls on the Steam Deck".
+</details>
+
+<details>
+<summary><b>The client does not start on the Deck</b></summary>
+
+- Look at `~/.local/state/deckdisplay/client.log`.
+- Start it from Konsole: `~/.local/share/deckdisplay/deckdisplay.sh --verbose` — errors show up at once.
+- "Port 47800 is in use" — DeckDisplay is already running.
+- If hardware decoding does not work, start it with `--decoder software`.
+</details>
+
+When you ask for help, attach the log from the PC ("Log" tab → "Copy") and `client.log` from the Deck.
+
+## What has been verified, and what has not
+
+Checked automatically on every change ([GitHub Actions](https://github.com/Roskud/steamdeck-display/actions)):
+
+- **Linux:** the real client and the real host program work as a pair — capturing a real screen, encoding, transport, decoding, drawing; the colours in a screenshot of the client are compared; touches, mouse and keys make it back. The same again with the release binary of the client.
+- **The USB link:** the Deck's service builds the real USB gadget in the Linux kernel, and a "virtual cable" (USB/IP) plugs it into the USB host of the same machine. Checked: the kernel accepts the gadget in both modes (RNDIS and NCM) and the host sees a USB network adapter; the device returns exactly the descriptors by which Windows picks its own driver without asking; the address is handed out the way Windows asks for it, and to any system on the same PC; the host program finds the client through that adapter on its own and streams; after the port stopped being a device and became one again, the link recovers by itself. Separately, the service's logic is checked against a model of the system files, and the network part on a point-to-point link.
+- **Windows (real Windows on GitHub's servers):** monitor enumeration, capture of the real screen, streaming, mouse accuracy to the pixel, keyboard, multi-touch; the built `DeckDisplay.exe` passes its self-test, streams and opens its window.
+
+The same USB link test was also run by hand in a virtual machine on five generations of the Linux kernel — 6.8, 6.11 (what SteamOS 3.7 runs), 6.14, 6.17 and 7.0: what the kernel does when the port changes role differs noticeably between them, and the service is written for all of them.
+
+What automated tests cannot check — the servers have no graphics card and no Steam Deck:
+
+- the NVENC / AMF / QuickSync hardware encoders and Desktop Duplication capture (on the servers the automatic fallback to GDI + x264 kicks in);
+- VA‑API hardware decoding on a Steam Deck, and running in Gaming Mode (gamescope);
+- the USB link on a real Steam Deck (the USB‑C port's controller and switching it to device mode) and with a real Windows at the other end of the cable: in the tests Linux plays the PC.
+
+For these parts there is a fallback to a path that is known to work, and the reason always ends up in the log. If any of them fails on your hardware, please [report it](https://github.com/Roskud/steamdeck-display/issues) with the logs attached.
+
+## How it works
+
+```
+PC (Windows)                                              Steam Deck
+┌───────────────────────────────┐   TCP 47800   ┌──────────────────────────────┐
+│ DeckDisplay.exe               │ ────────────► │ deckdisplay-client           │
+│  ffmpeg: capture + H.264      │   video       │  FFmpeg: decoder (VA‑API)    │
+│  network, discovery           │ ◄──────────── │  SDL2: screen, touch, input  │
+│  input: touch/mouse/keys      │   input       │                              │
+└───────────────────────────────┘               └──────────────────────────────┘
+        discovery: a UDP 47800 broadcast from the PC, answered by the Deck
+```
+
+- The PC opens the connection, so the Windows firewall needs no changes.
+- The protocol is described in [docs/PROTOCOL.md](docs/PROTOCOL.md).
+
+## Building from source
+
+**Client (Linux / SteamOS):**
+
+```bash
+sudo apt install build-essential pkg-config libsdl2-dev libavcodec-dev libavutil-dev   # Debian/Ubuntu
+make -C client
+./client/build/deckdisplay-client --windowed
+```
+
+The release binary with SDL2 and FFmpeg linked statically is built by `client/build-release.sh`.
+
+**Host (Windows):**
+
+```powershell
+python -m pip install -r host\requirements.txt
+python host\run_host.pyw
+python -m pip install pyinstaller; python host\build_windows.py   # build DeckDisplay.exe
+```
+
+**Tests:** `python -m pip install -r tests/requirements.txt && python -m pytest tests`.
+
+## Licence
+
+[MIT](LICENSE). The builds include third-party components (FFmpeg, SDL2 and others) — see `THIRD-PARTY-NOTICES.txt` in the archives.

@@ -18,7 +18,7 @@ from deckdisplay_host import protocol as P
 
 class FakeClient:
     def __init__(self, width: int = 1280, height: int = 800, refresh: int = 60, name: str = "fake-deck",
-                 proto: int = P.PROTO_VERSION, busy: bool = False) -> None:
+                 proto: int = P.PROTO_VERSION, busy: bool = False, bind: str = "127.0.0.1") -> None:
         self.width, self.height, self.refresh, self.name = width, height, refresh, name
         self.proto = proto
         self.busy = busy
@@ -26,7 +26,7 @@ class FakeClient:
 
         self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self._listener.bind(("127.0.0.1", 0))
+        self._listener.bind((bind, 0))
         self._listener.listen(2)
         self._listener.settimeout(0.2)
         self.port = self._listener.getsockname()[1]
@@ -43,6 +43,7 @@ class FakeClient:
         self._cond = threading.Condition()
 
         self.connections = 0
+        self.reached_at: List[str] = []      # the local address each connection arrived on
         self.host_hello: Dict[str, str] = {}
         self.configs: List[dict] = []
         self.frames: List[Tuple[bool, int, int, int, int]] = []  # keyframe, index, pts, host_us, size
@@ -174,6 +175,7 @@ class FakeClient:
                 self._close_gracefully(conn)
                 continue
             self._conn = conn
+            self.reached_at.append(conn.getsockname()[0])
             self.connections += 1
             self.closed_by_host = False
             self._notify()

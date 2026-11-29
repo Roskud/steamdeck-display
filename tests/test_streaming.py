@@ -8,7 +8,9 @@ import time
 
 import pytest
 
+from deckdisplay_host import discovery
 from deckdisplay_host import protocol as P
+from deckdisplay_host.discovery import Device
 from deckdisplay_host.displays import test_display as make_test_display
 from deckdisplay_host.inputs import RecordingInjector
 from deckdisplay_host.service import HostService
@@ -314,5 +316,33 @@ def test_service_without_auto_connect_waits_for_start(ffmpeg_info, tmp_path):
             assert client.connections == 0
             service.request_start("127.0.0.1:%d" % client.port)
             assert client.wait_frames(3, 40)
+        finally:
+            service.shutdown()
+
+
+def test_service_moves_the_stream_onto_the_usb_cable(ffmpeg_info, tmp_path, monkeypatch):
+    """The Deck is on Wi-Fi and gets plugged in: the same client now also answers on the cable."""
+    monkeypatch.setattr(discovery, "USB_LINK_ADDRESS", "127.0.0.2")
+    events = Events()
+    with FakeClient(bind="0.0.0.0") as client:
+        service = _service(tmp_path, events, manual_address="127.0.0.1:%d" % client.udp_port)
+        service.start()
+        try:
+            assert client.wait_frames(3, 40)
+            assert client.reached_at == ["127.0.0.1"]
+
+            def answer(address):   # what the scanner hears when this client answers from `address`
+                service._scanner._merge([Device(address=address, port=client.port, instance=client.instance,
+                                                state="busy", last_seen=time.monotonic())])
+
+            answer("127.0.0.2")
+            assert client.wait_for(lambda: client.connections == 2, 20), "the stream stayed on the network"
+            assert client.reached_at[-1] == "127.0.0.2"
+            assert client.wait_frames(len(client.frames) + 3, 40), "no picture after moving to the cable"
+
+            answer("127.0.0.1")   # it still answers over Wi-Fi too: that must not pull the stream back
+            time.sleep(3.0)
+            assert client.connections == 2 and service.state == "streaming"
+            assert [d.address for d in service.devices()] == ["127.0.0.2"]
         finally:
             service.shutdown()

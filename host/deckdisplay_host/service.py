@@ -19,8 +19,9 @@ import threading
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 
+from . import discovery
 from . import protocol as P
-from .discovery import Device, Scanner, parse_address
+from .discovery import Device, Scanner, link_rank, parse_address
 from .displays import Display, choose_display, gpu_vendors, list_displays, test_display
 from .encoder import FFmpegInfo, find_ffmpeg, probe_ffmpeg
 from .i18n import tr
@@ -30,7 +31,6 @@ from .settings import Settings
 
 log = logging.getLogger("deckdisplay.service")
 
-USB_GADGET_ADDRESS = "10.77.77.2"  # the Deck's address on the optional USB network link
 RETRY_DELAY = 2.0
 
 
@@ -153,10 +153,26 @@ class HostService:
 
     def _devices_changed(self, devices: List[Device]) -> None:
         self._emit("devices", devices=devices)
+        self._prefer_cable(devices)
         self._wake.set()
 
+    def _prefer_cable(self, devices: List[Device]) -> None:
+        """The Deck being streamed to over the network has been plugged in by cable: move the stream onto it."""
+        session = self.session
+        client = session.client if session is not None else None
+        if client is None or not client.instance or link_rank(session.address) == 0:
+            return
+        for device in devices:
+            if device.instance == client.instance and link_rank(device.address) == 0:
+                self._log(tr("log_switch_to_cable"))
+                with self._lock:
+                    self._direct = (device.address, device.port)
+                session.stop("stopped")
+                return
+
     def _update_probe_targets(self) -> None:
-        targets = [(USB_GADGET_ADDRESS, P.DEFAULT_PORT)]
+        # The cable's address is always asked: it answers the moment a Deck is plugged in.
+        targets = [(discovery.USB_LINK_ADDRESS, P.DEFAULT_PORT)]
         for key in ("manual_address", "last_address"):
             target = parse_address(self.settings[key])
             if target and target not in targets:
