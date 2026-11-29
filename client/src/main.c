@@ -608,11 +608,12 @@ static void draw_waiting(uint64_t now) {
     gfx_fit_text(FONT_SMALL, line, UI_W - 120, fitted, sizeof(fitted));
     gfx_text_centered(g, FONT_SMALL, UI_W / 2.0f, 592, U.address_count > 0 ? COL_TEXT : COL_WARN, fitted);
 
-    static const int usb_text[] = {STR_USB_NOT_SET_UP, STR_USB_NO_CONTROLLER, STR_USB_HOST, STR_USB_READY, STR_USB_CONNECTED};
+    static const int usb_text[] = {STR_USB_NOT_SET_UP, STR_USB_NO_CONTROLLER, STR_USB_HOST,
+                                   STR_USB_READY,      STR_USB_CONNECTED,     STR_USB_FAILED};
     SDL_Color usb_colour = COL_FAINT;
     if (U.usb_state == USB_READY || U.usb_state == USB_CONNECTED) {
         usb_colour = COL_ACCENT;
-    } else if (U.usb_state == USB_NO_CONTROLLER) {
+    } else if (U.usb_state == USB_NO_CONTROLLER || U.usb_state == USB_FAILED) {
         usb_colour = COL_WARN;
     }
     gfx_text_centered(g, FONT_SMALL, UI_W / 2.0f, 632, usb_colour, tr(usb_text[U.usb_state]));

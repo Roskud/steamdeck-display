@@ -13,6 +13,9 @@
 #   sudo ./usb-gadget.sh uninstall   turn it off and remove it
 #        ./usb-gadget.sh status      show what state the link is in
 #
+# The PC sees an RNDIS network adapter, which every Windows has a driver for. With
+# "install --ncm" it sees an NCM adapter instead (Windows 11, Windows 10 from version 2004).
+#
 # For testing by hand: "sudo ./usb-gadget.sh start" sets the link up once, "stop" removes
 # it, "run" is the service loop that "install" starts.
 set -u
@@ -24,6 +27,8 @@ UDC_CLASS="$ROOT/sys/class/udc"
 ROLE_CLASS="$ROOT/sys/class/usb_role"
 DEBUG_USB="$ROOT/sys/kernel/debug/usb"
 PLATFORM="$ROOT/sys/bus/platform/devices"
+NET_CLASS="$ROOT/sys/class/net"
+IPV6_CONF="$ROOT/proc/sys/net/ipv6/conf"
 ETC="$ROOT/etc/deckdisplay"
 UNIT="$ROOT/etc/systemd/system/deckdisplay-usb.service"
 RUN="$ROOT/run/deckdisplay"
@@ -33,7 +38,7 @@ PC_IP=10.77.77.1
 PREFIX_LEN=30
 NETMASK=255.255.255.252
 DHCP="${DECKDISPLAY_DHCP:-auto}"          # auto | dnsmasq | builtin | none
-FUNCTION="${DECKDISPLAY_USB_FUNCTION:-auto}"  # auto | ncm | rndis
+FUNCTION="${DECKDISPLAY_USB_FUNCTION:-auto}"  # auto (RNDIS if the kernel has it) | rndis | ncm
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 SELF_DIR="$(dirname "$SELF")"
 
@@ -42,6 +47,12 @@ die() { echo "[deckdisplay-usb] error: $*" >&2; exit 1; }
 
 need_root() {
     [ -n "$ROOT" ] || [ "$(id -u)" = "0" ] || die "this needs root: sudo $SELF $*"
+}
+
+# A kernel attribute as text (some kernels append a NUL byte, which the shell would complain about).
+attribute() {
+    [ -r "$1" ] || return 0
+    tr -d '\0' < "$1" 2>/dev/null | head -n 1
 }
 
 # ---- what state is the port in --------------------------------------------------------
@@ -90,15 +101,19 @@ interface_name() {
     local f name
     for f in "$GADGET"/functions/*/ifname; do
         if [ -r "$f" ]; then
-            name="$(cat "$f")"
+            name="$(attribute "$f")"
             case "$name" in *%*|"") ;; *) echo "$name"; return 0 ;; esac
         fi
     done
     return 1
 }
 
-gadget_bound() {
-    [ -d "$GADGET" ] && [ -n "$(cat "$GADGET/UDC" 2>/dev/null)" ]
+# Is the gadget really running on this controller? The gadget's own "UDC" entry is not
+# enough: it keeps the controller's name even when the kernel failed to start the gadget
+# on it. The controller's "function" entry names the gadget only while it is running.
+gadget_attached() { # controller
+    [ "$(attribute "$GADGET/UDC")" = "$1" ] || return 1
+    [ ! -e "$UDC_CLASS/$1/function" ] || [ -n "$(attribute "$UDC_CLASS/$1/function")" ]
 }
 
 udc_state() {
@@ -157,12 +172,10 @@ prepare_kernel() {
 }
 
 create_gadget() {
-    [ -d "$GADGET/configs/c.1" ] && return 0
     mkdir -p "$GADGET" || die "cannot create the gadget"
     cd "$GADGET" || die "cannot enter $GADGET"
     mkdir -p functions configs strings os_desc 2>/dev/null   # the kernel has made these already
     echo 0x1d6b > idVendor          # Linux Foundation
-    echo 0x0104 > idProduct         # multifunction composite gadget
     echo 0x0200 > bcdDevice
     echo 0xEF > bDeviceClass        # interface association: what Windows expects
     echo 0x02 > bDeviceSubClass
@@ -179,13 +192,24 @@ create_gadget() {
     echo "USB network" > configs/c.1/strings/0x409/configuration
     echo 250 > configs/c.1/MaxPower
 
-    # NCM is the modern, fast choice with a built-in driver in Windows 11 and in Windows 10
-    # since version 2004. RNDIS works with every Windows but is slower.
+    # RNDIS is what every Windows has a driver for (it is what phones use for USB tethering)
+    # and each packet goes out at once. NCM is the newer protocol, known to Windows 11 and
+    # to Windows 10 since version 2004. The product id differs, so that Windows never
+    # mistakes one kind of adapter for the other.
     local func="" compatible="" subcompatible=""
-    if [ "$FUNCTION" != rndis ] && mkdir functions/ncm.usb0 2>/dev/null; then
-        func=ncm.usb0; compatible=WINNCM
-    elif [ "$FUNCTION" != ncm ] && mkdir functions/rndis.usb0 2>/dev/null; then
+    if [ "$FUNCTION" != ncm ] && mkdir functions/rndis.usb0 2>/dev/null; then
         func=rndis.usb0; compatible=RNDIS; subcompatible=5162001
+        echo 0x0104 > idProduct     # multifunction composite gadget
+        # The function class Windows binds its RNDIS driver to even without the
+        # descriptors below (older kernels have no such setting: the descriptors do it).
+        if [ -w functions/rndis.usb0/class ]; then
+            echo e0 > functions/rndis.usb0/class
+            echo 01 > functions/rndis.usb0/subclass
+            echo 03 > functions/rndis.usb0/protocol
+        fi
+    elif [ "$FUNCTION" != rndis ] && mkdir functions/ncm.usb0 2>/dev/null; then
+        func=ncm.usb0; compatible=WINNCM
+        echo 0x0103 > idProduct     # NCM (Ethernet) gadget
     else
         cd /
         remove_gadget
@@ -221,14 +245,42 @@ remove_gadget() {
     rmdir "$GADGET"/functions/* 2>/dev/null
     rmdir "$GADGET/strings/0x409" 2>/dev/null
     rmdir "$GADGET" 2>/dev/null
+    [ -n "$ROOT" ] && rm -rf "$GADGET"     # the test tree is made of ordinary files
     return 0
 }
 
-bind_gadget() {
+# Gets the gadget running on the controller. A gadget that is not running there - new, or
+# left over from before the port was a USB host - is never started a second time: it is
+# thrown away and built from scratch, which is the one path every kernel handles well.
+# (Linux 7.0 can refuse to restart a gadget, and crashes if asked again.)
+attach_gadget() {
     local udc
     udc="$(first_udc)" || return 1
-    [ "$(cat "$GADGET/UDC" 2>/dev/null)" = "$udc" ] && return 0
+    gadget_attached "$udc" && return 0
+    if [ "${ATTACH_HOLD_OFF:-0}" -gt 0 ]; then    # it failed a moment ago: give the kernel a rest
+        ATTACH_HOLD_OFF=$((ATTACH_HOLD_OFF - 1))
+        return 1
+    fi
+    discard_gadget
+    create_gadget
     echo "$udc" > "$GADGET/UDC" 2>/dev/null
+    if gadget_attached "$udc"; then
+        ATTACH_FAILURES=0
+        rm -f "$RUN/failed"
+        return 0
+    fi
+    remove_gadget
+    ATTACH_FAILURES=$((${ATTACH_FAILURES:-0} + 1))
+    ATTACH_HOLD_OFF=$((ATTACH_FAILURES < 6 ? 5 * ATTACH_FAILURES : 30))
+    echo "$udc" > "$RUN/failed"
+    say "the kernel did not start the gadget on $udc (attempt $ATTACH_FAILURES; see dmesg)"
+    return 1
+}
+
+discard_gadget() {
+    [ -d "$GADGET" ] || return 0
+    stop_dhcp
+    remove_gadget
 }
 
 # ---- network -------------------------------------------------------------------------------------
@@ -240,16 +292,36 @@ network_up() {
         if command -v nmcli >/dev/null 2>&1; then
             nmcli device set "$ifname" managed no >/dev/null 2>&1   # keep NetworkManager off this link
         fi
+        # The link carries IPv4 only. Without this the Deck would start talking IPv6 to
+        # itself the moment a cable is plugged in, while the PC is still setting the adapter up.
+        if [ -w "$IPV6_CONF/$ifname/disable_ipv6" ]; then
+            echo 1 > "$IPV6_CONF/$ifname/disable_ipv6"
+        fi
         ip link set "$ifname" up || return 1
         ip addr replace "$DECK_IP/$PREFIX_LEN" dev "$ifname" || return 1
     fi
     start_dhcp "$ifname"
 }
 
-dhcp_alive() {
+# Identifies one incarnation of a network interface. Newer kernels create the interface
+# anew each time the port becomes a USB device again; a DHCP server started for the
+# previous one keeps running but hears nothing, so it has to be replaced.
+interface_id() {
+    echo "$1 $(cat "$NET_CLASS/$1/ifindex" 2>/dev/null)"
+}
+
+# Running, and not merely a dead process nobody has collected yet.
+process_alive() { # pid
+    kill -0 "$1" 2>/dev/null && ! grep -qs '^State:[[:space:]]*Z' "/proc/$1/status"
+}
+
+dhcp_alive() { # [interface]: is a DHCP server running (and serving this very interface)?
     local pidfile
+    if [ -n "${1:-}" ] && [ "$(cat "$RUN/dhcp.interface" 2>/dev/null)" != "$(interface_id "$1")" ]; then
+        return 1
+    fi
     for pidfile in "$RUN/dnsmasq.pid" "$RUN/dhcp.pid"; do
-        [ -r "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null && return 0
+        [ -r "$pidfile" ] && process_alive "$(cat "$pidfile")" && return 0
     done
     return 1
 }
@@ -258,12 +330,21 @@ dhcp_alive() {
 # normal internet connection.
 start_dhcp() { # interface
     [ "$DHCP" = none ] && return 0
-    dhcp_alive && return 0
+    dhcp_alive "$1" && return 0
+    stop_dhcp
     mkdir -p "$RUN"
+    interface_id "$1" > "$RUN/dhcp.interface"
+    # The address is reserved for the adapter itself (its hardware address is the one set
+    # above), so every PC and every system on it gets it at once - whoever held it before.
+    local f pc_mac="" reserve=()
+    for f in "$GADGET"/functions/*/host_addr; do
+        [ -r "$f" ] && pc_mac="$(attribute "$f")"
+    done
+    [ -n "$pc_mac" ] && reserve=(--dhcp-host="$pc_mac,$PC_IP")
     if [ "$DHCP" != builtin ] && command -v dnsmasq >/dev/null 2>&1 && dnsmasq --conf-file=/dev/null --port=0 \
             --interface="$1" --bind-interfaces --dhcp-range="$PC_IP,$PC_IP,$NETMASK,12h" --dhcp-option=3 \
-            --dhcp-option=6 --dhcp-authoritative --dhcp-leasefile="$RUN/dnsmasq.leases" \
-            --pid-file="$RUN/dnsmasq.pid" 2>/dev/null; then
+            --dhcp-option=6 --dhcp-authoritative --no-ping ${reserve[@]+"${reserve[@]}"} \
+            --dhcp-leasefile="$RUN/dnsmasq.leases" --pid-file="$RUN/dnsmasq.pid" 2>/dev/null; then
         return 0
     fi
     if [ "$DHCP" != dnsmasq ] && command -v python3 >/dev/null 2>&1 && [ -r "$SELF_DIR/dhcp-mini.py" ]; then
@@ -282,18 +363,23 @@ stop_dhcp() {
             rm -f "$pidfile"
         fi
     done
+    rm -f "$RUN/dhcp.interface" "$RUN/dnsmasq.leases"
 }
 
 # One word describing the link, for "status" and for the client's waiting screen:
 #   no-controller  the port cannot be a USB device (BIOS setting is not DRD)
 #   host           the port is acting as a USB host right now (or waiting to be switched)
+#   failed         the port could be a device, but the kernel does not start the gadget
 #   ready          set up, waiting for a PC at the other end of the cable
 #   connected      a PC is attached and has configured the adapter
 link_state() {
+    local udc
     if ! have_controller; then
         echo no-controller
-    elif ! first_udc >/dev/null || ! gadget_bound; then
+    elif ! udc="$(first_udc)"; then
         echo host
+    elif ! gadget_attached "$udc"; then
+        [ -e "$RUN/failed" ] && echo failed || echo host
     elif [ "$(udc_state)" = configured ]; then
         echo connected
     else
@@ -314,15 +400,22 @@ write_state() {
 # One pass of the service loop: bring the link up whenever the port can be a USB device.
 step() {
     if first_udc >/dev/null; then
-        bind_gadget && network_up
-    elif client_running && ! host_port_in_use && [ ! -e "$RUN/forced" ] && have_controller; then
-        # DeckDisplay is on screen, nothing is plugged in, yet the port sits in host mode.
-        say "asking the USB-C port to act as a device"
-        if force_device_role; then
-            bind_gadget && network_up
-        else
-            release_role
-            : > "$RUN/forced"   # do not retry every second; cleared when the client exits
+        attach_gadget && network_up
+    else
+        # The port is a USB host now (or cannot be a device at all). Nothing is kept for
+        # later: when the controller returns, the gadget is built anew.
+        discard_gadget
+        ATTACH_HOLD_OFF=0 ATTACH_FAILURES=0
+        rm -f "$RUN/failed"
+        if client_running && ! host_port_in_use && [ ! -e "$RUN/forced" ] && have_controller; then
+            # DeckDisplay is on screen, nothing is plugged in, yet the port sits in host mode.
+            say "asking the USB-C port to act as a device"
+            if force_device_role; then
+                attach_gadget && network_up
+            else
+                release_role
+                : > "$RUN/forced"   # do not retry every second; cleared when the client exits
+            fi
         fi
     fi
     if [ -e "$RUN/forced" ] && ! client_running; then
@@ -338,7 +431,10 @@ start() {
     need_root start
     prepare_kernel
     mkdir -p "$RUN"
-    create_gadget
+    # A gadget left by an earlier run may be of the other kind: start from a clean slate.
+    if [ "$FUNCTION" != auto ] && [ -d "$GADGET" ] && [ ! -d "$GADGET/functions/$FUNCTION.usb0" ]; then
+        discard_gadget
+    fi
     step
 }
 
@@ -346,14 +442,14 @@ stop() {
     release_role
     stop_dhcp
     remove_gadget
-    rm -f "$RUN/state"
+    rm -f "$RUN/state" "$RUN/failed"
 }
 
 run() {
     need_root run
     prepare_kernel
     mkdir -p "$RUN"
-    create_gadget
+    discard_gadget
     trap 'exit 0' TERM INT
     while true; do
         step
@@ -370,6 +466,7 @@ status() {
             echo "           Enable it in the BIOS: power off, hold Volume+ and press Power, then"
             echo "           Setup Utility > Advanced > USB Configuration > USB Dual-Role Device = DRD." ;;
         host) echo "USB link : waiting - the USB-C port is acting as a USB host right now" ;;
+        failed) echo "USB link : the kernel does not start the USB gadget - details: sudo dmesg | tail -n 20" ;;
         ready) echo "USB link : ready - plug the cable into the PC" ;;
         connected) echo "USB link : connected to a PC" ;;
     esac
@@ -387,8 +484,15 @@ status() {
     fi
 }
 
-install_service() {
+install_service() { # [--ncm | --rndis]
     need_root install
+    local environment=""
+    case "${1:-}" in
+        --ncm) environment="Environment=DECKDISPLAY_USB_FUNCTION=ncm" ;;
+        --rndis) environment="Environment=DECKDISPLAY_USB_FUNCTION=rndis" ;;
+        "") ;;
+        *) die "unknown option: $1" ;;
+    esac
     mkdir -p "$ETC" "$(dirname "$UNIT")"
     # Root-owned copies: the service must not run a file that an ordinary user can change.
     install -m 0755 "$SELF" "$ETC/usb-gadget.sh"
@@ -400,6 +504,7 @@ After=network.target
 
 [Service]
 Type=simple
+$environment
 ExecStart=/etc/deckdisplay/usb-gadget.sh run
 ExecStopPost=/etc/deckdisplay/usb-gadget.sh stop
 Restart=on-failure
@@ -430,14 +535,14 @@ uninstall_service() {
 }
 
 case "${1:-}" in
-    install) install_service ;;
+    install) install_service "${2:-}" ;;
     uninstall) uninstall_service ;;
     status) status ;;
     start) start; status ;;
     stop) need_root stop; stop; say "stopped" ;;
     run) run ;;
     *)
-        sed -n '2,17p' "$SELF" | sed 's/^# \{0,1\}//'
+        sed -n '2,18p' "$SELF" | sed 's/^# \{0,1\}//'
         exit 64
         ;;
 esac

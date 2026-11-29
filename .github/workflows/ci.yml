@@ -124,7 +124,7 @@ jobs:
           if-no-files-found: error
 
   usb-link:
-    name: USB cable link (virtual USB controller)
+    name: USB cable link (virtual USB cable)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -137,14 +137,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libsdl2-dev \
             libavcodec-dev libavutil-dev ffmpeg xvfb libgl1-mesa-dri iproute2 iputils-ping dnsmasq-base
-          # dummy_hcd (a USB device port looped back to a USB host port) lives in the extra modules
-          sudo apt-get install -y "linux-modules-extra-$(uname -r)" || echo "::warning::no extra kernel modules for $(uname -r)"
+          # The virtual cable is USB/IP: the kernel modules (in the "extra" package on older
+          # kernels, in the main one on newer) and the usbip tools built for this very kernel.
+          sudo apt-get install -y "linux-modules-extra-$(uname -r)" 2>/dev/null || true
+          sudo apt-get install -y "linux-tools-$(uname -r)" || echo "::warning::no usbip tools for kernel $(uname -r)"
           python -m pip install --disable-pip-version-check -r tests/requirements.txt
       - name: Build the client
         run: make -C client -j"$(nproc)"
-      - name: Cable topology on a point-to-point link (DHCP, discovery, streaming)
+      - name: Cable topology on a point-to-point link (the Deck's own setup script, DHCP, discovery, streaming)
         run: sudo env "PATH=$PATH" python -m pytest tests/test_link_namespace.py -v -rs
-      - name: The real gadget over the kernel's virtual USB controller
+      - name: The real USB gadget over a virtual USB cable
         run: sudo env "PATH=$PATH" PYTHON="$(which python)" tests/usb_link_e2e.sh
 
   release:

@@ -28,7 +28,7 @@ void util_device_model(char *out, size_t size);
 int util_local_addresses(char *out, size_t size);
 void util_random_hex(char *out, size_t size);
 /* State of the optional USB cable link, as published by deck/usb-gadget.sh. */
-enum { USB_NOT_SET_UP = 0, USB_NO_CONTROLLER, USB_HOST, USB_READY, USB_CONNECTED };
+enum { USB_NOT_SET_UP = 0, USB_NO_CONTROLLER, USB_HOST, USB_READY, USB_CONNECTED, USB_FAILED };
 int util_usb_link_state(void);
 /* Parses "key=value\n" text; copies the value for `key` into out. Returns false if absent. */
 bool util_kv_get(const char *text, size_t len, const char *key, char *out, size_t size);
@@ -40,7 +40,8 @@ enum {
     STR_MENU_TITLE, STR_MENU_RESUME, STR_MENU_STATS_ON, STR_MENU_STATS_OFF,
     STR_MENU_DISCONNECT, STR_MENU_QUIT, STR_FPS, STR_MBIT, STR_LATENCY, STR_NETWORK,
     STR_DECODE, STR_MS, STR_UNSUPPORTED, STR_BUFFER,
-    STR_USB_NOT_SET_UP, STR_USB_NO_CONTROLLER, STR_USB_HOST, STR_USB_READY, STR_USB_CONNECTED, STR_COUNT
+    STR_USB_NOT_SET_UP, STR_USB_NO_CONTROLLER, STR_USB_HOST, STR_USB_READY, STR_USB_CONNECTED, STR_USB_FAILED,
+    STR_COUNT
 };
 enum { LANG_EN = 0, LANG_RU = 1 };
 extern int g_lang;

@@ -152,6 +152,9 @@ int util_usb_link_state(void) {
     if (strcmp(state, "host") == 0) {
         return USB_HOST;
     }
+    if (strcmp(state, "failed") == 0) {
+        return USB_FAILED;
+    }
     return USB_NO_CONTROLLER;
 }
 
@@ -219,6 +222,8 @@ static const char *const strings[STR_COUNT][2] = {
                       "USB-кабель: порт USB-C сейчас занят как хост"},
     [STR_USB_READY] = {"USB cable: ready — plug it into the PC", "USB-кабель: готов — подключите его к ПК"},
     [STR_USB_CONNECTED] = {"USB cable: connected to the PC", "USB-кабель: подключён к ПК"},
+    [STR_USB_FAILED] = {"USB cable: the system did not start the USB link (see: usb-gadget.sh status)",
+                        "USB-кабель: система не запустила USB-связь (см. usb-gadget.sh status)"},
 };
 
 const char *tr(int id) {

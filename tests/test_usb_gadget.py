@@ -1,9 +1,10 @@
-"""Dry-run tests of deck/usb-gadget.sh against a fake /sys, /etc and /run.
+"""Dry-run tests of deck/usb-gadget.sh against a fake /sys, /proc, /etc and /run.
 
-The script takes every kernel path from DECKDISPLAY_SYSROOT, and `ip`, `dnsmasq`, `pgrep`
-and `python3` are replaced by small stand-ins that record how they were called. This
-checks the script's decisions (what it writes where, and when) on any Linux machine;
-tests/usb_link_e2e.sh then runs it for real against the kernel's virtual USB controller.
+The script takes every kernel path from DECKDISPLAY_SYSROOT, and `ip`, `dnsmasq`, `pgrep`,
+`python3` and `mkdir` are replaced by small stand-ins: they record how they were called,
+and `mkdir` fills a new USB function directory with the entries the kernel would put
+there. This checks the script's decisions (what it writes where, and when) on any Linux
+machine; tests/usb_link_e2e.sh then runs it for real against a virtual USB cable.
 """
 import os
 import subprocess
@@ -17,6 +18,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="shell script")
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SCRIPT = os.path.join(ROOT, "deck", "usb-gadget.sh")
+PC_MAC = "02:a7:a2:e8:8f:01"      # derived from the machine id below
 
 
 class FakeSystem:
@@ -24,21 +26,41 @@ class FakeSystem:
         self.root = tmp_path / "root"
         self.bin = tmp_path / "bin"
         self.log = tmp_path / "calls.log"
-        for d in ("sys/kernel/config/usb_gadget", "sys/class/udc", "sys/class/usb_role", "sys/bus/platform/devices",
-                  "sys/kernel/debug/usb", "etc", "run"):
+        for d in ("sys/kernel/config/usb_gadget", "sys/class/udc", "sys/class/usb_role", "sys/class/net",
+                  "sys/bus/platform/devices", "sys/kernel/debug/usb", "proc/sys/net/ipv6/conf", "etc", "run"):
             (self.root / d).mkdir(parents=True)
         (self.root / "etc/machine-id").write_text("0123456789abcdef0123456789abcdef\n")
         self.bin.mkdir()
         self.client_flag = tmp_path / "client-running"
         self.address_flag = tmp_path / "address-set"
+        self.no_rndis_flag = tmp_path / "kernel-without-rndis"
+        self.dnsmasq_flag = tmp_path / "dnsmasq-works"
         self._stub("ip", 'echo "ip $*" >> "%s"\n'
                          'case "$*" in\n'
                          '  *"addr show"*) [ -e "%s" ] && echo "    inet 10.77.77.2/30 scope global usb0" ;;\n'
                          '  *"addr replace"*) touch "%s" ;;\n'
                          'esac\nexit 0\n' % (self.log, self.address_flag, self.address_flag))
         self._stub("pgrep", '[ -e "%s" ]\n' % self.client_flag)
-        self._stub("dnsmasq", 'echo "dnsmasq $*" >> "%s"\nexit 1\n' % self.log)        # "not usable": forces the built-in server
+        # dnsmasq is "not usable" (which forces the built-in server) unless the flag file exists;
+        # then it behaves like the real one: goes to the background and leaves its pid behind.
+        self._stub("dnsmasq", 'echo "dnsmasq $*" >> "%s"\n'
+                              '[ -e "%s" ] || exit 1\n'
+                              'for arg in "$@"; do case "$arg" in --pid-file=*) pidfile="${arg#--pid-file=}" ;; esac; done\n'
+                              'sleep 60 > /dev/null 2>&1 & echo $! > "$pidfile"\nexit 0\n' % (self.log, self.dnsmasq_flag))
         self._stub("python3", 'echo "python3 $*" >> "%s"\nexec sleep 60\n' % self.log)  # stands in for dhcp-mini.py
+        # What the kernel does when a USB function directory is created.
+        self._stub("mkdir", '/bin/mkdir "$@" || exit $?\n'
+                            'for d in "$@"; do\n'
+                            '  case "$d" in\n'
+                            '    functions/rndis.usb0)\n'
+                            '      if [ -e "%s" ]; then rmdir "$d"; exit 1; fi\n'
+                            '      /bin/mkdir -p "$d/os_desc/interface.rndis"\n'
+                            '      echo 02 > "$d/class"; echo 02 > "$d/subclass"; echo ff > "$d/protocol" ;;\n'
+                            '    functions/ncm.usb0) /bin/mkdir -p "$d/os_desc/interface.ncm" ;;\n'
+                            '    *) continue ;;\n'
+                            '  esac\n'
+                            '  echo "usb%%d" > "$d/ifname"\n'
+                            'done\nexit 0\n' % self.no_rndis_flag)
         self.gadget = self.root / "sys/kernel/config/usb_gadget/deckdisplay"
 
     def _stub(self, name, body):
@@ -54,6 +76,26 @@ class FakeSystem:
         d = self.root / "sys/class/udc" / name
         d.mkdir(parents=True, exist_ok=True)
         (d / "state").write_text(state + "\n")
+
+    def remove_udc(self, name="dwc3.1.auto"):
+        d = self.root / "sys/class/udc" / name
+        for entry in d.iterdir():
+            entry.unlink()
+        d.rmdir()
+
+    def function(self):
+        """The kind of adapter the gadget was built with."""
+        return next(p.name.split(".")[0] for p in (self.gadget / "functions").iterdir())
+
+    def add_interface(self, name="usb0", index=7):
+        """The kernel creates the network interface when the gadget starts."""
+        (self.gadget / "functions" / (self.function() + ".usb0") / "ifname").write_text(name + "\n")
+        (self.root / "sys/class/net" / name).mkdir(exist_ok=True)
+        (self.root / "sys/class/net" / name / "ifindex").write_text("%d\n" % index)
+        conf = self.root / "proc/sys/net/ipv6/conf" / name
+        conf.mkdir(exist_ok=True)
+        if not (conf / "disable_ipv6").exists():
+            (conf / "disable_ipv6").write_text("0\n")
 
     def state(self):
         text = (self.root / "run/deckdisplay/state").read_text()
@@ -80,7 +122,16 @@ def read(path):
     return path.read_text().strip()
 
 
-def test_gadget_is_described_the_way_windows_expects(system):
+def running(pid):
+    """Is the process alive (a killed process nobody waits for stays listed as a zombie)?"""
+    try:
+        with open("/proc/%s/status" % pid) as status:
+            return not any(line.startswith("State:") and "Z" in line.split()[1] for line in status)
+    except OSError:
+        return False
+
+
+def test_the_adapter_is_rndis_described_the_way_windows_expects(system):
     system.add_udc()
     done = system.run("start")
     assert done.returncode == 0, done.stderr
@@ -88,30 +139,63 @@ def test_gadget_is_described_the_way_windows_expects(system):
     assert read(g / "idVendor") == "0x1d6b" and read(g / "idProduct") == "0x0104"
     assert (read(g / "bDeviceClass"), read(g / "bDeviceSubClass"), read(g / "bDeviceProtocol")) == ("0xEF", "0x02", "0x01")
     assert read(g / "strings/0x409/product") == "Steam Deck USB link"
-    # Microsoft OS descriptors: Windows then binds its own network driver without asking
+    rndis = g / "functions/rndis.usb0"
+    assert rndis.is_dir() and not (g / "functions/ncm.usb0").exists(), "RNDIS is the default kind of adapter"
+    # Two ways for Windows to bind its own driver without asking: the class of the function...
+    assert (read(rndis / "class"), read(rndis / "subclass"), read(rndis / "protocol")) == ("e0", "01", "03")
+    # ...and the Microsoft OS descriptors
     assert read(g / "os_desc/use") == "1" and read(g / "os_desc/qw_sign") == "MSFT100" and read(g / "os_desc/b_vendor_code") == "0xcd"
-    assert (g / "functions/ncm.usb0").is_dir(), "NCM is the preferred network function"
-    assert os.path.islink(g / "configs/c.1/ncm.usb0") and os.path.islink(g / "os_desc/c.1")
-    host, dev = read(g / "functions/ncm.usb0/host_addr"), read(g / "functions/ncm.usb0/dev_addr")
-    assert host.startswith("02:") and dev.startswith("02:") and host != dev and len(host) == 17
+    assert read(rndis / "os_desc/interface.rndis/compatible_id") == "RNDIS"
+    assert read(rndis / "os_desc/interface.rndis/sub_compatible_id") == "5162001"
+    assert os.path.islink(g / "configs/c.1/rndis.usb0") and os.path.islink(g / "os_desc/c.1")
+    host, dev = read(rndis / "host_addr"), read(rndis / "dev_addr")
+    assert host == PC_MAC and dev == PC_MAC[:-2] + "02"
     # stable across runs: derived from the machine id
     assert host == "02:%s:01" % ":".join(a + b for a, b in zip(*[iter(read(g / "strings/0x409/serialnumber")[:8])] * 2))
     assert read(g / "UDC") == "dwc3.1.auto", "the gadget must be attached to the controller"
     assert system.state() == "ready"
 
 
+def test_ncm_can_be_chosen_and_has_its_own_identity(system):
+    system.add_udc()
+    done = system.run("start", env={"DECKDISPLAY_USB_FUNCTION": "ncm"})
+    assert done.returncode == 0, done.stderr
+    g = system.gadget
+    ncm = g / "functions/ncm.usb0"
+    assert ncm.is_dir() and not (g / "functions/rndis.usb0").exists()
+    assert read(g / "idProduct") == "0x0103", "Windows must not take the NCM adapter for the RNDIS one"
+    assert read(ncm / "os_desc/interface.ncm/compatible_id") == "WINNCM"
+    assert not (ncm / "os_desc/interface.ncm/sub_compatible_id").exists()
+
+    # asking for the other kind later replaces the gadget instead of keeping the old one
+    done = system.run("start", env={"DECKDISPLAY_USB_FUNCTION": "rndis"})
+    assert done.returncode == 0, done.stderr
+    assert (g / "functions/rndis.usb0").is_dir() and not ncm.exists() and read(g / "idProduct") == "0x0104"
+
+
+def test_a_kernel_without_rndis_gets_ncm(system):
+    system.no_rndis_flag.touch()
+    system.add_udc()
+    assert system.run("start").returncode == 0
+    assert system.function() == "ncm" and system.state() == "ready"
+    refused = system.run("stop") and system.run("start", env={"DECKDISPLAY_USB_FUNCTION": "rndis"})
+    assert refused.returncode != 0 and "does not offer" in refused.stderr
+
+
 def test_network_and_dhcp_come_up_once_the_interface_exists(system):
     system.add_udc()
     system.run("start")
     assert "ip " not in system.calls(), "no interface yet: nothing to configure"
-    (system.gadget / "functions/ncm.usb0/ifname").write_text("usb0\n")   # the kernel names it at bind time
+    system.add_interface()                              # the kernel names it when the gadget starts
     done = system.run("start")
     assert done.returncode == 0, done.stderr
     calls = system.calls()
     assert "ip link set usb0 up" in calls and "ip addr replace 10.77.77.2/30 dev usb0" in calls
+    assert read(system.root / "proc/sys/net/ipv6/conf/usb0/disable_ipv6") == "1", "the link is IPv4 only"
     # dnsmasq was unusable, so the built-in server takes over: Deck address, PC address, netmask
     assert "dhcp-mini.py usb0 10.77.77.2 10.77.77.1 255.255.255.252" in calls
     assert "--dhcp-option=3" in calls and "--dhcp-option=6" in calls, "dnsmasq must be told not to offer a router or DNS"
+    assert "--dhcp-host=%s,10.77.77.1" % PC_MAC in calls, "the address must be reserved for the adapter itself"
 
     before = system.calls().count("dhcp-mini.py")
     system.run("start")                                # a later pass finds everything in place
@@ -121,10 +205,32 @@ def test_network_and_dhcp_come_up_once_the_interface_exists(system):
     assert "ready - plug the cable" in status and "usb0" in status
 
 
+def test_dhcp_follows_the_interface_when_the_kernel_makes_a_new_one(system):
+    system.dnsmasq_flag.touch()
+    system.add_udc()
+    system.run("start")
+    system.add_interface(index=7)
+    system.run("start")
+    run = system.root / "run/deckdisplay"
+    first = read(run / "dnsmasq.pid")
+    assert system.calls().count("dnsmasq ") == 1 and "dhcp-mini.py" not in system.calls(), "dnsmasq is preferred"
+
+    system.run("start")
+    assert system.calls().count("dnsmasq ") == 1, "same interface: the server is left alone"
+
+    system.add_interface(index=9)                       # same name, but a new interface
+    system.address_flag.unlink()                        # ...which has no address yet
+    system.run("start")
+    assert system.calls().count("dnsmasq ") == 2, "a server bound to the old interface hears nothing"
+    assert read(run / "dnsmasq.pid") != first
+    assert not running(first), "the old server must be stopped"
+    assert system.calls().count("addr replace") == 2
+
+
 def test_placeholder_interface_name_is_not_used(system):
     system.add_udc()
     system.run("start")
-    (system.gadget / "functions/ncm.usb0/ifname").write_text("usb%d\n")   # what the kernel shows before binding
+    assert read(system.gadget / "functions/rndis.usb0/ifname") == "usb%d"   # what the kernel shows before starting
     system.run("start")
     assert "ip link set" not in system.calls()
 
@@ -137,6 +243,7 @@ def test_state_reports_what_the_port_can_do(system):
     (system.root / "sys/bus/platform/devices/dwc3.1.auto").mkdir()   # BIOS set to DRD, port currently a host
     system.run("start")
     assert system.state() == "host"
+    assert not system.gadget.exists(), "there is nothing to build a gadget on yet"
 
     system.add_udc()
     system.run("start")
@@ -148,11 +255,52 @@ def test_state_reports_what_the_port_can_do(system):
     assert "connected to a PC" in system.run("status").stdout
 
 
-def test_rndis_can_be_chosen_for_old_windows(system):
+def test_the_gadget_is_built_anew_each_time_the_port_becomes_a_device_again(system):
+    (system.root / "sys/bus/platform/devices/dwc3.1.auto").mkdir()
     system.add_udc()
-    done = system.run("start", env={"DECKDISPLAY_USB_FUNCTION": "rndis"})
-    assert done.returncode == 0, done.stderr
-    assert (system.gadget / "functions/rndis.usb0").is_dir() and not (system.gadget / "functions/ncm.usb0").exists()
+    system.run("start")
+    system.add_interface()
+    system.run("start")
+    marker = system.gadget / "built-first"
+    marker.touch()
+    assert "dhcp-mini.py" in system.calls()
+    pid = read(system.root / "run/deckdisplay/dhcp.pid")
+    assert running(pid)
+
+    system.remove_udc()                                  # a dock is plugged in: the port is a USB host now
+    system.run("start")
+    assert system.state() == "host"
+    assert not system.gadget.exists(), "nothing of the old gadget may linger"
+    assert not running(pid), "its DHCP server goes with it"
+
+    system.add_udc()                                     # the dock is gone again
+    system.run("start")
+    assert system.state() == "ready" and read(system.gadget / "UDC") == "dwc3.1.auto"
+    assert not marker.exists(), "a fresh gadget, not the old one"
+
+
+def test_a_gadget_the_kernel_does_not_start_is_never_started_twice(system):
+    system.add_udc()
+    (system.root / "sys/class/udc/dwc3.1.auto/function").write_text("")   # the kernel: no gadget is running here
+    done = system.run("start")
+    assert "did not start the gadget" in done.stdout
+    assert not system.gadget.exists(), "a gadget the kernel refused must be thrown away, not kept for a retry"
+    assert system.state() == "failed"
+    assert "dmesg" in system.run("status").stdout
+
+    # the service loop does not hammer the kernel with attempts
+    proc = subprocess.Popen([SCRIPT, "run"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            env=dict(os.environ, DECKDISPLAY_SYSROOT=str(system.root), DECKDISPLAY_USB_INTERVAL="0.02",
+                                     PATH="%s:/usr/bin:/bin" % system.bin))
+    time.sleep(1.5)
+    proc.terminate()
+    out = proc.communicate(timeout=10)[0]
+    assert 1 <= out.count("did not start the gadget") <= 4, out
+
+    # once the kernel accepts it, the state is good again
+    (system.root / "sys/class/udc/dwc3.1.auto/function").write_text("deckdisplay\n")
+    system.run("start")
+    assert system.state() == "ready" and system.gadget.exists()
 
 
 def _role_switch(system, role="host"):
@@ -224,12 +372,20 @@ def test_install_copies_root_owned_files_and_a_service(system):
     assert done.returncode == 0, done.stderr
     etc = system.root / "etc/deckdisplay"
     assert os.access(etc / "usb-gadget.sh", os.X_OK) and (etc / "dhcp-mini.py").exists()
-    unit = (system.root / "etc/systemd/system/deckdisplay-usb.service").read_text()
+    unit_file = system.root / "etc/systemd/system/deckdisplay-usb.service"
+    unit = unit_file.read_text()
     # the service runs the copy in /etc, never the one in the user's home directory
     assert "ExecStart=/etc/deckdisplay/usb-gadget.sh run" in unit and "WantedBy=multi-user.target" in unit
     assert "/home/" not in unit
+    assert "DECKDISPLAY_USB_FUNCTION" not in unit, "by default the script decides (RNDIS)"
     gone = system.run("uninstall")
-    assert gone.returncode == 0 and not etc.exists()
+    assert gone.returncode == 0 and not etc.exists() and not unit_file.exists()
+
+    for option in ("ncm", "rndis"):
+        assert system.run("install", "--" + option).returncode == 0
+        assert "Environment=DECKDISPLAY_USB_FUNCTION=%s\n" % option in unit_file.read_text(), "the choice must survive reboots"
+    wrong = system.run("install", "--bogus")
+    assert wrong.returncode != 0 and "unknown option" in wrong.stderr
 
 
 def test_service_loop_keeps_the_link_up(system):

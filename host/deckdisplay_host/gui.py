@@ -50,6 +50,8 @@ i18n.register({
     "card_device": ("Steam Deck", "Steam Deck"),
     "device_none": ("No device found yet. Start DeckDisplay on the Steam Deck.",
                     "Устройство пока не найдено. Запустите DeckDisplay на Steam Deck."),
+    "device_hint": ("Works over a USB-C cable (enable the USB link on the Deck once), Wi-Fi or Ethernet.",
+                    "Работает по кабелю USB-C (один раз включите USB-связь на Deck), Wi-Fi или Ethernet."),
     "device_auto": ("First one found", "Первое найденное"),
     "manual_label": ("Or enter its address:", "Или введите адрес вручную:"),
     "manual_placeholder": ("for example 192.168.1.50", "например 192.168.1.50"),
@@ -311,7 +313,9 @@ class MainWindow(ctk.CTk):
         self.device_menu = ctk.CTkOptionMenu(device, values=[tr("device_none")], command=self._device_chosen, width=520,
                                              fg_color=CARD_ALT, button_color=CARD_ALT, button_hover_color="#2a3650",
                                              dynamic_resizing=False)
-        self.device_menu.pack(anchor="w", padx=16, pady=(0, 8))
+        self.device_menu.pack(anchor="w", padx=16, pady=(0, 4))
+        ctk.CTkLabel(device, text=tr("device_hint"), text_color=FAINT, font=ctk.CTkFont(size=12)).pack(
+            anchor="w", padx=18, pady=(0, 6))
         manual = ctk.CTkFrame(device, fg_color="transparent")
         manual.pack(fill="x", padx=16, pady=(0, 14))
         ctk.CTkLabel(manual, text=tr("manual_label"), text_color=DIM).pack(side="left")
