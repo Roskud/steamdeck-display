@@ -23,6 +23,11 @@ _STRINGS: Dict[str, Tuple[str, str]] = {
                            "FFmpeg не найден. Он входит в комплект DeckDisplay — скачайте программу заново или "
                            "укажите путь к ffmpeg.exe в настройках."),
     "log_ffmpeg_found": ("FFmpeg %s: %s", "FFmpeg %s: %s"),
+    "log_vd_plugged": ("Virtual display plugged in: %s, %s", "Виртуальный экран подключён: %s, %s"),
+    "log_vd_unplugged": ("Virtual display unplugged", "Виртуальный экран отключён"),
+    "log_vd_failed": ("The virtual display could not be plugged in (%s): showing a real screen instead",
+                      "Не удалось подключить виртуальный экран (%s): показываю обычный экран"),
+    "log_vd_mode": ("The virtual display did not switch to %s (code %d)", "Виртуальный экран не переключился на %s (код %d)"),
     "log_connected": ("Connected to %s (%s, %dx%d @ %d Hz) over %s", "Подключено к %s (%s, %dx%d @ %d Гц): %s"),
     "log_switch_to_cable": ("The Steam Deck is now plugged in by USB cable: moving the stream onto the cable",
                             "Steam Deck подключён кабелем USB: переношу трансляцию на кабель"),

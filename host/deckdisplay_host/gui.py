@@ -25,7 +25,7 @@ from .tray import Tray
 
 log = logging.getLogger("deckdisplay.gui")
 
-VDD_URL = "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/latest"
+VDD_URL = "https://github.com/nomi-san/parsec-vdd#readme"
 PROJECT_URL = "https://github.com/Roskud/steamdeck-display"
 
 BG, CARD, CARD_ALT = "#0e131d", "#161d2b", "#1d2637"
@@ -83,8 +83,8 @@ i18n.register({
     "display_hint": ("To use the Deck as an extra monitor (not a copy of the main one), Windows needs a virtual display.",
                      "Чтобы Deck стал дополнительным монитором (а не копией основного), Windows нужен виртуальный дисплей."),
     "display_help": ("How to add one", "Как его добавить"),
-    "display_hint_ok": ("The virtual display is installed: the Deck is a separate screen you can drag windows onto.",
-                        "Виртуальный дисплей установлен: Deck — отдельный экран, на который можно перетаскивать окна."),
+    "display_hint_ok": ("The virtual display is installed: while a Deck is connected, it is a separate screen you can drag windows onto.",
+                        "Виртуальный дисплей установлен: пока Deck подключён, это отдельный экран, на который можно перетаскивать окна."),
     "vdd_about": ("Virtual display…", "Виртуальный дисплей…"),
     "vdd_install": ("Install the virtual display", "Установить виртуальный дисплей"),
     "vdd_remove": ("Remove the virtual display", "Удалить виртуальный дисплей"),
@@ -98,8 +98,10 @@ i18n.register({
                          "Этот виртуальный дисплей установлен не DeckDisplay, поэтому он оставлен."),
     "vdd_res_not_admin": ("Windows did not grant permission (the question was declined).",
                           "Windows не дала разрешения (запрос был отклонён)."),
-    "vdd_res_no_files": ("This copy of DeckDisplay has no driver files: use the installer, or the steps below.",
-                         "В этой копии DeckDisplay нет файлов драйвера: воспользуйтесь установщиком или шагами ниже."),
+    "vdd_res_no_files": ("The driver could not be downloaded from Parsec's server: check the internet connection and try again.",
+                         "Не удалось скачать драйвер с сервера Parsec: проверьте подключение к интернету и попробуйте ещё раз."),
+    "vdd_res_untrusted": ("The downloaded driver is not signed by Parsec, so it was not installed.",
+                          "Скачанный драйвер не подписан Parsec, поэтому он не установлен."),
     "vdd_res_failed": ("That did not work; the details are in the Log tab.",
                        "Не получилось; подробности — на вкладке «Журнал»."),
     "card_now": ("Right now", "Сейчас"),
@@ -135,6 +137,8 @@ i18n.register({
     "autostart": ("Start together with Windows", "Запускать вместе с Windows"),
     "minimize_to_tray": ("Closing the window keeps the program running in the notification area",
                          "При закрытии окна оставаться в области уведомлений"),
+    "virtual_display": ("Add a virtual screen for the Deck while it is connected (Parsec virtual display)",
+                        "Добавлять виртуальный экран для Deck, пока он подключён (виртуальный дисплей Parsec)"),
     "keep_awake": ("While streaming, do not let the PC sleep or turn its screens off",
                    "Во время трансляции не давать ПК засыпать и гасить экраны"),
     "start_minimized": ("Start minimised", "Запускаться свёрнутой"),
@@ -157,35 +161,34 @@ i18n.register({
                         "DeckDisplay уже запущен — найдите его значок в области уведомлений."),
     "vdd_title": ("A virtual display for Windows", "Виртуальный дисплей для Windows"),
     "vdd_text": (
-        "Windows only extends the desktop onto a monitor it believes is connected. DeckDisplay comes with a "
-        "small free driver (Virtual Display Driver) that adds such a monitor - the Steam Deck then is a "
-        "separate screen you can drag windows onto.\n\n"
-        "Install.  Press \"Install the virtual display\" below. Windows asks for permission once. A new monitor "
-        "appears, extending the desktop, in the Deck's own 1280 x 800. DeckDisplay marks it \"virtual\" and "
-        "picks it by itself.\n\n"
-        "Where it sits.  Windows Settings > System > Display: drag the rectangle of the new monitor to the side "
-        "of the main screen where the Deck stands. It runs at 60 Hz.\n\n"
-        "Remove.  Press \"Remove the virtual display\" below, or uninstall DeckDisplay - either takes the "
-        "driver away again.\n\n"
-        "A virtual display you installed yourself is used as it is and never removed. \"Add 1280 x 800\" puts "
-        "the Deck's resolution into its settings (C:\\VirtualDisplayDriver\\vdd_settings.xml); restart the "
-        "driver or the PC afterwards and choose 1280 x 800 in the Windows display settings.\n\n"
+        "Windows only extends the desktop onto a monitor it believes is connected. DeckDisplay uses the free "
+        "Parsec Virtual Display Driver (by Parsec, the game streaming app) to add such a monitor - the Steam Deck "
+        "then is a separate screen you can drag windows onto.\n\n"
+        "Install.  Press \"Install the virtual display\" below. Windows asks for permission once; the driver "
+        "is downloaded from Parsec's server and checked for Parsec's signature.\n\n"
+        "How it works.  The virtual monitor appears in the Deck's own 1280 x 800 at 60 Hz when a Deck connects, "
+        "and goes away 20 seconds after it disconnects (or at once when you press Stop). If DeckDisplay quits "
+        "or hangs, the driver removes the monitor by itself within a second - Windows is never left with a "
+        "screen nobody can see. The switch in Settings turns this off.\n\n"
+        "Where it sits.  Windows Settings > System > Display, while the Deck is connected: drag the rectangle "
+        "of the new monitor to the side of the main screen where the Deck stands. Windows remembers it.\n\n"
+        "Remove.  Press \"Remove the virtual display\" below, or uninstall DeckDisplay. A Parsec driver you "
+        "installed yourself (for example with the Parsec app) is used as it is and never removed.\n\n"
         "No driver?  A cheap HDMI or DisplayPort \"dummy plug\" does the same job, or simply show a copy of the "
         "main screen.",
-        "Windows расширяет рабочий стол только на монитор, который считает подключённым. В DeckDisplay входит "
-        "небольшой бесплатный драйвер (Virtual Display Driver), который добавляет такой монитор, — и Steam Deck "
-        "становится отдельным экраном, на который можно перетаскивать окна.\n\n"
-        "Установка.  Нажмите ниже «Установить виртуальный дисплей». Windows один раз спросит разрешение. "
-        "Появится новый монитор — сразу в режиме «расширить» и в родном разрешении Deck 1280 × 800. DeckDisplay "
-        "помечает его «виртуальный» и выбирает сам.\n\n"
-        "Расположение.  Параметры Windows → Система → Дисплей: перетащите прямоугольник нового монитора на ту "
-        "сторону от основного экрана, где стоит Deck. Частота — 60 Гц.\n\n"
-        "Удаление.  Кнопка «Удалить виртуальный дисплей» ниже или удаление DeckDisplay — драйвер убирается в "
-        "обоих случаях.\n\n"
-        "Виртуальный дисплей, который вы установили сами, используется как есть и не удаляется. Кнопка "
-        "«Добавить 1280 × 800» внесёт разрешение Deck в его настройки "
-        "(C:\\VirtualDisplayDriver\\vdd_settings.xml); после этого перезапустите драйвер или ПК и выберите "
-        "1280 × 800 в параметрах дисплея Windows.\n\n"
+        "Windows расширяет рабочий стол только на монитор, который считает подключённым. DeckDisplay добавляет "
+        "такой монитор с помощью бесплатного драйвера Parsec Virtual Display Driver (от Parsec — приложения для "
+        "стриминга игр), и Steam Deck становится отдельным экраном, на который можно перетаскивать окна.\n\n"
+        "Установка.  Нажмите ниже «Установить виртуальный дисплей». Windows один раз спросит разрешение; драйвер "
+        "скачивается с сервера Parsec и проверяется на подпись Parsec.\n\n"
+        "Как это работает.  Виртуальный монитор появляется в родном разрешении Deck 1280 × 800 при 60 Гц, когда "
+        "Deck подключается, и исчезает через 20 секунд после отключения (или сразу по кнопке «Стоп»). Если "
+        "DeckDisplay закроется или зависнет, драйвер сам уберёт монитор в течение секунды — Windows не останется "
+        "с экраном, которого никто не видит. Отключается переключателем в настройках.\n\n"
+        "Расположение.  Параметры Windows → Система → Дисплей, пока Deck подключён: перетащите прямоугольник "
+        "нового монитора на ту сторону от основного экрана, где стоит Deck. Windows это запомнит.\n\n"
+        "Удаление.  Кнопка «Удалить виртуальный дисплей» ниже или удаление DeckDisplay. Драйвер Parsec, который вы "
+        "поставили сами (например, вместе с приложением Parsec), используется как есть и не удаляется.\n\n"
         "Без драйвера.  То же самое делает недорогая HDMI/DisplayPort-заглушка («эмулятор монитора»), либо можно "
         "просто показывать копию основного экрана."),
     "vdd_text_manual": (
@@ -488,6 +491,9 @@ class MainWindow(ctk.CTk):
         if not autostart.supported():
             autostart_switch.configure(state="disabled")
         self._switch(app, tr("keep_awake"), s["keep_awake"], lambda v: self._set("keep_awake", v, restart=False))
+        if sys.platform == "win32":
+            self._switch(app, tr("virtual_display"), s["virtual_display"],
+                         lambda v: self._set("virtual_display", v, restart=False))
         self._switch(app, tr("minimize_to_tray"), s["minimize_to_tray"], lambda v: self._set("minimize_to_tray", v, restart=False))
         self._switch(app, tr("start_minimized"), s["start_minimized"], lambda v: self._set("start_minimized", v, restart=False))
         row = self._row(app, tr("language"))
@@ -608,15 +614,22 @@ class MainWindow(ctk.CTk):
 
     # ---- the virtual display ---------------------------------------------------------------------
     def _can_install_vdd(self) -> bool:
-        if not hasattr(self, "_vdd_files"):
-            from . import vdisplay
-            self._vdd_files = sys.platform == "win32" and vdisplay.bundled_driver_dir() is not None
-        return self._vdd_files
+        # The Parsec driver is downloaded when it is installed: every Windows copy can do it.
+        return sys.platform == "win32"
+
+    def _vdd_present(self) -> bool:
+        if sys.platform != "win32":
+            return False
+        from . import vdisplay
+        try:
+            return vdisplay.any_virtual_display_driver()
+        except OSError:
+            return False
 
     def _update_vdd_button(self) -> None:
         if getattr(self, "_vdd_busy", False):
             return
-        if any(d.virtual for d in self._displays):
+        if any(d.virtual for d in self._displays) or self._vdd_present():
             self.display_hint.configure(text=tr("display_hint_ok"), text_color=DIM)
             self.vdd_button.configure(text=tr("vdd_about"), fg_color=CARD_ALT, hover_color="#2a3650")
         elif self._can_install_vdd():
@@ -627,7 +640,7 @@ class MainWindow(ctk.CTk):
             self.vdd_button.configure(text=tr("display_help"), fg_color=ACCENT, hover_color=ACCENT_HOVER)
 
     def _vdd_button_pressed(self) -> None:
-        if self._can_install_vdd() and not any(d.virtual for d in self._displays):
+        if self._can_install_vdd() and not any(d.virtual for d in self._displays) and not self._vdd_present():
             self._run_vdd("install")
         else:
             self._show_vdd_help()
@@ -665,6 +678,8 @@ class MainWindow(ctk.CTk):
             self._append_log(data["details"], "info" if result in ("installed", "present", "removed") else "warn")
         text = tr("vdd_res_" + result)
         good = result in ("installed", "present", "removed")
+        if result in ("installed", "present"):
+            self.service.request_start()        # the virtual screen comes with the next connection
         self._update_vdd_button()
         self.display_hint.configure(text=text, text_color=GREEN if good else AMBER)
         if data.get("report"):
@@ -698,19 +713,22 @@ class MainWindow(ctk.CTk):
         def add_mode() -> None:
             result.configure(text=tr("vdd_" + vdisplay.ensure_resolution(1280, 800)))
 
-        ours = False
+        from . import parsecvdd
         if bundled:
-            ours = vdisplay.installed_by_us()
-            if not vdisplay.driver_installed():
+            parsec = parsecvdd.driver_installed()
+            ours = vdisplay.installed_by_us() or vdisplay.installed_parsec_by_us()
+            if not parsec or vdisplay.installed_by_us():
+                # Also offered over the old driver of earlier versions: installing replaces it.
                 ctk.CTkButton(buttons, text=tr("vdd_install"),
                               command=lambda: self._run_vdd("install", report)).pack(side="left", padx=(0, 10))
-            elif ours:
+            if ours:
                 ctk.CTkButton(buttons, text=tr("vdd_remove"), fg_color=CARD_ALT, hover_color="#2a3650",
                               command=lambda: self._run_vdd("remove", report)).pack(side="left", padx=(0, 10))
         else:
             ctk.CTkButton(buttons, text=tr("vdd_download"), fg_color=CARD_ALT, hover_color="#2a3650",
                           command=lambda: webbrowser.open(VDD_URL)).pack(side="left", padx=(0, 10))
-        if not ours:        # the one DeckDisplay installs has this resolution from the start
+        if vdisplay.driver_installed() and not vdisplay.installed_by_us():
+            # Someone else's old-style Virtual Display Driver: it can be given the Deck's resolution.
             ctk.CTkButton(buttons, text=tr("vdd_add"), fg_color=CARD_ALT, hover_color="#2a3650",
                           command=add_mode).pack(side="left", padx=(0, 10))
         if sys.platform == "win32":

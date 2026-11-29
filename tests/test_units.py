@@ -581,3 +581,136 @@ def test_the_stream_never_runs_above_60_fps():
         fake = SimpleNamespace(_config=SessionConfig(fps=wanted), _bitrate=20_000_000,
                                client=SimpleNamespace(refresh=client_refresh, width=1280, height=800))
         assert StreamSession._params_for(fake, fast).fps == expected, (wanted, client_refresh)
+
+
+# ---- the Parsec virtual display -----------------------------------------------------------------
+def test_parsec_control_codes_and_remove_payload():
+    from deckdisplay_host import parsecvdd as pv
+    read_write, write = 3, 2
+    assert pv.ctl_code(0x801, read_write) == pv.IOCTL_ADD
+    assert pv.ctl_code(0x802, write) == pv.IOCTL_REMOVE
+    assert pv.ctl_code(0x803, write) == pv.IOCTL_UPDATE
+    assert pv.ctl_code(0x804, read_write) == pv.IOCTL_VERSION
+    assert pv.remove_payload(1)[:2] == b"\x00\x01" and len(pv.remove_payload(1)) == 32
+    assert pv.remove_payload(0x0102)[:2] == b"\x01\x02"
+
+
+class _FakeDriver:
+    def __init__(self, fail_add=False):
+        self.calls, self.opened, self.closed, self.fail_add = [], 0, 0, fail_add
+
+    def open(self):
+        self.opened += 1
+        return 1234
+
+    def close(self, handle):
+        assert handle == 1234
+        self.closed += 1
+
+    def ioctl(self, handle, code, payload=b""):
+        from deckdisplay_host import parsecvdd as pv
+        assert handle == 1234
+        self.calls.append((code, payload[:2]))
+        if code == pv.IOCTL_ADD and self.fail_add:
+            raise OSError("no")
+        return 3 if code == pv.IOCTL_ADD else 0
+
+
+def test_parsec_display_is_kept_alive_and_unplugged():
+    import time as _time
+    from deckdisplay_host import parsecvdd as pv
+    driver = _FakeDriver()
+    vd = pv.VirtualDisplay(driver.open, driver.ioctl, driver.close)
+    assert vd.plug() == 3 and vd.plugged
+    assert driver.calls[:2] == [(pv.IOCTL_ADD, b""), (pv.IOCTL_UPDATE, b"")]
+    _time.sleep(0.45)
+    pings = [c for c in driver.calls[2:] if c[0] == pv.IOCTL_UPDATE]
+    assert len(pings) >= 3, "the driver is pinged about ten times a second"
+    assert vd.plug() == 3 and driver.opened == 1, "plugging twice adds no second display"
+    vd.close()
+    assert (pv.IOCTL_REMOVE, b"\x00\x03") in driver.calls and driver.closed == 1 and not vd.plugged
+    count = len(driver.calls)
+    _time.sleep(0.25)
+    assert len(driver.calls) == count, "no pings after close()"
+    vd.close()                                    # a second close is harmless
+    failing = _FakeDriver(fail_add=True)
+    broken = pv.VirtualDisplay(failing.open, failing.ioctl, failing.close)
+    try:
+        broken.plug()
+        raise AssertionError("plug() must fail")
+    except OSError:
+        pass
+    assert failing.closed == 1 and not broken.plugged
+
+
+def test_service_plugs_the_virtual_display_for_a_stream_and_lets_it_go(tmp_path, monkeypatch):
+    from deckdisplay_host import service as service_module
+    from deckdisplay_host.service import HostService
+    events = []
+    s = Settings(str(tmp_path / "s.json"))
+    svc = HostService(s, lambda e, d: events.append((e, d)))
+    main = Display(device="\\\\.\\DISPLAY1", name="Main", x=0, y=0, width=1920, height=1080, primary=True)
+    parsec = Display(device="\\\\.\\DISPLAY9", name="ParsecVDA", x=1920, y=0, width=1920, height=1080, virtual=True)
+    screens = [main]
+    monkeypatch.setattr(svc, "displays", lambda refresh=False: list(screens))
+    modes = []
+
+    def set_mode(device, w, h, hz):
+        modes.append((device, w, h, hz))
+        screens[1] = Display(device=device, name="ParsecVDA", x=1920, y=0, width=w, height=h, refresh=hz, virtual=True)
+        return 0
+    monkeypatch.setattr(svc, "_set_mode", set_mode)
+    driver = _FakeDriver()
+    from deckdisplay_host import parsecvdd as pv
+
+    def make():
+        screens.append(parsec)                    # the monitor shows up once the driver adds it
+        return pv.VirtualDisplay(driver.open, driver.ioctl, driver.close)
+    svc.make_virtual_display = make
+    svc.virtual_display_available = lambda: True
+
+    svc._plug_virtual_display()
+    assert svc.virtual_display_plugged()
+    assert modes == [("\\\\.\\DISPLAY9", 1280, 800, 60)], "switched to the Deck's own 1280x800 at 60 Hz"
+    assert any(e == "log" and "DISPLAY9, 1280x800 @ 60" in d["text"] for e, d in events)
+    svc._plug_virtual_display()                   # the next connection keeps the same display
+    assert driver.opened == 1
+    # after a stream: kept for a while (a short drop moves no windows), then let go
+    svc._vd_idle_since = service_module.time.monotonic()
+    svc._want_stream = True
+    svc._linger_virtual_display()
+    assert svc.virtual_display_plugged()
+    svc._vd_idle_since -= service_module.VD_LINGER + 1
+    svc._linger_virtual_display()
+    assert not svc.virtual_display_plugged() and driver.closed == 1
+    # Stop unplugs it at once
+    svc._plug_virtual_display()
+    svc._want_stream = False
+    svc._linger_virtual_display()
+    assert not svc.virtual_display_plugged()
+    # switched off in the settings, or no driver: nothing is plugged
+    s.set("virtual_display", False)
+    svc._plug_virtual_display()
+    assert not svc.virtual_display_plugged()
+    s.set("virtual_display", True)
+    svc.virtual_display_available = lambda: False
+    svc._plug_virtual_display()
+    assert not svc.virtual_display_plugged()
+
+
+def test_a_failed_plug_is_not_retried_at_once(tmp_path, monkeypatch):
+    from deckdisplay_host.service import HostService
+    from deckdisplay_host import parsecvdd as pv
+    svc = HostService(Settings(str(tmp_path / "s.json")), lambda e, d: None)
+    monkeypatch.setattr(svc, "displays", lambda refresh=False: [])
+    driver = _FakeDriver(fail_add=True)
+    tries = []
+
+    def make():
+        tries.append(1)
+        return pv.VirtualDisplay(driver.open, driver.ioctl, driver.close)
+    svc.make_virtual_display = make
+    svc.virtual_display_available = lambda: True
+    svc._plug_virtual_display()
+    svc._plug_virtual_display()
+    assert len(tries) == 1 and not svc.virtual_display_plugged()

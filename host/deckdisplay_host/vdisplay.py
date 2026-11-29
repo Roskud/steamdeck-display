@@ -1,5 +1,10 @@
 """The virtual display: a driver that makes Windows believe one more monitor is connected.
 
+Since 2.2 DeckDisplay uses the Parsec Virtual Display Driver (see parsecvdd.py): install()
+sets it up, and the display exists only while a Steam Deck is connected. What follows below
+about the "Virtual Display Driver" (MttVDD) is what versions up to 2.1 installed; it is kept
+so that an update or an uninstall can take that driver away again (remove_legacy()).
+
 DeckDisplay ships the "Virtual Display Driver" (https://github.com/VirtualDrivers/Virtual-Display-Driver,
 MIT licence) and can install it, so that the Steam Deck becomes a separate second screen
 instead of a copy of the main one. Installing follows that project's own unattended
@@ -36,7 +41,7 @@ STORE_KEY = r"SOFTWARE\Microsoft\SystemCertificates\TrustedPublisher\Certificate
 
 # Exit codes of "DeckDisplay.exe --install-virtual-display" / "--remove-virtual-display".
 EXIT_CODES = {"installed": 0, "present": 0, "removed": 0, "absent": 0, "not_ours": 0, "reboot": 0,
-              "no_files": 10, "not_admin": 11, "failed": 12}
+              "no_files": 10, "not_admin": 11, "failed": 12, "untrusted": 13}
 
 # What the driver offers. The first resolution is the mode Windows starts with; its refresh
 # rate is the starting one, the global list is offered for every resolution. Kept to what
@@ -267,7 +272,7 @@ def thumbprint(certificate: bytes) -> str:
 # ---- what is installed ---------------------------------------------------------------------------------
 
 def bundled_driver_dir() -> Optional[str]:
-    """The folder with the driver files shipped with DeckDisplay, if they are there."""
+    """The folder with the driver tools shipped with DeckDisplay (nefconc.exe), if it is there."""
     candidates = [os.environ.get("DECKDISPLAY_VDD_DIR", "")]
     if getattr(sys, "frozen", False):
         candidates.append(os.path.join(os.path.dirname(sys.executable), "drivers", "vdd"))
@@ -275,13 +280,26 @@ def bundled_driver_dir() -> Optional[str]:
         here = os.path.dirname(os.path.abspath(__file__))
         candidates.append(os.path.join(os.path.dirname(here), "dist", "DeckDisplay", "drivers", "vdd"))
     for folder in candidates:
-        if folder and all(os.path.isfile(os.path.join(folder, name)) for name in ("MttVDD.inf", "mttvdd.cat", "nefconc.exe")):
+        # Since 2.2 only the tool that removes the old driver is shipped; the driver files
+        # themselves are there only in builds that still carry them.
+        if folder and os.path.isfile(os.path.join(folder, "nefconc.exe")):
             return folder
     return None
 
 
 def driver_installed() -> bool:
-    """Is the virtual display's device known to Windows (installed by DeckDisplay or by anyone else)?"""
+    """Is the old virtual display's (MttVDD) device known to Windows (installed by DeckDisplay or by anyone else)?"""
+    return device_present(HARDWARE_ID)
+
+
+def any_virtual_display_driver() -> bool:
+    """Is a virtual display driver DeckDisplay can use installed: Parsec's, or the old one?"""
+    from . import parsecvdd
+    return parsecvdd.driver_installed() or driver_installed()
+
+
+def device_present(hardware_id: str) -> bool:
+    """Does Windows know a root-enumerated device with this hardware id?"""
     if sys.platform != "win32":
         return False
     import winreg
@@ -301,7 +319,7 @@ def driver_installed() -> bool:
                             continue
                         if isinstance(ids, str):
                             ids = [ids]
-                        if any(str(item).lower() == HARDWARE_ID.lower() for item in ids or ()):
+                        if any(str(item).lower() == hardware_id.lower() for item in ids or ()):
                             return True
             except OSError:
                 continue
@@ -321,7 +339,12 @@ def _subkeys(key) -> List[str]:
 
 
 def installed_by_us() -> bool:
-    return bool(_recorded("VirtualDisplay", 0))
+    """Did DeckDisplay (2.1 and older) install the old virtual display driver?"""
+    return sys.platform == "win32" and bool(_recorded("VirtualDisplay", 0))
+
+
+def installed_parsec_by_us() -> bool:
+    return sys.platform == "win32" and bool(_recorded("ParsecVirtualDisplay", 0))
 
 
 def is_admin() -> bool:
@@ -391,8 +414,8 @@ def _run(command: List[str], log: Log, timeout: float = 120.0) -> int:
 
 # ---- installing and removing ---------------------------------------------------------------------------
 
-def install(log: Log = lambda _text: None) -> str:
-    """Installs the virtual display. Needs administrator rights.
+def install_legacy(log: Log = lambda _text: None) -> str:
+    """Installs the old virtual display (MttVDD), as versions up to 2.1 did. Needs administrator rights.
 
     Returns "installed", "present" (the driver was there already), "reboot" (installed, Windows
     wants a restart), "no_files" (this copy of DeckDisplay has no driver files), "not_admin"
@@ -409,7 +432,7 @@ def install(log: Log = lambda _text: None) -> str:
             log("updated %s: 60 Hz only, no hardware cursor; restart Windows to apply" % VDD_CONFIG)
         return "present"
     folder = bundled_driver_dir()
-    if folder is None:
+    if folder is None or not os.path.isfile(os.path.join(folder, "MttVDD.inf")):
         log("the driver files are not part of this copy of DeckDisplay")
         return "no_files"
     if not is_admin():
@@ -471,8 +494,8 @@ def install(log: Log = lambda _text: None) -> str:
     return "reboot" if code == 3010 else "installed"
 
 
-def remove(log: Log = lambda _text: None, only_ours: bool = True) -> str:
-    """Removes the virtual display again. Needs administrator rights.
+def remove_legacy(log: Log = lambda _text: None, only_ours: bool = True) -> str:
+    """Removes the old virtual display (MttVDD) again. Needs administrator rights.
 
     Returns "removed", "absent" (there was nothing to remove), "not_ours" (the driver is
     there but DeckDisplay did not install it, so it stays), "not_admin" or "failed".
@@ -511,6 +534,83 @@ def remove(log: Log = lambda _text: None, only_ours: bool = True) -> str:
         _forget()
         log("the virtual display is removed")
     return result
+
+
+# ---- what the installer and the window call --------------------------------------------------------
+
+def install(log: Log = lambda _text: None) -> str:
+    """Sets up the virtual display: the Parsec driver goes in, the old one DeckDisplay put in
+    earlier comes out. Needs administrator rights unless there is nothing to do.
+
+    Returns "installed", "present", "no_files" (the driver could not be downloaded),
+    "untrusted" (the download is not signed by Parsec), "not_admin" or "failed".
+    """
+    from . import parsecvdd
+    if sys.platform != "win32":
+        return "failed"
+    if parsecvdd.driver_installed() and not installed_by_us():
+        log("the Parsec virtual display driver is already installed")
+        return "present"
+    if not is_admin():
+        log("installing a driver needs administrator rights")
+        return "not_admin"
+    if installed_by_us():
+        log("taking away the virtual display driver earlier versions of DeckDisplay installed")
+        if remove_legacy(log) == "failed":
+            log("the old virtual display driver could not be removed; carrying on")
+    result = parsecvdd.install(log)
+    if result == "installed":
+        _record("ParsecVirtualDisplay", 1)
+    return result
+
+
+def remove(log: Log = lambda _text: None, only_ours: bool = True) -> str:
+    """Takes away what install() set up (and the old driver of earlier versions).
+
+    Returns "removed", "absent", "not_ours" (a driver is there, but DeckDisplay did not
+    install it, so it stays), "not_admin" or "failed".
+    """
+    from . import parsecvdd
+    if sys.platform != "win32":
+        return "failed"
+    parsec_ours = installed_parsec_by_us()
+    legacy_work = installed_by_us() or (driver_installed() and not only_ours)
+    parsec_work = parsec_ours or (parsecvdd.driver_installed() and not only_ours)
+    if not legacy_work and not parsec_work:
+        if parsecvdd.driver_installed() or driver_installed():
+            log("the virtual display driver was not installed by DeckDisplay: leaving it in place")
+            return "not_ours"
+        return "absent"
+    if not is_admin():
+        log("removing a driver needs administrator rights")
+        return "not_admin"
+    results = []
+    if legacy_work:
+        results.append(remove_legacy(log, only_ours))
+    if parsec_work:
+        result = parsecvdd.uninstall(log)
+        results.append(result)
+        if result in ("removed", "absent"):
+            _forget_value("ParsecVirtualDisplay")
+            _forget_value("")       # drops the key once it is empty
+    if "failed" in results:
+        return "failed"
+    return "removed" if "removed" in results else "absent"
+
+
+def _forget_value(name: str) -> None:
+    import winreg
+    if name:
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, REGISTRY_KEY, 0, winreg.KEY_SET_VALUE) as key:
+                winreg.DeleteValue(key, name)
+        except OSError:
+            pass
+        return
+    try:
+        winreg.DeleteKey(winreg.HKEY_LOCAL_MACHINE, REGISTRY_KEY)   # only succeeds once it is empty
+    except OSError:
+        pass
 
 
 def run_elevated(action: str, log_file: str = "") -> str:
@@ -556,4 +656,4 @@ def run_elevated(action: str, log_file: str = "") -> str:
     kernel32.CloseHandle(wintypes.HANDLE(info.hProcess))
     if code.value == 0:
         return "installed" if action == "install" else "removed"
-    return {10: "no_files", 11: "not_admin"}.get(code.value, "failed")
+    return {10: "no_files", 11: "not_admin", 13: "untrusted"}.get(code.value, "failed")

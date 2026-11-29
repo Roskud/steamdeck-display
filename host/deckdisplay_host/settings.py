@@ -17,6 +17,7 @@ DEFAULTS: Dict[str, Any] = {
     "link_mode": "auto",         # auto (the USB cable when plugged in) | usb (only the cable) | network (only Wi-Fi/LAN)
     "last_address": "",
     "display": "",               # Display.key() of the chosen screen; "" = pick automatically
+    "virtual_display": True,     # plug in a Parsec virtual display while a Deck is connected (when the driver is there)
     "fps": 0,                    # 0 = automatic
     "bitrate_mbps": 20,
     "auto_bitrate": True,

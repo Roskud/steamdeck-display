@@ -23,16 +23,10 @@ APP_DIR = os.path.join(DIST, "DeckDisplay")
 ZIP_PATH = os.path.join(DIST, "DeckDisplay-Windows-x64.zip")
 SETUP_PATH = os.path.join(DIST, "DeckDisplay-Setup-x64.exe")
 
-# The virtual display: the project's signed driver and the tool its own unattended install
-# uses. Both are fetched as released, unmodified, and checked against these checksums.
-VIRTUAL_DISPLAY = {
-    "name": "Virtual Display Driver 25.7.23 (driver 11.30.4.434)",
-    "url": "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/25.7.23/"
-           "VirtualDisplayDriver-x86.Driver.Only.zip",
-    "sha256": "e24210692b442b39af763536330ce78b423f19342b7a7792c26de3944e418b3a",
-    "files": {"VirtualDisplayDriver/MttVDD.inf": "MttVDD.inf", "VirtualDisplayDriver/MttVDD.dll": "MttVDD.dll",
-              "VirtualDisplayDriver/mttvdd.cat": "mttvdd.cat"},
-}
+# The virtual display is Parsec's driver, downloaded from Parsec when it is installed (see
+# deckdisplay_host/parsecvdd.py): nothing of it is shipped. What is shipped is the tool that
+# takes away the driver earlier versions installed (MttVDD) - fetched as released,
+# unmodified, and checked against this checksum.
 NEFCON = {
     "name": "nefcon 1.14.0",
     "url": "https://github.com/nefarius/nefcon/releases/download/v1.14.0/nefcon_v1.14.0.zip",
@@ -67,7 +61,8 @@ DeckDisplay {version} - Steam Deck as a second monitor
 2. On this PC: run DeckDisplay.exe. Connect the Deck with a USB-C cable or
    keep both on the same network: it is found and streaming starts by itself.
 3. To make the Deck a separate second screen (not a copy of the main one),
-   press "Install the virtual display" in the program.
+   press "Install the virtual display" in the program (the Parsec virtual
+   display driver is downloaded from Parsec).
 
 Keep this folder together: DeckDisplay.exe needs ffmpeg.exe, _internal and
 drivers.
@@ -85,7 +80,8 @@ DeckDisplay {version} - Steam Deck как второй монитор
    оставьте оба устройства в одной сети: программа найдёт Deck и начнёт
    трансляцию сама.
 3. Чтобы Deck стал отдельным вторым экраном (а не копией основного),
-   нажмите в программе «Установить виртуальный дисплей».
+   нажмите в программе «Установить виртуальный дисплей» (драйвер
+   виртуального дисплея Parsec скачивается с сервера Parsec).
 
 Не разделяйте папку: DeckDisplay.exe нужны ffmpeg.exe, _internal и drivers.
 
@@ -111,24 +107,25 @@ Public License version 3 (it includes GPL components such as x264).
 
 {ffmpeg_configuration}
 
-Virtual Display Driver (drivers\\vdd\\MttVDD.inf, MttVDD.dll, mttvdd.cat)
---------------------------------------------------------------------
-The signed driver of the Virtual Display Driver project, unmodified. It is installed
-only when you ask for the virtual display (in the installer or in the program).
-
-  Version: {vdd_name}
-  Source:  https://github.com/VirtualDrivers/Virtual-Display-Driver
-  License: MIT License, Copyright (c) 2024 Virtual Display
+Parsec Virtual Display Driver (not shipped)
+-------------------------------------------
+When you ask for the virtual display (in the installer or in the program), DeckDisplay
+downloads Parsec's own driver installer from {parsec_url},
+checks that it carries a valid signature by Parsec, and runs it. The driver is Parsec's
+software under Parsec's terms (https://parsec.app). DeckDisplay talks to it the way
+https://github.com/nomi-san/parsec-vdd documents (core/parsec-vdd.h, BSD-style licence,
+Copyright (c) 2023 Nguyen Duy).
 
 nefcon (drivers\\vdd\\nefconc.exe)
 ---------------------------------
-The driver installation tool by Nefarius, unmodified; it installs and removes the driver.
+The driver tool by Nefarius, unmodified; it removes the virtual display driver
+(Virtual Display Driver, MttVDD) that DeckDisplay 2.1 and older installed.
 
   Version: {nefcon_name}
   Source:  https://github.com/nefarius/nefcon
   License: MIT License, Copyright (c) 2022-2026 Nefarius Software Solutions e.U.
 
-The MIT License, under which both of the above are provided:
+The MIT License, under which nefcon is provided:
 
   Permission is hereby granted, free of charge, to any person obtaining a copy of this
   software and associated documentation files (the "Software"), to deal in the Software
@@ -189,20 +186,13 @@ def fetch(item) -> str:
 
 
 def add_virtual_display(app_dir: str) -> None:
-    """Puts the virtual display driver and its installer tool into <app>/drivers/vdd."""
+    """Puts the tool that removes the old virtual display driver into <app>/drivers/vdd."""
     dest = os.path.join(app_dir, "drivers", "vdd")
     os.makedirs(dest, exist_ok=True)
-    for item in (VIRTUAL_DISPLAY, NEFCON):
-        with zipfile.ZipFile(fetch(item)) as archive:
-            for member, name in item["files"].items():
-                with archive.open(member) as source, open(os.path.join(dest, name), "wb") as out:
-                    shutil.copyfileobj(source, out)
-    from deckdisplay_host.vdisplay import certificates_in_catalog, thumbprint
-    with open(os.path.join(dest, "mttvdd.cat"), "rb") as fh:
-        certificates = certificates_in_catalog(fh.read())
-    if not certificates:
-        raise SystemExit("the driver's catalog carries no certificates: it cannot be installed without a prompt")
-    print("virtual display driver signed by certificates:", ", ".join(thumbprint(c) for c in certificates))
+    with zipfile.ZipFile(fetch(NEFCON)) as archive:
+        for member, name in NEFCON["files"].items():
+            with archive.open(member) as source, open(os.path.join(dest, name), "wb") as out:
+                shutil.copyfileobj(source, out)
 
 
 def find_inno_setup() -> str:
@@ -223,6 +213,7 @@ def main() -> int:
     version = open(os.path.join(ROOT, "VERSION"), encoding="utf-8").read().strip()
     sys.path.insert(0, HERE)
     import deckdisplay_host
+    from deckdisplay_host.parsecvdd import INSTALLER_URL
     if deckdisplay_host.__version__ != version:
         print("VERSION (%s) and deckdisplay_host.__version__ (%s) differ" % (version, deckdisplay_host.__version__))
         return 1
@@ -245,7 +236,7 @@ def main() -> int:
     add_virtual_display(APP_DIR)
     with open(os.path.join(APP_DIR, "THIRD-PARTY-NOTICES.txt"), "w", encoding="utf-8") as fh:
         fh.write(NOTICES.format(ffmpeg_version=ffmpeg_version, ffmpeg_configuration=configuration,
-                                vdd_name=VIRTUAL_DISPLAY["name"], nefcon_name=NEFCON["name"]))
+                                parsec_url=INSTALLER_URL, nefcon_name=NEFCON["name"]))
     shutil.copy2(os.path.join(ROOT, "LICENSE"), os.path.join(APP_DIR, "LICENSE.txt"))
     with open(os.path.join(APP_DIR, "README.txt"), "w", encoding="utf-8-sig") as fh:
         fh.write(README_TXT.format(version=version))

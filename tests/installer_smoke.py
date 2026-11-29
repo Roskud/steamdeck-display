@@ -2,18 +2,19 @@
 
     python tests/installer_smoke.py host/dist/DeckDisplay-Setup-x64.exe
 
-It installs DeckDisplay silently, the way a person does with the default choices, and
-checks what matters afterwards: the program is in place with its shortcuts, the virtual
-display driver is installed without any prompt, Windows shows one more monitor in the
-Steam Deck's 1280x800, the installed program recognises it as virtual and streams it to a
-client. Then the program runs the way a person runs it - window, tray icon, search - and
-streams the virtual display for a few minutes while the picture on it keeps changing: its
-own log must show that neither it, nor its ffmpeg, nor the driver's host process keeps
-growing, and that Windows is told to stay awake meanwhile. Installing a second time must
-be harmless. Then it uninstalls and checks that
-everything it added - the driver included - is gone again. Finally the copy of the program
-that is not installed (the one in the release archive) installs and removes the virtual
-display by itself, the way its button in the window does.
+It walks the path a person takes. First the previous release goes in, with the virtual
+display driver it used (MttVDD). Then this installer goes in over it, with the default
+choices: the old driver must be gone and Parsec's virtual display driver installed - and
+still no extra monitor, because the virtual screen exists only while a Steam Deck is
+connected. The installed program then streams to a client: the virtual screen appears in
+the Deck's 1280x800 at 60 Hz, and when the program is killed outright, the driver takes the
+screen away by itself. Then the program runs the way a person runs it - window, tray icon,
+search - and streams the virtual screen for a few minutes while the picture on it keeps
+changing: its own log must show that neither it, nor its ffmpeg, nor the driver's host
+process keeps growing. Installing a second time must be harmless. Uninstalling removes
+everything it added, the driver included. Finally the copy of the program that is not
+installed (the one in the release archive) installs and removes the virtual display by
+itself, the way its button in the window does.
 """
 import json
 import os
@@ -29,12 +30,13 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, os.path.join(ROOT, "host"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from deckdisplay_host import vdisplay  # noqa: E402
+from deckdisplay_host import parsecvdd, vdisplay  # noqa: E402
 from fake_client import FakeClient  # noqa: E402
 
 APP_ID = "{6B1F3C52-7B0A-4E0B-9D5C-DECCD15B1A20}_is1"
 UNINSTALL_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall" + "\\" + APP_ID
 SILENT = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"]
+PREVIOUS = "https://github.com/Roskud/steamdeck-display/releases/download/v2.1.2/DeckDisplay-Setup-x64.exe"
 
 
 def check(condition, message):
@@ -103,24 +105,39 @@ def wait_for(predicate, seconds):
     return predicate()
 
 
-def stream_virtual_display(exe, work, device):
+def virtual_screens():
+    from deckdisplay_host.displays import list_displays
+    return [d for d in list_displays() if d.virtual]
+
+
+def stream_virtual_display(exe, work):
+    """The installed program connects to a client: the virtual screen comes with it, in 1280x800."""
     log = os.path.join(work, "stream.log")
     with FakeClient(width=1280, height=800, refresh=60) as client:
-        proc = subprocess.Popen([exe, "--headless", "--connect", "127.0.0.1:%d" % client.port, "--display", device,
-                                 "--fps", "30", "--bitrate", "8", "--duration", "60", "--exit-when-ended",
+        proc = subprocess.Popen([exe, "--headless", "--connect", "127.0.0.1:%d" % client.port,
+                                 "--fps", "30", "--bitrate", "8", "--duration", "90", "--exit-when-ended",
                                  "--log-file", log])
         got = client.wait_frames(45, 120)
         if not got:
             proc.kill()
             print(read(log))
-        check(got, "the installed program streams the virtual display (%d frames received)" % len(client.frames))
+        check(got, "the installed program streams (%d frames received)" % len(client.frames))
+        screens = virtual_screens()
+        print("virtual screens while streaming: %s" % [(d.device, d.name, d.width, d.height, d.refresh) for d in screens])
+        check(len(screens) == 1 and "parsec" in (screens[0].name + screens[0].adapter_name).lower(),
+              "while a Deck is connected there is one virtual screen, Parsec's")
+        check((screens[0].width, screens[0].height, screens[0].refresh) == (1280, 800, 60),
+              "it runs in the Steam Deck's own 1280x800 at 60 Hz")
+        check(screens[0].x != 0 or screens[0].y != 0, "it extends the desktop instead of replacing the main screen")
         size = (client.configs[-1]["width"], client.configs[-1]["height"]) if client.configs else None
-        check(size == (1280, 800), "the stream is the Steam Deck's native 1280x800, unscaled (got %s)" % (size,))
-        client.bye("quit")
-        try:
-            proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+        check(size == (1280, 800), "the stream is that screen, unscaled (got %s)" % (size,))
+        check("Virtual display plugged in" in read(log), "the log says the virtual screen was plugged in")
+        # Killed outright - no chance to clean up: the driver must take the screen away by itself.
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+        started = time.monotonic()
+        gone = wait_for(lambda: not virtual_screens(), 15)
+        check(gone, "when the program is killed, the virtual screen goes away by itself (after %.0f s)"
+              % (time.monotonic() - started))
     check("Traceback" not in read(log), "no Python errors while streaming")
 
 
@@ -157,11 +174,21 @@ def soak(exe, work):
     from deckdisplay_host import winapi
     from deckdisplay_host.displays import list_displays
     winapi.enable_dpi_awareness()
-    screen = next(d for d in list_displays() if d.virtual)
     config = os.path.join(work, "soak")
     os.makedirs(config)
     log = os.path.join(config, "deckdisplay.log")
     env = dict(os.environ, DECKDISPLAY_CONFIG_DIR=config, DECKDISPLAY_RESOURCE_INTERVAL="10")
+
+    # The program is started first: the virtual screen exists only once it has found the client.
+    client = FakeClient(width=1280, height=800, refresh=60).__enter__()
+    with open(os.path.join(config, "settings.json"), "w", encoding="utf-8") as fh:
+        json.dump({"manual_address": "127.0.0.1:%d" % client.udp_port, "bitrate_mbps": 12, "fps": 30}, fh)
+    proc = subprocess.Popen([exe, "--lang", "en"], env=env)
+    screen = wait_for(lambda: next(iter(virtual_screens()), None), 120)
+    if screen is None:
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+        print(read(log))
+    check(screen is not None, "the program in its window finds the client and plugs the virtual screen in")
 
     # Something that keeps changing on the virtual screen, so that Windows really composes
     # frames for the driver and the capture has work to do the whole time.
@@ -191,10 +218,7 @@ def soak(exe, work):
     def samples():
         return [tuple(int(v) if v else 0 for v in m.groups()) for m in RESOURCES.finditer(read(log))]
 
-    with FakeClient(width=1280, height=800, refresh=60) as client:
-        with open(os.path.join(config, "settings.json"), "w", encoding="utf-8") as fh:
-            json.dump({"manual_address": "127.0.0.1:%d" % client.udp_port, "bitrate_mbps": 12, "fps": 30}, fh)
-        proc = subprocess.Popen([exe, "--lang", "en"], env=env)
+    if True:
         try:
             deadline = time.monotonic() + 120
             while time.monotonic() < deadline and len(client.frames) < 30:
@@ -210,6 +234,7 @@ def soak(exe, work):
         finally:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
             root.destroy()
+            client.__exit__(None, None, None)
         megabits = sum(frame[-1] for frame in client.frames[frames_then:frames_now]) * 8 / 1e6 / SOAK_SECONDS
 
     text = read(log)
@@ -231,10 +256,22 @@ def soak(exe, work):
     check(grown[3] < 20 and grown[4] < 20, "and the window's GDI (%+d) and USER (%+d) objects" % (grown[3], grown[4]))
     check(all(others_now[name] - others_then[name] < 150 for name in others_now),
           "the driver's host and the desktop compositor do not grow either")
+    check(wait_for(lambda: not virtual_screens(), 15), "the virtual screen is gone once the program is")
     check("kept awake" in text, "the program asks Windows to stay awake while it streams")
     check(any("deckdisplay" in line for line in awake.get("DISPLAY", []))
           and any("deckdisplay" in line for line in awake.get("SYSTEM", [])),
           "and Windows lists that request (powercfg /requests): %s" % {k: awake.get(k) for k in ("DISPLAY", "SYSTEM")})
+
+
+def install_previous_release(work):
+    """The release before this one, as a person had it: with the old virtual display driver."""
+    import urllib.request
+    path = os.path.join(work, "previous-setup.exe")
+    with urllib.request.urlopen(PREVIOUS, timeout=300) as response, open(path, "wb") as out:
+        out.write(response.read())
+    done = subprocess.run([path, *SILENT, "/LOG=" + os.path.join(work, "previous.log")], timeout=900)
+    check(done.returncode == 0, "the previous release (%s) installs" % PREVIOUS.split("/")[-2])
+    check(vdisplay.driver_installed() and vdisplay.installed_by_us(), "with its virtual display driver (MttVDD)")
 
 
 def main():
@@ -242,17 +279,20 @@ def main():
     version = read(os.path.join(ROOT, "VERSION")).strip()
     check(os.path.isfile(setup), "found %s (%.1f MB)" % (setup, os.path.getsize(setup) / 1e6))
     check(vdisplay.is_admin(), "running as administrator")
-    check(not vdisplay.driver_installed(), "the machine starts without the virtual display driver")
+    check(not vdisplay.driver_installed() and not parsecvdd.driver_installed(),
+          "the machine starts without a virtual display driver")
     app = os.path.join(os.environ["ProgramFiles"], "DeckDisplay")
     exe = os.path.join(app, "DeckDisplay.exe")
     menu = os.path.join(os.environ["ProgramData"], r"Microsoft\Windows\Start Menu\Programs\DeckDisplay.lnk")
     desktop = os.path.join(os.environ["PUBLIC"], r"Desktop\DeckDisplay.lnk")
+    from deckdisplay_host.displays import list_displays
+    monitors_before = len(list_displays())
 
     with tempfile.TemporaryDirectory() as work:
         os.environ["DECKDISPLAY_CONFIG_DIR"] = os.path.join(work, "config")
-        before = None
 
-        # ---- install, with the choices the wizard offers by default -----------------------------
+        # ---- the previous release, then this one over it, with the default choices -------------------
+        install_previous_release(work)
         log = os.path.join(work, "setup.log")
         done = subprocess.run([setup, *SILENT, "/LOG=" + log], timeout=900)
         if done.returncode != 0:
@@ -268,40 +308,22 @@ def main():
         driver_log = read(os.path.join(app, "virtual-display.log"))
         print(driver_log)
         check("RESULT installed" in driver_log, "the installer set up the virtual display")
-        check(vdisplay.driver_installed() and vdisplay.installed_by_us(), "Windows knows the virtual display's device")
-        settings = read(vdisplay.VDD_CONFIG)
-        check(vdisplay.has_resolution(settings, 1280, 800), "the driver's settings offer 1280x800")
+        check(wait_for(lambda: not vdisplay.driver_installed(), 30) and not vdisplay.installed_by_us(),
+              "the old driver of the previous release is gone")
+        check(not os.path.exists(vdisplay.VDD_CONFIG), "and so is its settings file")
+        check(parsecvdd.driver_installed() and vdisplay.installed_parsec_by_us(), "Parsec's virtual display driver is in")
+        check(parsecvdd.available(), "and its device can be opened")
+        check(wait_for(lambda: not virtual_screens(), 30) and len(list_displays()) == monitors_before,
+              "no extra monitor while no Deck is connected")
 
-        lines = wait_for(lambda: [l for l in displays(exe, work) if "[virtual]" in l] and displays(exe, work), 60)
-        print("\n".join(lines))
-        virtual = [line for line in lines if "[virtual]" in line]
-        check(len(virtual) == 1, "the installed program sees one more monitor and knows it is virtual")
-        check("1280x800" in virtual[0], "the virtual monitor comes up in the Steam Deck's 1280x800")
-        check(len(lines) >= 2 and "[primary]" not in virtual[0], "it extends the desktop instead of replacing the main screen")
-        device = virtual[0].split()[1]
-        before = len(lines)
-        modes = offered_modes(device)
-        print("modes of %s: %s" % (device, " ".join("%dx%d@%d" % m for m in sorted(modes))))
-        check((1280, 800, 60) in modes and not any(rate > 61 for _w, _h, rate in modes),
-              "Windows offers 1280x800 at 60 Hz on it, and nothing faster")
-        check("<HardwareCursor>false</HardwareCursor>" in settings, "the virtual display has no hardware cursor")
-
-        stream_virtual_display(exe, work, device)
+        stream_virtual_display(exe, work)
         soak(exe, work)
 
         # ---- installing again (an update) must not disturb anything --------------------------------
-        # ... and brings the settings an older version wrote (90 and 120 Hz, a hardware cursor) up to date.
-        with open(vdisplay.VDD_CONFIG, "w", encoding="utf-8", newline="\r\n") as fh:
-            fh.write(settings.replace("<g_refresh_rate>60</g_refresh_rate>",
-                                      "<g_refresh_rate>60</g_refresh_rate>\n        <g_refresh_rate>90</g_refresh_rate>")
-                     .replace("<HardwareCursor>false</HardwareCursor>", "<HardwareCursor>true</HardwareCursor>"))
         done = subprocess.run([setup, *SILENT, "/LOG=" + os.path.join(work, "setup2.log")], timeout=900)
         check(done.returncode == 0, "installing over the existing copy works")
         check("RESULT present" in read(os.path.join(app, "virtual-display.log")), "the second run leaves the driver alone")
-        updated = read(vdisplay.VDD_CONFIG)
-        check("<g_refresh_rate>90" not in updated and "<HardwareCursor>false</HardwareCursor>" in updated,
-              "the update rewrote the old settings: 60 Hz only, no hardware cursor")
-        check(len([l for l in displays(exe, work) if "[virtual]" in l]) == 1, "there is still exactly one virtual monitor")
+        check(parsecvdd.driver_installed() and not virtual_screens(), "the driver is still there, with no monitor")
 
         # ---- uninstall ---------------------------------------------------------------------------------------
         uninstaller = os.path.join(app, "unins000.exe")
@@ -311,16 +333,12 @@ def main():
         check(gone, "uninstalling removes the program")
         check(uninstall_entry() is None, "Windows no longer lists it")
         check(not os.path.exists(menu) and not os.path.exists(desktop), "the shortcuts are gone")
-        check(wait_for(lambda: not vdisplay.driver_installed(), 30), "the virtual display's device is gone")
-        check(not vdisplay.installed_by_us(), "nothing is left recorded in the registry")
-        check(not os.path.exists(vdisplay.VDD_CONFIG), "the driver's settings file is removed")
+        check(wait_for(lambda: not parsecvdd.driver_installed(), 60), "the Parsec driver it installed is gone")
+        check(not vdisplay.installed_by_us() and not vdisplay.installed_parsec_by_us(),
+              "nothing is left recorded in the registry")
         left = [name for name in os.listdir(app)] if os.path.isdir(app) else []
         check(not left, "the program folder is empty or gone (left: %s)" % left)
-
-        # the display list comes from the source tree now: the installed program is gone
-        from deckdisplay_host.displays import list_displays
-        remaining = wait_for(lambda: [d for d in list_displays() if d.virtual] == [] and list_displays(), 30)
-        check(remaining and len(remaining) == before - 1 and not any(d.virtual for d in remaining),
+        check(len(list_displays()) == monitors_before and not virtual_screens(),
               "Windows is back to the monitors it had before")
 
         # ---- without the installer: the program from the archive and its own button ---------------
@@ -330,15 +348,11 @@ def main():
         result = press_button(portable, "install", button_log)
         print(read(button_log))
         check(result == "installed", "the program installs the virtual display by itself (%s)" % result)
-        check(vdisplay.driver_installed() and vdisplay.installed_by_us(), "Windows knows the device again")
-        back = wait_for(lambda: [d for d in list_displays() if d.virtual], 60)
-        check(back and len(back) == 1 and (back[0].width, back[0].height) == (1280, 800),
-              "the virtual monitor appears in 1280x800 this way too")
+        check(parsecvdd.driver_installed() and vdisplay.installed_parsec_by_us(), "Windows knows the driver again")
         result = press_button(portable, "remove", button_log)
+        print(read(button_log))
         check(result == "removed", "the program removes it again (%s)" % result)
-        check(wait_for(lambda: not vdisplay.driver_installed(), 30) and not os.path.exists(vdisplay.VDD_CONFIG),
-              "and nothing of it is left")
-        check(wait_for(lambda: not [d for d in list_displays() if d.virtual], 30), "the monitor is gone again")
+        check(wait_for(lambda: not parsecvdd.driver_installed(), 60), "and nothing of it is left")
     print("RESULT PASS")
 
 

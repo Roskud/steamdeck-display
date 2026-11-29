@@ -110,6 +110,9 @@ user32.EnumDisplayDevicesW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.
 user32.EnumDisplayDevicesW.restype = wintypes.BOOL
 user32.EnumDisplaySettingsW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(DEVMODEW)]
 user32.EnumDisplaySettingsW.restype = wintypes.BOOL
+user32.ChangeDisplaySettingsExW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(DEVMODEW), wintypes.HWND, wintypes.DWORD,
+                                            ctypes.c_void_p]
+user32.ChangeDisplaySettingsExW.restype = ctypes.c_long
 user32.GetSystemMetrics.argtypes = [ctypes.c_int]
 user32.GetSystemMetrics.restype = ctypes.c_int
 user32.GetCursorPos.argtypes = [ctypes.POINTER(POINT)]
@@ -166,6 +169,21 @@ def current_mode(device_name: str) -> Optional[Tuple[int, int, int]]:
     if user32.EnumDisplaySettingsW(device_name, ENUM_CURRENT_SETTINGS, ctypes.byref(mode)):
         return int(mode.dmPelsWidth), int(mode.dmPelsHeight), int(mode.dmDisplayFrequency)
     return None
+
+
+DM_PELSWIDTH, DM_PELSHEIGHT, DM_DISPLAYFREQUENCY = 0x00080000, 0x00100000, 0x00400000
+CDS_UPDATEREGISTRY = 0x1
+
+
+def set_mode(device_name: str, width: int, height: int, refresh: int) -> int:
+    """Switches a display device to width x height at refresh Hz and keeps it for next time.
+
+    Returns ChangeDisplaySettingsEx's code: 0 is success (DISP_CHANGE_SUCCESSFUL)."""
+    mode = DEVMODEW()
+    mode.dmSize = ctypes.sizeof(mode)
+    mode.dmPelsWidth, mode.dmPelsHeight, mode.dmDisplayFrequency = width, height, refresh
+    mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY
+    return int(user32.ChangeDisplaySettingsExW(device_name, ctypes.byref(mode), None, CDS_UPDATEREGISTRY, None))
 
 
 def virtual_screen() -> Tuple[int, int, int, int]:

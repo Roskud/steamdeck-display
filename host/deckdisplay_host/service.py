@@ -30,10 +30,14 @@ from .inputs import InputInjector, create_injector
 from .resources import ResourceMonitor
 from .session import SessionConfig, StreamSession
 from .settings import Settings
+from . import parsecvdd
 
 log = logging.getLogger("deckdisplay.service")
 
 RETRY_DELAY = 2.0
+VD_MODE = (1280, 800, 60)       # the Steam Deck's own screen
+VD_LINGER = 20.0                # keep the virtual display this long after a stream ends (short drops move no windows)
+VD_RETRY = 60.0                 # after a failure to plug it in, try again at most this often
 
 
 class HostService:
@@ -65,6 +69,11 @@ class HostService:
         self._displays_at = 0.0
         self._stream_stats: Dict[str, float] = {}           # the newest "stats" of the running stream
         self._stream_label = ""
+        self._vd: Optional[parsecvdd.VirtualDisplay] = None
+        self._vd_idle_since: Optional[float] = None
+        self._vd_next_try = 0.0
+        self.make_virtual_display: Callable[[], parsecvdd.VirtualDisplay] = parsecvdd.VirtualDisplay
+        self.virtual_display_available: Callable[[], bool] = parsecvdd.available
         self.monitor = ResourceMonitor(self._encoder_pid, self._stream_text, self._encoder_outgrew,
                                        lambda text: self._log(text, "warn"), self._wants_awake)
 
@@ -85,6 +94,7 @@ class HostService:
         self._scanner.stop()
         if self._thread is not None:
             self._thread.join(timeout=8)
+        self._unplug_virtual_display()
         self.monitor.stop()
 
     # ---- commands (any thread) ---------------------------------------------------------------
@@ -315,11 +325,13 @@ class HostService:
                 state = "searching" if (self._want_stream and self.ffmpeg is not None) else "idle"
                 if state != self.state:
                     self._set_state(state)
+                self._linger_virtual_display()
                 self._wake.wait(0.5)
                 self._wake.clear()
                 continue
 
             address, port, instance = target
+            self._plug_virtual_display()
             session = StreamSession(address, port, self._session_config(), self.ffmpeg, self.current_display,
                                     self.vendors, self._make_injector, self._session_event,
                                     status_text=lambda key: tr("status_" + key))
@@ -331,9 +343,72 @@ class HostService:
             self._stream_stats = {}
             self.monitor.snapshot_now()
             self._manual_session = False
+            self._vd_idle_since = time.monotonic()
             self._scanner.interval = 1.5
             self._after_session(reason, address, instance or (session.client.instance if session.client else ""))
             self._scanner.scan_now()
+
+    # ---- the virtual display -----------------------------------------------------------------------
+    def _plug_virtual_display(self) -> None:
+        """Plugs a Parsec virtual display in before a Deck is connected, when it is wanted and possible."""
+        self._vd_idle_since = None
+        if self._vd is not None and self._vd.plugged:
+            return
+        if (self.display_override is not None or not self.settings["virtual_display"]
+                or time.monotonic() < self._vd_next_try or not self.virtual_display_available()):
+            return
+        before = {d.device for d in self.displays(refresh=True)}
+        vd = self.make_virtual_display()
+        try:
+            vd.plug()
+        except OSError as exc:
+            self._vd_next_try = time.monotonic() + VD_RETRY
+            self._log(tr("log_vd_failed") % exc, "warn")
+            return
+        self._vd = vd
+        display = None
+        for _attempt in range(25):                # Windows takes a moment to bring the monitor up
+            new = [d for d in self.displays(refresh=True) if d.virtual and d.device not in before]
+            if new:
+                display = new[0]
+                break
+            time.sleep(0.2)
+        if display is None:
+            self._log(tr("log_vd_plugged") % ("?", "?"))
+            self.display_changed()
+            return
+        width, height, refresh = VD_MODE
+        if (display.width, display.height, display.refresh) != VD_MODE:
+            code = self._set_mode(display.device, width, height, refresh)
+            if code != 0:
+                self._log(tr("log_vd_mode") % ("%dx%d @ %d" % VD_MODE, code), "warn")
+        self.display_changed()
+        current = next((d for d in self.displays(refresh=True) if d.device == display.device), display)
+        self._log(tr("log_vd_plugged") % (current.device, "%dx%d @ %d" % (current.width, current.height, current.refresh)))
+
+    @staticmethod
+    def _set_mode(device: str, width: int, height: int, refresh: int) -> int:
+        from . import winapi
+        return winapi.set_mode(device, width, height, refresh)
+
+    def _linger_virtual_display(self) -> None:
+        """Between streams: unplug the virtual display once nobody wants it any more."""
+        if self._vd is None:
+            return
+        idle = self._vd_idle_since
+        if not self._want_stream or (idle is not None and time.monotonic() - idle >= VD_LINGER):
+            self._unplug_virtual_display()
+
+    def _unplug_virtual_display(self) -> None:
+        vd, self._vd = self._vd, None
+        self._vd_idle_since = None
+        if vd is not None:
+            vd.close()
+            self.display_changed()
+            self._log(tr("log_vd_unplugged"))
+
+    def virtual_display_plugged(self) -> bool:
+        return self._vd is not None and self._vd.plugged
 
     def _after_session(self, reason: str, address: str, instance: str) -> None:
         if reason == "stopped":

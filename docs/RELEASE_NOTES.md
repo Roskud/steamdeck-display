@@ -1,10 +1,10 @@
-## DeckDisplay 2.1.3 — Steam Deck как второй монитор для ПК
+## DeckDisplay 2.2.0 — Steam Deck как второй монитор для ПК
 
 ### Что скачать
 
 | Файл | Куда |
 |---|---|
-| **`DeckDisplay-Setup-x64.exe`** | ПК с Windows 10/11: установщик. Ставит программу, FFmpeg и драйвер виртуального дисплея — отдельно ничего скачивать не нужно |
+| **`DeckDisplay-Setup-x64.exe`** | ПК с Windows 10/11: установщик. Ставит программу, FFmpeg и драйвер виртуального дисплея Parsec (скачивается с сервера Parsec) — отдельно ничего скачивать не нужно |
 | `DeckDisplay-Windows-x64.zip` | то же без установки: распакуйте и запустите `DeckDisplay.exe`; виртуальный дисплей ставится кнопкой в самой программе |
 | `DeckDisplay-SteamDeck.tar.gz` | Steam Deck: распакуйте и запустите `./install.sh` |
 | `install.sh` | то же самое одной командой в Konsole на Deck (см. ниже) |
@@ -15,7 +15,14 @@
 curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/install.sh | bash -s -- --usb
 ```
 
-**Обновление.** На ПК запустите новый установщик поверх старой версии (с галочкой «Установить виртуальный дисплей») и перезагрузите ПК. С 2.1.0 на Deck ничего обновлять не нужно; с 2.0 выполните на Deck ту же команду ещё раз — она обновит и программу, и службу USB‑связи (спросит пароль `sudo`). Версии 2.0 и 2.1 совместимы между собой; чтобы способ подключения был виден и на ПК, и на Deck, обновите обе стороны.
+**Обновление.** На ПК запустите новый установщик поверх старой версии с галочкой «Установить виртуальный дисплей» (нужен интернет: драйвер Parsec скачивается с сервера Parsec). Старый драйвер виртуального дисплея установщик уберёт сам. С 2.1.0 на Deck ничего обновлять не нужно; с 2.0 выполните на Deck ту же команду ещё раз — она обновит и программу, и службу USB‑связи (спросит пароль `sudo`). Версии 2.0 и 2.1 совместимы между собой; чтобы способ подключения был виден и на ПК, и на Deck, обновите обе стороны.
+
+### Что нового в 2.2.0
+
+- **Новый виртуальный дисплей — Parsec VDD.** Вместо прежнего драйвера (Virtual Display Driver) теперь используется драйвер виртуального дисплея Parsec — тот же, что ставит приложение Parsec для стриминга игр. Установщик скачивает его с сервера Parsec, проверяет подпись Parsec, ставит, а старый драйвер убирает сам.
+- **Монитор есть, только пока Deck подключён.** Виртуальный экран 1280×800 при 60 Гц появляется при подключении Deck и исчезает через 20 секунд после отключения (или сразу по «Стоп»); короткий обрыв связи окна не сбрасывает.
+- **Защита от зависаний.** Программа каждые 0,1 с подтверждает драйверу, что жива. Если она закроется, упадёт или зависнет, драйвер сам уберёт виртуальный экран в течение секунды — Windows не останется с монитором, которого никто не видит.
+- В настройках появился переключатель «Добавлять виртуальный экран для Deck, пока он подключён».
 
 ### Что нового в 2.1.3
 
@@ -54,12 +61,19 @@ curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/
 
 ---
 
-## DeckDisplay 2.1.3 — your Steam Deck as a second monitor for a PC
+## DeckDisplay 2.2.0 — your Steam Deck as a second monitor for a PC
 
-- **Windows 10/11:** run **`DeckDisplay-Setup-x64.exe`**. It installs the program, FFmpeg and the virtual display driver — nothing else to download. (`DeckDisplay-Windows-x64.zip` is the same without installing; the virtual display is then set up with a button in the program.)
+- **Windows 10/11:** run **`DeckDisplay-Setup-x64.exe`**. It installs the program, FFmpeg and Parsec's virtual display driver (downloaded from Parsec) — nothing else to download. (`DeckDisplay-Windows-x64.zip` is the same without installing; the virtual display is then set up with a button in the program.)
 - **Steam Deck:** in Desktop Mode open Konsole and run
   `curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/install.sh | bash -s -- --usb`
   (or unpack `DeckDisplay-SteamDeck.tar.gz` and run `./install.sh`). Coming from 2.1.0 the Deck needs no update; from 2.0, run the same command again: it updates the USB link service too.
+
+New in 2.2.0:
+
+- **A new virtual display: Parsec VDD.** Instead of the previous driver (Virtual Display Driver), DeckDisplay now uses Parsec's virtual display driver — the one the Parsec game streaming app installs. The installer downloads it from Parsec's server, checks Parsec's signature, installs it, and takes the old driver away.
+- **The monitor exists only while a Deck is connected.** The virtual 1280×800, 60 Hz screen appears when a Deck connects and goes away 20 seconds after it disconnects (or at once on Stop); a short drop moves no windows.
+- **Safe against hangs.** The program tells the driver ten times a second that it is alive. If it quits, crashes or hangs, the driver removes the virtual screen by itself within a second — Windows is never left with a monitor nobody can see.
+- A new switch in the settings: "Add a virtual screen for the Deck while it is connected".
 
 New in 2.1.3:
 

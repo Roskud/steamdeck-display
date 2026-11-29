@@ -1,0 +1,417 @@
+"""The Parsec Virtual Display Driver: a virtual monitor that exists only while DeckDisplay keeps it.
+
+The driver (Parsec VDD, by Parsec Cloud) is a signed indirect display driver. It shows no
+monitor by itself: a program opens the driver's device, asks it to plug a display in, and
+then has to "ping" it about ten times a second. When the pings stop for about a second -
+the program quit, crashed or hung - the driver unplugs every display it was keeping. So a
+DeckDisplay that stops working can never leave Windows with a monitor nobody can see.
+
+The control codes and the order of the calls follow nomi-san/parsec-vdd (core/parsec-vdd.h,
+BSD-style licence), which documents the driver's interface:
+    https://github.com/nomi-san/parsec-vdd
+
+The driver itself is not shipped with DeckDisplay: install() downloads Parsec's own
+installer from Parsec's server, checks that Windows trusts its signature and that Parsec
+signed it, and runs it silently.
+"""
+from __future__ import annotations
+
+import functools
+import logging
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from typing import Callable, List, Optional
+
+log = logging.getLogger("deckdisplay.parsecvdd")
+
+HARDWARE_ID = r"Root\Parsec\VDA"
+ADAPTER_NAME = "Parsec Virtual Display Adapter"
+DISPLAY_NAME = "ParsecVDA"
+
+# 0.45 is the release Parsec's own app installs today. It is a signed, unmodified download.
+INSTALLER_URL = "https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe"
+INSTALLER_NAME = "parsec-vdd-0.45.0.0.exe"
+SIGNER = "Parsec"
+
+# DeviceIoControl codes: CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800 + n, METHOD_BUFFERED, access).
+IOCTL_ADD = 0x0022E004
+IOCTL_REMOVE = 0x0022A008
+IOCTL_UPDATE = 0x0022A00C
+IOCTL_VERSION = 0x0022E010
+
+PING_INTERVAL = 0.1        # the driver unplugs its displays after about a second without a ping
+IO_TIMEOUT_MS = 5000
+
+Log = Callable[[str], None]
+
+
+def ctl_code(function: int, access: int) -> int:
+    """CTL_CODE(FILE_DEVICE_UNKNOWN, function, METHOD_BUFFERED, access)."""
+    return (0x22 << 16) | (access << 14) | (function << 2)
+
+
+def remove_payload(index: int) -> bytes:
+    """REMOVE takes the display's index as a 16-bit big-endian number, in a 32-byte buffer."""
+    return ((index & 0xFFFF).to_bytes(2, "big")).ljust(32, b"\0")
+
+
+# ---- is it installed --------------------------------------------------------------------------------
+
+def driver_installed() -> bool:
+    if sys.platform != "win32":
+        return False
+    from .vdisplay import device_present
+    return device_present(HARDWARE_ID)
+
+
+def available() -> bool:
+    """The driver is installed and its device can be opened, so displays can be plugged in."""
+    if sys.platform != "win32":
+        return False
+    try:
+        handle = _open_device()
+    except OSError:
+        return False
+    _close(handle)
+    return True
+
+
+# ---- talking to the driver (Windows) ---------------------------------------------------------------
+
+@functools.lru_cache(maxsize=None)
+def _win():
+    import ctypes
+    from ctypes import wintypes
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("Data1", ctypes.c_uint32), ("Data2", ctypes.c_uint16), ("Data3", ctypes.c_uint16),
+                    ("Data4", ctypes.c_ubyte * 8)]
+
+    class SP_DEVICE_INTERFACE_DATA(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("InterfaceClassGuid", GUID), ("Flags", wintypes.DWORD),
+                    ("Reserved", ctypes.c_size_t)]
+
+    class OVERLAPPED(ctypes.Structure):
+        _fields_ = [("Internal", ctypes.c_size_t), ("InternalHigh", ctypes.c_size_t), ("Offset", wintypes.DWORD),
+                    ("OffsetHigh", wintypes.DWORD), ("hEvent", wintypes.HANDLE)]
+
+    setupapi = ctypes.WinDLL("setupapi", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    setupapi.SetupDiGetClassDevsW.argtypes = [ctypes.POINTER(GUID), wintypes.LPCWSTR, wintypes.HWND, wintypes.DWORD]
+    setupapi.SetupDiGetClassDevsW.restype = wintypes.HANDLE
+    setupapi.SetupDiEnumDeviceInterfaces.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.POINTER(GUID),
+                                                     wintypes.DWORD, ctypes.POINTER(SP_DEVICE_INTERFACE_DATA)]
+    setupapi.SetupDiEnumDeviceInterfaces.restype = wintypes.BOOL
+    setupapi.SetupDiGetDeviceInterfaceDetailW.argtypes = [wintypes.HANDLE, ctypes.POINTER(SP_DEVICE_INTERFACE_DATA),
+                                                          ctypes.c_void_p, wintypes.DWORD,
+                                                          ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    setupapi.SetupDiGetDeviceInterfaceDetailW.restype = wintypes.BOOL
+    setupapi.SetupDiDestroyDeviceInfoList.argtypes = [wintypes.HANDLE]
+    setupapi.SetupDiDestroyDeviceInfoList.restype = wintypes.BOOL
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                     wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.CreateEventW.restype = wintypes.HANDLE
+    kernel32.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                                         ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+                                         ctypes.POINTER(OVERLAPPED)]
+    kernel32.DeviceIoControl.restype = wintypes.BOOL
+    kernel32.GetOverlappedResultEx.argtypes = [wintypes.HANDLE, ctypes.POINTER(OVERLAPPED),
+                                               ctypes.POINTER(wintypes.DWORD), wintypes.DWORD, wintypes.BOOL]
+    kernel32.GetOverlappedResultEx.restype = wintypes.BOOL
+    kernel32.GetOverlappedResult.argtypes = [wintypes.HANDLE, ctypes.POINTER(OVERLAPPED),
+                                             ctypes.POINTER(wintypes.DWORD), wintypes.BOOL]
+    kernel32.GetOverlappedResult.restype = wintypes.BOOL
+    kernel32.CancelIoEx.argtypes = [wintypes.HANDLE, ctypes.POINTER(OVERLAPPED)]
+    kernel32.CancelIoEx.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    adapter = GUID(0x00B41627, 0x04C4, 0x429E, (ctypes.c_ubyte * 8)(0xA2, 0x6E, 0x02, 0x65, 0xCF, 0x50, 0xC8, 0xFA))
+    return ctypes, wintypes, setupapi, kernel32, adapter, SP_DEVICE_INTERFACE_DATA, OVERLAPPED
+
+
+INVALID_HANDLE = (1 << 64) - 1 if sys.maxsize > 2 ** 32 else (1 << 32) - 1
+
+
+def _open_device() -> int:
+    """A handle to the driver's adapter device, opened for overlapped I/O. Raises OSError."""
+    ctypes, wintypes, setupapi, kernel32, adapter, SP_DEVICE_INTERFACE_DATA, _OVERLAPPED = _win()
+    DIGCF_PRESENT, DIGCF_DEVICEINTERFACE = 0x2, 0x10
+    devs = setupapi.SetupDiGetClassDevsW(ctypes.byref(adapter), None, None, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE)
+    if not devs or devs == INVALID_HANDLE:
+        raise OSError("the Parsec virtual display driver is not installed")
+    try:
+        index = 0
+        while True:
+            data = SP_DEVICE_INTERFACE_DATA()
+            data.cbSize = ctypes.sizeof(data)
+            if not setupapi.SetupDiEnumDeviceInterfaces(devs, None, ctypes.byref(adapter), index, ctypes.byref(data)):
+                raise OSError("the Parsec virtual display driver is not running")
+            index += 1
+            size = wintypes.DWORD()
+            setupapi.SetupDiGetDeviceInterfaceDetailW(devs, ctypes.byref(data), None, 0, ctypes.byref(size), None)
+            if size.value < 8:
+                continue
+            buffer = ctypes.create_string_buffer(size.value)
+            # SP_DEVICE_INTERFACE_DETAIL_DATA_W: a DWORD cbSize, then the path. cbSize is the size of the
+            # structure with one character, padded: 8 on 64-bit Windows, 6 on 32-bit.
+            ctypes.c_uint32.from_buffer(buffer).value = 8 if ctypes.sizeof(ctypes.c_void_p) == 8 else 6
+            if not setupapi.SetupDiGetDeviceInterfaceDetailW(devs, ctypes.byref(data), buffer, size,
+                                                             ctypes.byref(size), None):
+                continue
+            path = ctypes.wstring_at(ctypes.addressof(buffer) + 4)
+            GENERIC_RW = 0x80000000 | 0x40000000
+            SHARE_RW = 0x1 | 0x2
+            FLAGS = 0x80 | 0x20000000 | 0x40000000 | 0x80000000   # normal, no buffering, overlapped, write-through
+            handle = kernel32.CreateFileW(path, GENERIC_RW, SHARE_RW, None, 3, FLAGS, None)
+            if handle and handle != INVALID_HANDLE:
+                return handle
+    finally:
+        setupapi.SetupDiDestroyDeviceInfoList(devs)
+
+
+def _close(handle: int) -> None:
+    if handle and handle != INVALID_HANDLE:
+        _win()[3].CloseHandle(handle)
+
+
+def _ioctl(handle: int, code: int, payload: bytes = b"") -> int:
+    """One request to the driver; returns the DWORD it answers. Raises OSError on failure or timeout."""
+    ctypes, wintypes, _setupapi, kernel32, _adapter, _data, OVERLAPPED = _win()
+    inbuf = ctypes.create_string_buffer(payload[:32].ljust(32, b"\0"), 32)
+    outbuf = wintypes.DWORD(0)
+    done = wintypes.DWORD(0)
+    overlapped = OVERLAPPED()
+    overlapped.hEvent = kernel32.CreateEventW(None, True, False, None)
+    if not overlapped.hEvent:
+        raise OSError("CreateEvent failed")
+    try:
+        kernel32.DeviceIoControl(handle, code, inbuf, 32, ctypes.byref(outbuf), 4, None, ctypes.byref(overlapped))
+        if not kernel32.GetOverlappedResultEx(handle, ctypes.byref(overlapped), ctypes.byref(done), IO_TIMEOUT_MS, False):
+            error = ctypes.get_last_error()
+            # The request must be finished before its buffers go away.
+            kernel32.CancelIoEx(handle, ctypes.byref(overlapped))
+            kernel32.GetOverlappedResult(handle, ctypes.byref(overlapped), ctypes.byref(done), True)
+            raise OSError("the driver did not answer request 0x%08X (error %d)" % (code, error))
+        return int(outbuf.value)
+    finally:
+        kernel32.CloseHandle(overlapped.hEvent)
+
+
+# ---- one virtual display, kept alive -----------------------------------------------------------------
+
+class VirtualDisplay:
+    """Plugs one Parsec virtual display in and keeps it there until close().
+
+    plug() opens the driver, adds a display and starts the thread that pings the driver.
+    close() unplugs the display and stops; if this process dies instead, the driver
+    unplugs it by itself about a second later.
+    """
+
+    def __init__(self, opener=_open_device, ioctl=_ioctl, closer=_close) -> None:
+        self._open, self._ioctl, self._close = opener, ioctl, closer
+        self._handle: Optional[int] = None
+        self._index: Optional[int] = None
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self.failures = 0
+
+    @property
+    def plugged(self) -> bool:
+        return self._index is not None
+
+    def plug(self) -> int:
+        """Adds the display; returns the driver's index for it. Raises OSError."""
+        with self._lock:
+            if self._index is not None:
+                return self._index
+            if self._handle is None:
+                self._handle = self._open()
+            try:
+                index = self._ioctl(self._handle, IOCTL_ADD)
+                self._ioctl(self._handle, IOCTL_UPDATE)
+            except OSError:
+                self._close(self._handle)
+                self._handle = None
+                raise
+            if index > 0xFFFF:
+                self._close(self._handle)
+                self._handle = None
+                raise OSError("the driver refused to add a display")
+            self._index = index
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._keep_alive, name="parsec-vdd", daemon=True)
+        self._thread.start()
+        return index
+
+    def _keep_alive(self) -> None:
+        while not self._stop.wait(PING_INTERVAL):
+            with self._lock:
+                if self._handle is None:
+                    return
+                try:
+                    self._ioctl(self._handle, IOCTL_UPDATE)
+                    self.failures = 0
+                except OSError as exc:
+                    self.failures += 1
+                    if self.failures in (1, 50):
+                        log.warning("the virtual display driver did not take a ping: %s", exc)
+
+    def close(self) -> None:
+        self._stop.set()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=2)
+        self._thread = None
+        with self._lock:
+            if self._handle is not None:
+                if self._index is not None:
+                    try:
+                        self._ioctl(self._handle, IOCTL_REMOVE, remove_payload(self._index))
+                        self._ioctl(self._handle, IOCTL_UPDATE)
+                    except OSError as exc:
+                        log.warning("could not unplug the virtual display (it goes away by itself): %s", exc)
+                self._close(self._handle)
+            self._handle = None
+            self._index = None
+
+
+# ---- installing the driver -------------------------------------------------------------------------
+
+def _signature(path: str) -> str:
+    """'Valid|<signer subject>' as Windows sees the file's Authenticode signature, or '' if unknown."""
+    script = ("$s = Get-AuthenticodeSignature -LiteralPath $env:DD_FILE; "
+              "Write-Output ($s.Status.ToString() + '|' + $s.SignerCertificate.Subject)")
+    env = dict(os.environ, DD_FILE=path)
+    try:
+        done = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                              capture_output=True, text=True, timeout=60, env=env,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return done.stdout.strip()
+
+
+def signed_by_parsec(path: str) -> bool:
+    status, _sep, subject = _signature(path).partition("|")
+    return status == "Valid" and SIGNER.lower() in subject.lower()
+
+
+def local_installer() -> Optional[str]:
+    """An installer placed next to DeckDisplay (for PCs without internet), if there is one."""
+    candidates = [os.environ.get("DECKDISPLAY_PARSEC_VDD", "")]
+    base = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
+    candidates += [os.path.join(base, INSTALLER_NAME), os.path.join(base, "drivers", INSTALLER_NAME)]
+    return next((c for c in candidates if c and os.path.isfile(c)), None)
+
+
+def download_installer(log_: Log, folder: Optional[str] = None) -> Optional[str]:
+    folder = folder or tempfile.mkdtemp(prefix="deckdisplay-parsec-")
+    path = os.path.join(folder, INSTALLER_NAME)
+    log_("downloading %s" % INSTALLER_URL)
+    try:
+        request = urllib.request.Request(INSTALLER_URL, headers={"User-Agent": "DeckDisplay"})
+        with urllib.request.urlopen(request, timeout=120) as response, open(path, "wb") as out:  # noqa: S310
+            while True:
+                block = response.read(1 << 16)
+                if not block:
+                    break
+                out.write(block)
+    except OSError as exc:
+        log_("could not download the Parsec virtual display driver: %s" % exc)
+        return None
+    return path
+
+
+def install(log_: Log, wait: Callable[[float], None] = time.sleep) -> str:
+    """Installs the driver (administrator rights needed). Returns "installed", "present",
+    "no_files" (no installer could be had: offline), "untrusted" or "failed"."""
+    if driver_installed():
+        log_("the Parsec virtual display driver is already installed")
+        return "present"
+    path = local_installer() or download_installer(log_)
+    if path is None:
+        return "no_files"
+    if not signed_by_parsec(path):
+        log_("%s is not signed by Parsec, or Windows does not trust its signature (%s): not running it"
+             % (path, _signature(path) or "unknown"))
+        return "untrusted"
+    try:
+        code = subprocess.run([path, "/S"], timeout=300).returncode
+    except (OSError, subprocess.SubprocessError) as exc:
+        log_("the Parsec driver installer could not run: %s" % exc)
+        return "failed"
+    for _attempt in range(60):
+        if driver_installed():
+            log_("the Parsec virtual display driver is installed")
+            return "installed"
+        wait(0.5)
+    log_("the Parsec driver installer ended with code %d, but its device did not appear" % code)
+    return "failed"
+
+
+def uninstall_commands() -> List[str]:
+    """The uninstall command lines Windows lists for the Parsec virtual display driver."""
+    if sys.platform != "win32":
+        return []
+    import winreg
+    found = []
+    for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
+        try:
+            root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+                                  0, winreg.KEY_READ | view)
+        except OSError:
+            continue
+        with root:
+            index = 0
+            while True:
+                try:
+                    name = winreg.EnumKey(root, index)
+                except OSError:
+                    break
+                index += 1
+                try:
+                    with winreg.OpenKey(root, name) as entry:
+                        title = str(winreg.QueryValueEx(entry, "DisplayName")[0])
+                        command = str(winreg.QueryValueEx(entry, "UninstallString")[0])
+                except OSError:
+                    continue
+                if "parsec" in title.lower() and "virtual display" in title.lower() and command not in found:
+                    found.append(command)
+    return found
+
+
+def uninstall(log_: Log, wait: Callable[[float], None] = time.sleep) -> str:
+    """Runs the driver's own uninstaller silently. Returns "removed", "absent" or "failed"."""
+    commands = uninstall_commands()
+    if not commands and not driver_installed():
+        return "absent"
+    if not commands:
+        # No uninstaller registered: take the device away directly, as for the old driver.
+        from .vdisplay import DISPLAY_CLASS_GUID, bundled_driver_dir
+        tool = os.path.join(bundled_driver_dir() or "", "nefconc.exe")
+        if os.path.isfile(tool):
+            log_("removing the device %s" % HARDWARE_ID)
+            subprocess.run([tool, "--remove-device-node", "--hardware-id", HARDWARE_ID, "--class-guid",
+                            DISPLAY_CLASS_GUID], timeout=120, capture_output=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    for command in commands:
+        log_("running %s /S" % command)
+        try:
+            subprocess.run(command + " /S", timeout=300, shell=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            log_("the Parsec driver's uninstaller could not run: %s" % exc)
+    for _attempt in range(40):
+        if not driver_installed():
+            log_("the Parsec virtual display driver is removed")
+            return "removed"
+        wait(0.5)
+    log_("the Parsec virtual display driver is still there")
+    return "failed"
