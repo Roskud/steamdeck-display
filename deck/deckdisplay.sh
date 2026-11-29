@@ -9,8 +9,12 @@ DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 # and needs neither.
 unset LD_LIBRARY_PATH LD_PRELOAD
 
-STATE="${XDG_STATE_HOME:-$HOME/.local/state}/deckdisplay"
-mkdir -p "$STATE" 2>/dev/null && exec 2>"$STATE/client.log"
+# Started from Steam or a desktop icon there is no terminal: keep the messages in a log
+# file. Started from a terminal they stay on the screen.
+if [ ! -t 2 ]; then
+    STATE="${XDG_STATE_HOME:-$HOME/.local/state}/deckdisplay"
+    mkdir -p "$STATE" 2>/dev/null && exec 2>"$STATE/client.log"
+fi
 
 # Keep the session from being treated as idle while the picture is shown.
 if command -v systemd-inhibit >/dev/null 2>&1; then

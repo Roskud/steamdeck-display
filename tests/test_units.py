@@ -363,3 +363,60 @@ def test_version_numbers_agree(repo_root):
     version = open(os.path.join(repo_root, "VERSION"), encoding="utf-8").read().strip()
     assert deckdisplay_host.__version__ == version
 
+
+# ---- virtual display driver settings ------------------------------------------------------------
+VDD_SAMPLE = """<?xml version='1.0' encoding='utf-8'?>
+<vdd_settings>
+    <monitors>
+        <count>1</count>
+    </monitors>
+    <global>
+        <!-- these apply to every resolution -->
+        <g_refresh_rate>60</g_refresh_rate>
+        <g_refresh_rate>90</g_refresh_rate>
+    </global>
+    <resolutions>
+        <resolution>
+            <width>1920</width>
+            <height>1080</height>
+            <refresh_rate>60</refresh_rate>
+        </resolution>
+        <resolution>
+            <width>2560</width>
+            <height>1440</height>
+            <refresh_rate>60</refresh_rate>
+        </resolution>
+    </resolutions>
+    <logging>false</logging>
+</vdd_settings>
+"""
+
+
+def test_vdd_settings_gain_exactly_one_resolution_block(tmp_path):
+    import xml.etree.ElementTree as ET
+    from deckdisplay_host.vdisplay import add_resolution, ensure_resolution, has_resolution
+
+    assert not has_resolution(VDD_SAMPLE, 1280, 800) and has_resolution(VDD_SAMPLE, 1920, 1080)
+    updated = add_resolution(VDD_SAMPLE, 1280, 800)
+    # still well-formed, one more entry, everything else byte-for-byte the same
+    modes = [(int(r.findtext("width")), int(r.findtext("height")), int(r.findtext("refresh_rate")))
+             for r in ET.fromstring(updated).iter("resolution")]
+    assert modes == [(1920, 1080, 60), (2560, 1440, 60), (1280, 800, 60)]
+    block = ("        <resolution>\n            <width>1280</width>\n            <height>800</height>\n"
+             "            <refresh_rate>60</refresh_rate>\n        </resolution>\n")
+    assert updated.replace(block, "") == VDD_SAMPLE, "only the new block may differ, indented like its neighbours"
+    assert add_resolution(updated, 1280, 800) == updated, "adding twice must change nothing"
+    with pytest.raises(ValueError):
+        add_resolution("<vdd_settings></vdd_settings>", 1280, 800)
+
+    path = tmp_path / "vdd_settings.xml"
+    assert ensure_resolution(path=str(path)) == "missing"
+    path.write_bytes(b"\xef\xbb\xbf" + VDD_SAMPLE.replace("\n", "\r\n").encode())   # BOM + Windows line ends
+    assert ensure_resolution(path=str(path)) == "added"
+    written = path.read_bytes()
+    assert written.startswith(b"\xef\xbb\xbf") and b"<width>1280</width>\r\n" in written and b"\n\n" not in written
+    assert (tmp_path / "vdd_settings.xml.deckdisplay-backup").read_bytes() == b"\xef\xbb\xbf" + VDD_SAMPLE.replace("\n", "\r\n").encode()
+    assert ensure_resolution(path=str(path)) == "present"
+    path.write_text("not the driver's file")
+    assert ensure_resolution(path=str(path)) == "invalid"
+

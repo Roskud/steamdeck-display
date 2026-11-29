@@ -132,6 +132,29 @@ void util_random_hex(char *out, size_t size) {
     out[want * 2] = '\0';
 }
 
+int util_usb_link_state(void) {
+    const char *path = getenv("DECKDISPLAY_USB_STATE_FILE");
+    FILE *f = fopen(path && path[0] ? path : "/run/deckdisplay/state", "r");
+    if (!f) {
+        return USB_NOT_SET_UP; /* the USB link service is not installed (or not running) */
+    }
+    char text[256];
+    size_t len = fread(text, 1, sizeof(text) - 1, f);
+    fclose(f);
+    char state[32] = "";
+    util_kv_get(text, len, "state", state, sizeof(state));
+    if (strcmp(state, "connected") == 0) {
+        return USB_CONNECTED;
+    }
+    if (strcmp(state, "ready") == 0) {
+        return USB_READY;
+    }
+    if (strcmp(state, "host") == 0) {
+        return USB_HOST;
+    }
+    return USB_NO_CONTROLLER;
+}
+
 bool util_kv_get(const char *text, size_t len, const char *key, char *out, size_t size) {
     size_t klen = strlen(key);
     size_t pos = 0;
@@ -188,6 +211,14 @@ static const char *const strings[STR_COUNT][2] = {
     [STR_MS] = {"ms", "мс"},
     [STR_UNSUPPORTED] = {"Unsupported video format", "Неподдерживаемый формат видео"},
     [STR_BUFFER] = {"decoder buffer", "буфер декодера"},
+    [STR_USB_NOT_SET_UP] = {"USB cable: not set up yet (run install.sh --usb once)",
+                            "USB-кабель: ещё не настроен (один раз выполните install.sh --usb)"},
+    [STR_USB_NO_CONTROLLER] = {"USB cable: switch \"USB Dual-Role Device\" to DRD in the BIOS first",
+                               "USB-кабель: сначала включите в BIOS «USB Dual-Role Device» = DRD"},
+    [STR_USB_HOST] = {"USB cable: the USB-C port is busy as a host right now",
+                      "USB-кабель: порт USB-C сейчас занят как хост"},
+    [STR_USB_READY] = {"USB cable: ready — plug it into the PC", "USB-кабель: готов — подключите его к ПК"},
+    [STR_USB_CONNECTED] = {"USB cable: connected to the PC", "USB-кабель: подключён к ПК"},
 };
 
 const char *tr(int id) {

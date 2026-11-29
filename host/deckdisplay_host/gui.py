@@ -120,12 +120,18 @@ i18n.register({
         "1.  Download \"Virtual Driver Control\" from the Virtual Display Driver project (button below), "
         "unpack it, run it and press Install.\n"
         "     Or run in a terminal:  winget install --id=VirtualDrivers.Virtual-Display-Driver -e\n\n"
-        "2.  Open Windows Settings > System > Display. A new monitor appears: choose \"Extend these displays\" "
-        "and set its resolution to 1280 x 800 (if that is not offered, 1280 x 720 or 1920 x 1200 work too - "
-        "the picture is fitted to the Deck's screen).\n\n"
+        "2.  Open Windows Settings > System > Display. A new monitor appears: choose \"Extend these displays\".\n\n"
         "3.  Come back here, press Refresh and pick the new monitor (it is marked \"virtual\").\n\n"
-        "Extra resolutions and refresh rates (for example 90 Hz for the OLED Deck) are added in Virtual Driver "
-        "Control or in the file C:\\VirtualDisplayDriver\\vdd_settings.xml.\n\n"
+        "Resolution. The driver offers 1920 x 1080 and larger by default; DeckDisplay shrinks the picture to "
+        "fit the Deck. For a pixel-sharp picture use the Deck's own 1280 x 800: press \"Add 1280 x 800\" below "
+        "(it adds this block to C:\\VirtualDisplayDriver\\vdd_settings.xml, inside <resolutions>):\n\n"
+        "     <resolution>\n"
+        "         <width>1280</width>\n"
+        "         <height>800</height>\n"
+        "         <refresh_rate>60</refresh_rate>\n"
+        "     </resolution>\n\n"
+        "Then restart the driver (Virtual Driver Control > restart driver, or reboot) and choose 1280 x 800 in "
+        "the Windows display settings. 90 Hz for the OLED Deck is in the driver's refresh-rate list already.\n\n"
         "No driver? A cheap HDMI or DisplayPort \"dummy plug\" does the same job, or simply mirror the main screen.",
         "Windows расширяет рабочий стол только на монитор, который считает подключённым. Небольшой бесплатный "
         "драйвер добавляет такой монитор, а DeckDisplay показывает его на Steam Deck.\n\n"
@@ -133,15 +139,35 @@ i18n.register({
         "запустите и нажмите Install.\n"
         "     Либо выполните в терминале:  winget install --id=VirtualDrivers.Virtual-Display-Driver -e\n\n"
         "2.  Откройте Параметры Windows → Система → Дисплей. Появится новый монитор: выберите «Расширить эти "
-        "экраны» и поставьте разрешение 1280 × 800 (если его нет в списке, подойдут 1280 × 720 или 1920 × 1200 — "
-        "картинка подгоняется под экран Deck).\n\n"
+        "экраны».\n\n"
         "3.  Вернитесь сюда, нажмите «Обновить» и выберите новый монитор (он помечен «виртуальный»).\n\n"
-        "Дополнительные разрешения и частоты (например, 90 Гц для Deck OLED) добавляются в Virtual Driver Control "
-        "или в файле C:\\VirtualDisplayDriver\\vdd_settings.xml.\n\n"
+        "Разрешение. По умолчанию драйвер предлагает 1920 × 1080 и больше; DeckDisplay уменьшает картинку под "
+        "экран Deck. Чтобы изображение было попиксельно чётким, используйте родное разрешение Deck 1280 × 800: "
+        "нажмите ниже «Добавить 1280 × 800» (в файл C:\\VirtualDisplayDriver\\vdd_settings.xml, внутрь "
+        "<resolutions>, добавится такой блок):\n\n"
+        "     <resolution>\n"
+        "         <width>1280</width>\n"
+        "         <height>800</height>\n"
+        "         <refresh_rate>60</refresh_rate>\n"
+        "     </resolution>\n\n"
+        "Затем перезапустите драйвер (Virtual Driver Control → restart driver или перезагрузка) и выберите "
+        "1280 × 800 в параметрах дисплея Windows. Частота 90 Гц для Deck OLED уже есть в списке частот драйвера.\n\n"
         "Без драйвера: то же самое делает недорогая HDMI/DisplayPort-заглушка («эмулятор монитора»), либо можно "
         "просто дублировать основной экран."),
     "vdd_download": ("Open the download page", "Открыть страницу загрузки"),
     "vdd_settings": ("Open Windows display settings", "Открыть параметры дисплея Windows"),
+    "vdd_add": ("Add 1280 x 800", "Добавить 1280 × 800"),
+    "vdd_added": ("Added. Restart the driver (or reboot), then choose 1280 x 800 in the Windows display settings.",
+                  "Добавлено. Перезапустите драйвер (или ПК) и выберите 1280 × 800 в параметрах дисплея Windows."),
+    "vdd_present": ("1280 x 800 is already in the driver's settings.", "1280 × 800 уже есть в настройках драйвера."),
+    "vdd_missing": ("The driver's settings file was not found - install the driver first.",
+                    "Файл настроек драйвера не найден — сначала установите драйвер."),
+    "vdd_denied": ("Windows did not allow changing the file. Start DeckDisplay as administrator once, or add the "
+                   "block by hand.",
+                   "Windows не разрешила изменить файл. Запустите DeckDisplay один раз от имени администратора "
+                   "или добавьте блок вручную."),
+    "vdd_invalid": ("The settings file has an unexpected format - please add the block by hand.",
+                    "У файла настроек неожиданный формат — добавьте блок вручную."),
     "close": ("Close", "Закрыть"),
 })
 
@@ -476,7 +502,7 @@ class MainWindow(ctk.CTk):
     def _show_vdd_help(self) -> None:
         dialog = ctk.CTkToplevel(self, fg_color=BG)
         dialog.title(tr("vdd_title"))
-        dialog.geometry("720x560")
+        dialog.geometry("760x640")
         dialog.transient(self)
         ctk.CTkLabel(dialog, text=tr("vdd_title"), font=ctk.CTkFont(size=18, weight="bold"), text_color=TEXT).pack(
             anchor="w", padx=20, pady=(18, 8))
@@ -484,9 +510,18 @@ class MainWindow(ctk.CTk):
         box.pack(fill="both", expand=True, padx=20)
         box.insert("1.0", tr("vdd_text"))
         box.configure(state="disabled")
+        result = ctk.CTkLabel(dialog, text="", text_color=AMBER, wraplength=660, justify="left")
+        result.pack(anchor="w", padx=20, pady=(8, 0))
         buttons = ctk.CTkFrame(dialog, fg_color="transparent")
         buttons.pack(fill="x", padx=20, pady=14)
         ctk.CTkButton(buttons, text=tr("vdd_download"), command=lambda: webbrowser.open(VDD_URL)).pack(side="left")
+
+        def add_mode() -> None:
+            from .vdisplay import ensure_resolution
+            result.configure(text=tr("vdd_" + ensure_resolution(1280, 800)))
+
+        ctk.CTkButton(buttons, text=tr("vdd_add"), fg_color=CARD_ALT, hover_color="#2a3650",
+                      command=add_mode).pack(side="left", padx=(10, 0))
         if sys.platform == "win32":
             ctk.CTkButton(buttons, text=tr("vdd_settings"), fg_color=CARD_ALT, hover_color="#2a3650",
                           command=lambda: os.startfile("ms-settings:display")).pack(side="left", padx=10)  # noqa: S606

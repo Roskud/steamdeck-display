@@ -66,7 +66,7 @@ static struct {
     uint64_t rendered, rendered_prev, latency_sum_us, latency_count;
     uint64_t prev_bytes, prev_decode_us, prev_decoded, dropped;
     char addresses[256];
-    int address_count;
+    int address_count, usb_state;
     uint64_t addresses_at;
     const char *fatal;
 } U;
@@ -597,6 +597,7 @@ static void draw_waiting(uint64_t now) {
 
     if (now - U.addresses_at > 2000000ull || U.addresses_at == 0) {
         U.address_count = util_local_addresses(U.addresses, sizeof(U.addresses));
+        U.usb_state = util_usb_link_state();
         U.addresses_at = now;
     }
     if (U.address_count > 0) {
@@ -605,8 +606,17 @@ static void draw_waiting(uint64_t now) {
         snprintf(line, sizeof(line), "%s  %s", tr(STR_ADDRESS), tr(STR_NO_NETWORK));
     }
     gfx_fit_text(FONT_SMALL, line, UI_W - 120, fitted, sizeof(fitted));
-    gfx_text_centered(g, FONT_SMALL, UI_W / 2.0f, 610, U.address_count > 0 ? COL_TEXT : COL_WARN, fitted);
-    gfx_text_centered(g, FONT_SMALL, UI_W / 2.0f, 660, COL_FAINT, tr(STR_MENU_HINT));
+    gfx_text_centered(g, FONT_SMALL, UI_W / 2.0f, 592, U.address_count > 0 ? COL_TEXT : COL_WARN, fitted);
+
+    static const int usb_text[] = {STR_USB_NOT_SET_UP, STR_USB_NO_CONTROLLER, STR_USB_HOST, STR_USB_READY, STR_USB_CONNECTED};
+    SDL_Color usb_colour = COL_FAINT;
+    if (U.usb_state == USB_READY || U.usb_state == USB_CONNECTED) {
+        usb_colour = COL_ACCENT;
+    } else if (U.usb_state == USB_NO_CONTROLLER) {
+        usb_colour = COL_WARN;
+    }
+    gfx_text_centered(g, FONT_SMALL, UI_W / 2.0f, 632, usb_colour, tr(usb_text[U.usb_state]));
+    gfx_text_centered(g, FONT_SMALL, UI_W / 2.0f, 690, COL_FAINT, tr(STR_MENU_HINT));
 
     snprintf(line, sizeof(line), "v%s", DD_VERSION);
     gfx_text(g, FONT_SMALL, UI_W - 28 - gfx_text_width(FONT_SMALL, line), UI_H - 44, COL_FAINT, line);

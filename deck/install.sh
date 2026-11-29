@@ -1,9 +1,13 @@
 #!/bin/bash
-# Installs DeckDisplay on a Steam Deck (or another Linux PC). No root needed:
-# everything goes into your home directory, so SteamOS updates do not remove it.
+# Installs DeckDisplay on a Steam Deck (or another Linux PC). The program itself needs no
+# root: it goes into your home directory, so SteamOS updates do not remove it. Only the
+# optional USB cable link (--usb) asks for your sudo password.
 #
-#   From the unpacked release:   ./install.sh
-#   Straight from the internet:  curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/install.sh | bash
+#   From the unpacked release:   ./install.sh [--usb]
+#   Straight from the internet:  curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/install.sh | bash -s -- --usb
+#
+#   --usb      also set up the USB cable link (the Deck as a USB network adapter for the PC)
+#   --no-usb   do not ask about the USB cable link
 set -euo pipefail
 
 REPO="Roskud/steamdeck-display"
@@ -11,14 +15,31 @@ ARCHIVE="DeckDisplay-SteamDeck.tar.gz"
 PREFIX="${DECKDISPLAY_PREFIX:-$HOME/.local/share/deckdisplay}"
 APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 
+# Messages in Russian when the system or Steam itself is set to Russian.
+RU=0
+case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in ru*) RU=1 ;; esac
+if [ "$RU" = 0 ] && grep -qs '"language"[[:space:]]*"russian"' "$HOME/.steam/registry.vdf" 2>/dev/null; then
+    RU=1
+fi
+t() { if [ "$RU" = 1 ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
 say() { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m  %s\n' "$*" >&2; }
 die() { printf '\033[1;31mxx\033[0m  %s\n' "$*" >&2; exit 1; }
 
+USB=ask
+for arg in "$@"; do
+    case "$arg" in
+        --usb) USB=yes ;;
+        --no-usb) USB=no ;;
+        -h|--help) sed -n '2,11p' "${BASH_SOURCE[0]:-$0}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        *) die "$(t "unknown option: $arg" "неизвестный параметр: $arg")" ;;
+    esac
+done
+
 if [ "$(id -u)" = "0" ]; then
-    die "Run this as your normal user (deck), not with sudo."
+    die "$(t "Run this as your normal user (deck), not with sudo." "Запускайте от обычного пользователя (deck), без sudo.")"
 fi
-[ "$(uname -m)" = "x86_64" ] || die "DeckDisplay is built for x86_64, this machine is $(uname -m)."
+[ "$(uname -m)" = "x86_64" ] || die "$(t "DeckDisplay is built for x86_64, this machine is $(uname -m)." "DeckDisplay собран для x86_64, а это $(uname -m).")"
 
 # Where this script lives; empty or wrong when it is piped into bash, which is fine.
 SRC=""
@@ -30,17 +51,17 @@ cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; return 0; }
 trap cleanup EXIT
 
 if [ -z "$SRC" ] || [ ! -f "$SRC/deckdisplay-client" ]; then
-    command -v curl >/dev/null 2>&1 || die "curl is needed to download DeckDisplay."
+    command -v curl >/dev/null 2>&1 || die "$(t "curl is needed to download DeckDisplay." "Для загрузки DeckDisplay нужен curl.")"
     TMP="$(mktemp -d)"
-    say "Downloading the latest DeckDisplay release..."
+    say "$(t "Downloading the latest DeckDisplay release..." "Загружаю последнюю версию DeckDisplay...")"
     curl -fL --progress-bar -o "$TMP/$ARCHIVE" "https://github.com/$REPO/releases/latest/download/$ARCHIVE" \
-        || die "Download failed. Check the internet connection, or download $ARCHIVE by hand from https://github.com/$REPO/releases"
+        || die "$(t "Download failed. Check the internet connection, or download $ARCHIVE by hand from" "Загрузка не удалась. Проверьте интернет или скачайте $ARCHIVE вручную:") https://github.com/$REPO/releases"
     tar -xzf "$TMP/$ARCHIVE" -C "$TMP"
     SRC="$TMP/DeckDisplay-SteamDeck"
-    [ -f "$SRC/deckdisplay-client" ] || die "The downloaded archive does not contain the client."
+    [ -f "$SRC/deckdisplay-client" ] || die "$(t "The downloaded archive does not contain the client." "В загруженном архиве нет клиента.")"
 fi
 
-say "Installing into $PREFIX"
+say "$(t "Installing into" "Устанавливаю в") $PREFIX"
 # Stop a running copy so its executable can be replaced.
 pkill -f '^(.*/)?deckdisplay-client( |$)' 2>/dev/null || true
 mkdir -p "$PREFIX" "$APPS"
@@ -50,9 +71,9 @@ done
 chmod 0755 "$PREFIX/deckdisplay-client" "$PREFIX/deckdisplay.sh" "$PREFIX/uninstall.sh" "$PREFIX/usb-gadget.sh"
 
 if ! "$PREFIX/deckdisplay-client" --version >/dev/null 2>&1; then
-    warn "The client does not start on this system:"
+    warn "$(t "The client does not start on this system:" "Клиент не запускается на этой системе:")"
     "$PREFIX/deckdisplay-client" --version || true
-    die "Installation stopped. Please report this at https://github.com/$REPO/issues"
+    die "$(t "Installation stopped. Please report this at" "Установка остановлена. Сообщите об этом:") https://github.com/$REPO/issues"
 fi
 VERSION="$("$PREFIX/deckdisplay-client" --version)"
 
@@ -80,23 +101,65 @@ fi
 
 ADDED=0
 if command -v steamos-add-to-steam >/dev/null 2>&1 && pgrep -x steam >/dev/null 2>&1; then
-    say "Adding DeckDisplay to your Steam library..."
+    say "$(t "Adding DeckDisplay to your Steam library..." "Добавляю DeckDisplay в библиотеку Steam...")"
     if steamos-add-to-steam "$DESKTOP_FILE" >/dev/null 2>&1; then
         ADDED=1
     fi
 fi
 
-echo
-say "DeckDisplay $VERSION is installed."
-if [ "$ADDED" = "1" ]; then
-    echo "    It was added to Steam: look for \"DeckDisplay\" under Library > Non-Steam."
-    echo "    (Not there? Steam > Games > Add a Non-Steam Game to My Library > DeckDisplay.)"
-else
-    echo "    To start it from Gaming Mode, add it to Steam once (in Desktop Mode):"
-    echo "    Steam > Games > Add a Non-Steam Game to My Library > DeckDisplay."
+# ---- the USB cable link (optional, needs root) ---------------------------------------------
+if [ "$USB" = ask ]; then
+    USB=no
+    # Ask on the terminal itself: stdin is the script when it is piped in from curl.
+    # (Opening /dev/tty fails when there is no terminal at all - then nothing is asked.)
+    if { true > /dev/tty; } 2>/dev/null; then
+        printf '\n%s ' "$(t "Set up the USB cable link too, so the Deck can be plugged straight into the PC? It needs your sudo password. [y/N]" \
+                            "Настроить также подключение по USB-кабелю (Deck прямо к ПК)? Понадобится пароль sudo. [y/N]")" > /dev/tty
+        answer=""
+        read -r answer < /dev/tty || true
+        case "$answer" in [yYдД]*) USB=yes ;; esac
+    fi
 fi
-echo "    You can also start it from the DeckDisplay icon on the desktop."
+USB_DONE=0
+if [ "$USB" = yes ]; then
+    if passwd -S 2>/dev/null | awk '{print $2}' | grep -q '^NP'; then
+        warn "$(t "Your user has no password yet, so sudo cannot be used. Set one with:  passwd" \
+                  "У пользователя ещё нет пароля, поэтому sudo не работает. Задайте его командой:  passwd")"
+        warn "$(t "then run:" "затем выполните:")  sudo $PREFIX/usb-gadget.sh install"
+    else
+        say "$(t "Setting up the USB cable link (sudo will ask for your password)..." \
+                 "Настраиваю подключение по USB-кабелю (sudo спросит пароль)...")"
+        if sudo "$PREFIX/usb-gadget.sh" install; then
+            USB_DONE=1
+        else
+            warn "$(t "The USB link could not be set up. Try again later with:" "Не удалось настроить USB-связь. Повторить позже:")  sudo $PREFIX/usb-gadget.sh install"
+        fi
+    fi
+fi
+
 echo
-echo "    On the PC, run DeckDisplay.exe - the two find each other on the network."
-echo "    Optional direct USB cable link:  sudo $PREFIX/usb-gadget.sh install"
-echo "    To remove everything:            $PREFIX/uninstall.sh"
+say "DeckDisplay $VERSION $(t "is installed." "установлен.")"
+if [ "$ADDED" = "1" ]; then
+    echo "    $(t 'It was added to Steam: look for "DeckDisplay" under Library > Non-Steam.' \
+                 'Ярлык добавлен в Steam: ищите «DeckDisplay» в Библиотека > Сторонние.')"
+    echo "    $(t '(Not there? Steam > Games > Add a Non-Steam Game to My Library > DeckDisplay.)' \
+                 '(Нет? Steam > Игры > Добавить стороннюю игру в мою библиотеку > DeckDisplay.)')"
+else
+    echo "    $(t 'To start it from Gaming Mode, add it to Steam once (in Desktop Mode):' \
+                 'Чтобы запускать из игрового режима, один раз добавьте его в Steam (в режиме рабочего стола):')"
+    echo "    $(t 'Steam > Games > Add a Non-Steam Game to My Library > DeckDisplay.' \
+                 'Steam > Игры > Добавить стороннюю игру в мою библиотеку > DeckDisplay.')"
+fi
+echo "    $(t 'You can also start it from the DeckDisplay icon on the desktop.' \
+             'Запустить можно и значком DeckDisplay на рабочем столе.')"
+echo
+echo "    $(t 'On the PC, run DeckDisplay.exe - the two find each other by themselves.' \
+             'На ПК запустите DeckDisplay.exe - программы найдут друг друга сами.')"
+if [ "$USB_DONE" = "1" ]; then
+    echo "    $(t 'USB cable: connect a USB port of the PC to the USB-C port of the Deck.' \
+                 'USB-кабель: соедините порт USB компьютера с портом USB-C на Deck.')"
+else
+    echo "    $(t 'USB cable link (Deck plugged straight into the PC):' \
+                 'Подключение по USB-кабелю (Deck прямо к ПК):')  sudo $PREFIX/usb-gadget.sh install"
+fi
+echo "    $(t 'To remove everything:' 'Удалить всё:')  $PREFIX/uninstall.sh"

@@ -123,11 +123,35 @@ jobs:
             dist/install.sh
           if-no-files-found: error
 
+  usb-link:
+    name: USB cable link (virtual USB controller)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libsdl2-dev \
+            libavcodec-dev libavutil-dev ffmpeg xvfb libgl1-mesa-dri iproute2 iputils-ping dnsmasq-base
+          # dummy_hcd (a USB device port looped back to a USB host port) lives in the extra modules
+          sudo apt-get install -y "linux-modules-extra-$(uname -r)" || echo "::warning::no extra kernel modules for $(uname -r)"
+          python -m pip install --disable-pip-version-check -r tests/requirements.txt
+      - name: Build the client
+        run: make -C client -j"$(nproc)"
+      - name: Cable topology on a point-to-point link (DHCP, discovery, streaming)
+        run: sudo env "PATH=$PATH" python -m pytest tests/test_link_namespace.py -v -rs
+      - name: The real gadget over the kernel's virtual USB controller
+        run: sudo env "PATH=$PATH" PYTHON="$(which python)" tests/usb_link_e2e.sh
+
   release:
     name: Publish the release
     # Only for version tags, or when started by hand with "publish" ticked.
     if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish)
-    needs: [linux, windows, windows-build, deck-build]
+    needs: [linux, windows, windows-build, deck-build, usb-link]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -99,8 +99,12 @@ def test_installer_installs_into_the_home_directory_and_uninstalls(tmp_path):
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "XDG_DATA_HOME": str(home / ".local/share")}
     if os.geteuid() == 0:
         pytest.skip("the installer refuses to run as root")
-    done = subprocess.run(["bash", str(package / "install.sh")], env=env, capture_output=True, text=True)
+    # start_new_session: no controlling terminal, as when run from a desktop icon - the
+    # installer must then neither hang on its USB question nor fail.
+    done = subprocess.run(["bash", str(package / "install.sh")], env=env, capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, start_new_session=True, timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
+    assert "usb-gadget.sh install" in done.stdout, "the way to enable the USB cable link must be shown"
     prefix = home / ".local/share/deckdisplay"
     assert (prefix / "deckdisplay-client").exists() and os.access(prefix / "deckdisplay.sh", os.X_OK)
     entry = (home / ".local/share/applications/deckdisplay.desktop").read_text()
