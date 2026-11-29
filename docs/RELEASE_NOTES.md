@@ -21,7 +21,7 @@ curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/
 
 В самой трансляции ничего не изменилось. Добавлено то, что нужно, чтобы разобраться, если ПК зависает:
 
-- **Журнал, который переживает зависание.** В файл `%APPDATA%\DeckDisplay\deckdisplay.log` раз в минуту записывается, сколько памяти занимают программа и её кодировщик (ffmpeg), сколько занято видеопамяти и памяти системы, насколько загружен процессор, какая идёт трансляция, — а также моменты, когда Windows уходит в сон или гасит экраны. Запись сразу сбрасывается на диск: после зависания и перезагрузки по последним строкам видно, что происходило.
+- **Журнал, который переживает зависание.** В файл `%APPDATA%\DeckDisplay\deckdisplay.log` во время трансляции каждые полминуты записывается, сколько памяти занимают программа и её кодировщик (ffmpeg), сколько занято видеопамяти и памяти системы, насколько загружен процессор, какая идёт трансляция, — а также моменты, когда Windows уходит в сон или гасит экраны. Запись сразу сбрасывается на диск: после зависания и перезагрузки по последним строкам видно, что происходило.
 - **Кодировщик под присмотром.** Если ffmpeg занял намного больше памяти или видеопамяти, чем ему нужно, программа перезапускает его (трансляция продолжается) и пишет об этом в журнал.
 - **ПК не засыпает во время трансляции.** Пока картинка идёт на Deck, Windows не уходит в сон и не гасит экраны, даже если мышь и клавиатуру ПК никто не трогает. Отключается в настройках.
 - В README появился раздел «ПК зависает или сильно тормозит» с порядком проверки.
@@ -51,7 +51,7 @@ curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/
 
 New in 2.1.1 — nothing about the stream itself changes; this adds what is needed to get to the bottom of a PC that freezes:
 
-- **A flight recorder.** Once a minute `%APPDATA%\DeckDisplay\deckdisplay.log` records the memory of the program and of its encoder (ffmpeg), graphics and system memory in use, processor load and the state of the stream, and it notes when Windows goes to sleep or turns the screens off. Every entry is written through to the disk, so after a freeze and a restart the last lines show what was going on.
+- **A flight recorder.** Every half a minute while streaming, `%APPDATA%\DeckDisplay\deckdisplay.log` records the memory of the program and of its encoder (ffmpeg), graphics and system memory in use, processor load and the state of the stream, and it notes when Windows goes to sleep or turns the screens off. Every entry is written through to the disk, so after a freeze and a restart the last lines show what was going on.
 - **The encoder is watched.** An ffmpeg that has taken far more memory or graphics memory than it needs is restarted (the stream goes on) and the log says so.
 - **The PC stays awake while streaming.** While a picture goes to the Deck, Windows neither sleeps nor turns the screens off, even when nobody touches the PC's own mouse and keyboard. There is a switch for it in the settings.
 - The README has a new section, "The PC freezes or becomes very slow", with the order in which to check things.

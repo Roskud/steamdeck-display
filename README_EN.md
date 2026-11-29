@@ -220,7 +220,7 @@ DeckDisplay.exe --minimized                             # start minimised to the
 <details>
 <summary><b>The PC freezes or becomes very slow</b></summary>
 
-- The program keeps a log on disk: `%APPDATA%\DeckDisplay\deckdisplay.log` (the "Open the log folder" button in the settings). Once a minute it records how much memory the program and its encoder hold, how much graphics memory and system memory is in use, how busy the processor is, and the moments Windows goes to sleep or turns the screens off. The file is written to the disk at once, so it survives a freeze: after the restart, attach it (and `deckdisplay.log.1` if there is one) to a [bug report](https://github.com/Roskud/steamdeck-display/issues) — the last lines usually show what was going on.
+- The program keeps a log on disk: `%APPDATA%\DeckDisplay\deckdisplay.log` (the "Open the log folder" button in the settings). Every half a minute while streaming it records how much memory the program and its encoder hold, how much graphics memory and system memory is in use, how busy the processor is, and the moments Windows goes to sleep or turns the screens off. The file is written to the disk at once, so it survives a freeze: after the restart, attach it (and `deckdisplay.log.1` if there is one) to a [bug report](https://github.com/Roskud/steamdeck-display/issues) — the last lines usually show what was going on.
 - Find out which part is involved, one step at a time, until it freezes:
   1. DeckDisplay closed (notification-area icon → "Quit"), the Deck's cable unplugged. If it still freezes, it is the virtual display driver, or not the program at all. Remove the virtual display ("Virtual display…" → "Remove the virtual display") and check again.
   2. Streaming over Wi‑Fi with the cable unplugged. A freeze points to screen capture or encoding.
@@ -258,12 +258,15 @@ Checked automatically on every change ([GitHub Actions](https://github.com/Rosku
 - **Windows (real Windows on GitHub's servers):** monitor enumeration, capture of the real screen, streaming, mouse accuracy to the pixel, keyboard, multi-touch; the built `DeckDisplay.exe` passes its self-test, streams and opens its window.
 - **The Windows installer:** it installs without asking anything, the virtual display driver goes in without a Windows prompt, one more monitor appears in 1280×800 extending the desktop (Windows offers 60 and 90 Hz for it), the installed program recognises it as virtual and streams it; installing again breaks nothing; uninstalling removes the program, the driver and everything that was added. The copy from the archive installs and removes the driver by itself, the same way its "Install the virtual display" button does (only the Windows permission prompt itself does not exist on the servers).
 - **Choosing the connection:** the "automatic", "cable only" and "network only" modes, and moving a running stream when the mode changes or the cable is plugged in; both programs correctly tell which link they are connected over.
+- **Running for a while:** the installed program in its normal mode (window, tray icon, device search) streams the virtual display for several minutes while the picture on it keeps changing. By its own log the memory of the program, of the encoder and of the virtual display driver's host process, and the numbers of handles, threads and window objects do not grow meanwhile, and Windows is asked to stay awake. An encoder that has taken too much memory is replaced mid-stream without dropping the connection.
 
 The same USB link test was also run by hand in a virtual machine on five generations of the Linux kernel — 6.8, 6.11 (what SteamOS 3.7 runs), 6.14, 6.17 and 7.0: what the kernel does when the port changes role differs noticeably between them, and the service is written for all of them.
 
+The same was measured by hand on Linux: over seven minutes of streaming at 60 frames a second and 20 Mbit/s the memory of the program, the encoder and the client stays where it is.
+
 What automated tests cannot check — the servers have no graphics card and no Steam Deck:
 
-- the NVENC / AMF / QuickSync hardware encoders and Desktop Duplication capture (on the servers the automatic fallback to GDI + x264 kicks in);
+- the NVENC / AMF / QuickSync hardware encoders and Desktop Duplication capture (on the servers the automatic fallback to GDI + x264 kicks in). So running for a while is verified on that simplest path only: a PC that freezes while the graphics card captures and encodes is something the tests cannot see — for that the program keeps its log, see "The PC freezes or becomes very slow";
 - VA‑API hardware decoding on a Steam Deck, and running in Gaming Mode (gamescope);
 - the USB link on a real Steam Deck and with a real Windows at the other end of the cable: in the tests Linux plays the PC. A user reports that on a real Deck the port switches to device mode and the PC recognises it; there is no confirmation yet that the picture travels through the cable too.
 

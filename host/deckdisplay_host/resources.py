@@ -1,7 +1,7 @@
 """The program's "flight recorder": what it and its encoder use, written to the log on disk.
 
 A machine that freezes cannot be asked what went wrong afterwards. So while the program
-runs, one line a minute records the numbers that tell the usual stories apart - the memory
+runs, a line every half minute records the numbers that tell the usual stories apart - the memory
 of this process and of the ffmpeg child, graphics memory, how full the system's memory is,
 how busy the processor is - and Windows is asked to say when it goes to sleep or turns
 the screen off. The log is flushed to the disk each time, so it is still there after a
@@ -22,7 +22,7 @@ from typing import Callable, Dict, List, Optional
 log = logging.getLogger("deckdisplay.resources")
 
 MB = 1024 * 1024
-INTERVAL_STREAMING = 60.0         # seconds between snapshots while streaming
+INTERVAL_STREAMING = 30.0         # seconds between snapshots while streaming
 INTERVAL_IDLE = 300.0             # ... and while nothing is streamed
 ENCODER_MEMORY_LIMIT = 2048 * MB  # ffmpeg normally needs a few hundred megabytes
 ENCODER_GPU_LIMIT = 3072 * MB     # ... and about as much graphics memory
@@ -392,7 +392,7 @@ def describe(snapshot: Dict[str, dict]) -> str:
 
 
 class ResourceMonitor:
-    """Writes a snapshot to the log every minute and acts on the numbers.
+    """Writes a snapshot to the log every half minute (every five when idle) and acts on the numbers.
 
     encoder_pid()      the pid of the running ffmpeg, or None
     stream_text()      a few words about the stream for the log line ("" when idle)

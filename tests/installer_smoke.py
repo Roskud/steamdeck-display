@@ -221,8 +221,10 @@ def soak(exe, work):
     fps = (frames_now - frames_then) / SOAK_SECONDS
     check(fps > 20, "the stream ran the whole time: %.0f frames a second, %.1f Mbit/s of changing picture" % (fps, megabits))
     check(len(samples()) >= (SOAK_WARMUP + SOAK_SECONDS) // 10 - 3, "the recorder wrote a line every ten seconds")
-    check("Traceback" not in text and "did not work" not in text and "Screen capture stopped" not in text,
-          "nothing failed or had to be restarted meanwhile")
+    running = text.split("Streaming ", 1)[1] if "Streaming " in text else ""
+    check("Traceback" not in text and running and not any(
+        word in running for word in ("Streaming ", "did not work", "Screen capture stopped", "restarted", "lowered")),
+        "once the stream ran, nothing failed, restarted or had to slow down")
     grown = [b - a for a, b in zip(first, last)]
     check(grown[0] < 30 and grown[5] < 100, "memory is steady: the program %+d MB, its ffmpeg %+d MB" % (grown[0], grown[5]))
     check(grown[1] < 40 and grown[2] < 4, "so are handles (%+d) and threads (%+d)" % (grown[1], grown[2]))
