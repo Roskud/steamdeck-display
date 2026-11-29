@@ -25,7 +25,7 @@ import tempfile
 import threading
 import time
 import urllib.request
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Tuple
 
 log = logging.getLogger("deckdisplay.parsecvdd")
 
@@ -36,7 +36,8 @@ DISPLAY_NAME = "ParsecVDA"
 # 0.45 is the release Parsec's own app installs today. It is a signed, unmodified download.
 INSTALLER_URL = "https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe"
 INSTALLER_NAME = "parsec-vdd-0.45.0.0.exe"
-SIGNER = "Parsec"
+# Parsec belongs to Unity since 2021: its builds are signed by one or the other.
+SIGNERS = ("Parsec", "Unity Technologies")
 
 # DeviceIoControl codes: CTL_CODE(FILE_DEVICE_UNKNOWN, 0x800 + n, METHOD_BUFFERED, access).
 IOCTL_ADD = 0x0022E004
@@ -285,23 +286,80 @@ class VirtualDisplay:
 
 # ---- installing the driver -------------------------------------------------------------------------
 
-def _signature(path: str) -> str:
-    """'Valid|<signer subject>' as Windows sees the file's Authenticode signature, or '' if unknown."""
-    script = ("$s = Get-AuthenticodeSignature -LiteralPath $env:DD_FILE; "
-              "Write-Output ($s.Status.ToString() + '|' + $s.SignerCertificate.Subject)")
-    env = dict(os.environ, DD_FILE=path)
+def signature(path: str) -> Tuple[bool, str]:
+    """(trusted, signer): whether Windows trusts the file's Authenticode signature - the same
+    check Windows makes before it runs a downloaded program - and who signed it.
+
+    Uses WinVerifyTrust directly. The signer's certificate is read from the verified state:
+    WTHelperProvDataFromStateData -> the first signer -> its certificate -> its display name.
+    """
+    if sys.platform != "win32":
+        return False, ""
+    import ctypes
+    from ctypes import wintypes
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("Data1", ctypes.c_uint32), ("Data2", ctypes.c_uint16), ("Data3", ctypes.c_uint16),
+                    ("Data4", ctypes.c_ubyte * 8)]
+
+    class WINTRUST_FILE_INFO(ctypes.Structure):
+        _fields_ = [("cbStruct", wintypes.DWORD), ("pcwszFilePath", wintypes.LPCWSTR), ("hFile", wintypes.HANDLE),
+                    ("pgKnownSubject", ctypes.c_void_p)]
+
+    class WINTRUST_DATA(ctypes.Structure):
+        _fields_ = [("cbStruct", wintypes.DWORD), ("pPolicyCallbackData", ctypes.c_void_p),
+                    ("pSIPClientData", ctypes.c_void_p), ("dwUIChoice", wintypes.DWORD),
+                    ("fdwRevocationChecks", wintypes.DWORD), ("dwUnionChoice", wintypes.DWORD),
+                    ("pFile", ctypes.POINTER(WINTRUST_FILE_INFO)), ("dwStateAction", wintypes.DWORD),
+                    ("hWVTStateData", wintypes.HANDLE), ("pwszURLReference", wintypes.LPCWSTR),
+                    ("dwProvFlags", wintypes.DWORD), ("dwUIContext", wintypes.DWORD),
+                    ("pSignatureSettings", ctypes.c_void_p)]
+
+    wintrust = ctypes.WinDLL("wintrust", use_last_error=True)
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    wintrust.WinVerifyTrust.argtypes = [wintypes.HWND, ctypes.POINTER(GUID), ctypes.POINTER(WINTRUST_DATA)]
+    wintrust.WinVerifyTrust.restype = ctypes.c_long
+    wintrust.WTHelperProvDataFromStateData.argtypes = [wintypes.HANDLE]
+    wintrust.WTHelperProvDataFromStateData.restype = ctypes.c_void_p
+    wintrust.WTHelperGetProvSignerFromChain.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    wintrust.WTHelperGetProvSignerFromChain.restype = ctypes.c_void_p
+    wintrust.WTHelperGetProvCertFromChain.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    wintrust.WTHelperGetProvCertFromChain.restype = ctypes.c_void_p
+    crypt32.CertGetNameStringW.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                           wintypes.LPWSTR, wintypes.DWORD]
+    crypt32.CertGetNameStringW.restype = wintypes.DWORD
+
+    action = GUID(0x00AAC56B, 0xCD44, 0x11D0, (ctypes.c_ubyte * 8)(0x8C, 0xC2, 0x00, 0xC0, 0x4F, 0xC2, 0x95, 0xEE))
+    info = WINTRUST_FILE_INFO(ctypes.sizeof(WINTRUST_FILE_INFO), path, None, None)
+    data = WINTRUST_DATA()
+    data.cbStruct = ctypes.sizeof(WINTRUST_DATA)
+    data.dwUIChoice = 2              # WTD_UI_NONE
+    data.fdwRevocationChecks = 0     # WTD_REVOKE_NONE
+    data.dwUnionChoice = 1           # WTD_CHOICE_FILE
+    data.pFile = ctypes.pointer(info)
+    data.dwStateAction = 1           # WTD_STATEACTION_VERIFY
+    status = wintrust.WinVerifyTrust(None, ctypes.byref(action), ctypes.byref(data))
+    signer = ""
     try:
-        done = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-                              capture_output=True, text=True, timeout=60, env=env,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return done.stdout.strip()
+        provider = wintrust.WTHelperProvDataFromStateData(data.hWVTStateData) if data.hWVTStateData else None
+        first = wintrust.WTHelperGetProvSignerFromChain(provider, 0, False, 0) if provider else None
+        cert = wintrust.WTHelperGetProvCertFromChain(first, 0) if first else None
+        if cert:
+            # CRYPT_PROVIDER_CERT: DWORD cbStruct, then (aligned) PCCERT_CONTEXT pCert.
+            context = ctypes.c_void_p.from_address(cert + ctypes.sizeof(ctypes.c_void_p)).value
+            if context:
+                name = ctypes.create_unicode_buffer(512)
+                crypt32.CertGetNameStringW(context, 4, 0, None, name, 512)   # CERT_NAME_SIMPLE_DISPLAY_TYPE
+                signer = name.value
+    finally:
+        data.dwStateAction = 2       # WTD_STATEACTION_CLOSE
+        wintrust.WinVerifyTrust(None, ctypes.byref(action), ctypes.byref(data))
+    return status == 0, signer
 
 
 def signed_by_parsec(path: str) -> bool:
-    status, _sep, subject = _signature(path).partition("|")
-    return status == "Valid" and SIGNER.lower() in subject.lower()
+    trusted, signer = signature(path)
+    return trusted and any(name.lower() in signer.lower() for name in SIGNERS)
 
 
 def local_installer() -> Optional[str]:
@@ -339,9 +397,11 @@ def install(log_: Log, wait: Callable[[float], None] = time.sleep) -> str:
     path = local_installer() or download_installer(log_)
     if path is None:
         return "no_files"
-    if not signed_by_parsec(path):
-        log_("%s is not signed by Parsec, or Windows does not trust its signature (%s): not running it"
-             % (path, _signature(path) or "unknown"))
+    trusted, signer = signature(path)
+    log_("signature of %s: %s, signed by %s" % (os.path.basename(path), "trusted" if trusted else "NOT trusted",
+                                                signer or "nobody"))
+    if not (trusted and any(name.lower() in signer.lower() for name in SIGNERS)):
+        log_("not running it: it must carry a signature by %s that Windows trusts" % " or ".join(SIGNERS))
         return "untrusted"
     try:
         code = subprocess.run([path, "/S"], timeout=300).returncode
