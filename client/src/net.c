@@ -234,20 +234,24 @@ static void handle_hello(Net *n, const uint8_t *p, size_t len) {
     char host[64] = "PC";
     util_kv_get((const char *)p, len, "name", host, sizeof(host));
 
+    char link[12];
+    util_link_of_socket(n->conn_fd, link, sizeof(link));
+
     char hello[512];
     snprintf(hello, sizeof(hello),
              "proto=%d\nrole=client\nname=%s\nversion=%s\ninstance=%s\nmodel=%s\n"
-             "width=%d\nheight=%d\nrefresh=%d\ndecoder=%s\n",
+             "width=%d\nheight=%d\nrefresh=%d\ndecoder=%s\nlink=%s\n",
              DD_PROTO_VERSION, a->name, DD_VERSION, a->instance, a->model, a->screen_w, a->screen_h,
-             a->refresh, n->video->hw_device && !n->video->hw_failed ? "vaapi" : "software");
+             a->refresh, n->video->hw_device && !n->video->hw_failed ? "vaapi" : "software", link);
     tx_append(n, DD_MSG_HELLO, 0, hello, strlen(hello));
     n->hello_done = true;
-    LOGI("connected to host \"%s\"", host);
+    LOGI("connected to host \"%s\" over %s", host, link);
 
     SDL_LockMutex(a->lock);
     a->conn_state = CONN_CONNECTED;
     a->had_connection = true;
     snprintf(a->host_name, sizeof(a->host_name), "%s", host);
+    snprintf(a->link, sizeof(a->link), "%s", link);
     a->status_state[0] = '\0';
     a->status_text[0] = '\0';
     a->last_rx_us = now_us();

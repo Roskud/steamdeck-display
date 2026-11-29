@@ -4,8 +4,9 @@ Both the window and the command line drive this class and listen to its events; 
 no user interface of its own.
 
 Events passed to on_event(name, data):
-    state            {"state": idle|searching|connecting|starting|streaming, ...}
-    devices          {"devices": [Device, ...]}
+    state            {"state": idle|searching|connecting|starting|streaming, "link_mode": ..., ...}
+                     while streaming also "link": usb|wifi|ethernet|network and "address"
+    devices          {"devices": [Device, ...]}  (every Deck that answers, whatever the link mode)
     ffmpeg_ready     {"info": FFmpegInfo} / ffmpeg_missing {}
     log              {"level": "info"|"warn"|"error", "text": str}
     stats            {"fps", "mbit", "rtt_ms", "bitrate", "client": {...}}
@@ -21,7 +22,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from . import discovery
 from . import protocol as P
-from .discovery import Device, Scanner, link_rank, parse_address
+from .discovery import LINK_MODES, Device, Scanner, is_usb_address, link_allowed, parse_address
 from .displays import Display, choose_display, gpu_vendors, list_displays, test_display
 from .encoder import FFmpegInfo, find_ffmpeg, probe_ffmpeg
 from .i18n import tr
@@ -53,7 +54,9 @@ class HostService:
         self.display_override: Optional[Display] = None  # e.g. the test pattern, from the command line
 
         self._want_stream = bool(settings["auto_connect"])
-        self._direct: Optional[Tuple[str, int]] = None      # an address the user asked to connect to
+        self._direct: Optional[Tuple[str, int]] = None      # an address to connect to next
+        self._direct_by_user = False                         # ... typed in by the user (then the link mode is not applied)
+        self._manual_session = False
         self._selected_instance = ""                         # the device picked in the window
         self._suppressed: Dict[str, float] = {}              # instance/address -> until (monotonic), 0 = until Start
         self._retry_at = 0.0
@@ -86,7 +89,7 @@ class HostService:
             self._retry_at = 0.0
             target = parse_address(address)
             if target:
-                self._direct = target
+                self._direct, self._direct_by_user = target, True
         self._scanner.scan_now()
         self._wake.set()
 
@@ -109,6 +112,7 @@ class HostService:
         session = self.session
         if session is not None and restart_stream:
             session.update_config(self._session_config())
+        self._follow_link_mode()
         self._wake.set()
 
     def display_changed(self) -> None:
@@ -122,7 +126,20 @@ class HostService:
         return self._want_stream
 
     def devices(self) -> List[Device]:
-        return self._scanner.devices()
+        """Every Deck that answers, at its best address (see Device.addresses for all of them)."""
+        return self._scanner.known()
+
+    @property
+    def link_mode(self) -> str:
+        mode = self.settings["link_mode"]
+        return mode if mode in LINK_MODES else "auto"
+
+    def link_of_session(self) -> str:
+        """How the Deck being streamed to is connected: usb | wifi | ethernet | network | local ("" if none)."""
+        session = self.session
+        if session is None:
+            return ""
+        return session.client.link_kind if session.client else ("usb" if is_usb_address(session.address) else "network")
 
     def displays(self, refresh: bool = False) -> List[Display]:
         now = time.monotonic()
@@ -149,30 +166,46 @@ class HostService:
 
     def _set_state(self, state: str, **data) -> None:
         self.state = state
-        self._emit("state", state=state, **data)
+        self._emit("state", state=state, link_mode=self.link_mode, **data)
 
     def _devices_changed(self, devices: List[Device]) -> None:
         self._emit("devices", devices=devices)
-        self._prefer_cable(devices)
+        self._follow_link_mode()
         self._wake.set()
 
-    def _prefer_cable(self, devices: List[Device]) -> None:
-        """The Deck being streamed to over the network has been plugged in by cable: move the stream onto it."""
+    def _follow_link_mode(self) -> None:
+        """Keeps a running stream on the link the mode asks for.
+
+        "auto": a Deck streamed to over the network that gets plugged in by cable is moved onto
+        the cable. "usb" / "network": a stream on the other kind of link is moved, or stopped
+        until the Deck can be reached the chosen way. A connection to an address the user typed
+        in is left alone."""
         session = self.session
         client = session.client if session is not None else None
-        if client is None or not client.instance or link_rank(session.address) == 0:
+        if client is None or not client.instance or self._manual_session:
             return
-        for device in devices:
-            if device.instance == client.instance and link_rank(device.address) == 0:
-                self._log(tr("log_switch_to_cable"))
-                with self._lock:
-                    self._direct = (device.address, device.port)
-                session.stop("stopped")
-                return
+        mode = self.link_mode
+        on_cable = is_usb_address(session.address)
+        if on_cable if mode != "network" else not on_cable:
+            return                                      # already where it should be
+        target = next((d for d in self._scanner.devices(mode) if d.instance == client.instance), None)
+        if mode == "auto":
+            if target is None or not is_usb_address(target.address):
+                return                                  # no cable: the network is fine
+            self._log(tr("log_switch_to_cable"))
+        elif target is not None:
+            self._log(tr("log_switch_link") % tr("link_mode_" + mode))
+        else:
+            self._log(tr("log_link_unavailable") % tr("link_mode_" + mode), "warn")
+        with self._lock:
+            self._direct = (target.address, target.port) if target is not None else None
+            self._direct_by_user = False
+        session.stop("stopped")
 
     def _update_probe_targets(self) -> None:
-        # The cable's address is always asked: it answers the moment a Deck is plugged in.
-        targets = [(discovery.USB_LINK_ADDRESS, P.DEFAULT_PORT)]
+        self._scanner.link_mode = self.link_mode
+        # The cable's addresses are always asked: they answer the moment a Deck is plugged in.
+        targets = [(discovery.USB_LINK_ADDRESS, P.DEFAULT_PORT), (discovery.USB_LINK_FALLBACK, P.DEFAULT_PORT)]
         for key in ("manual_address", "last_address"):
             target = parse_address(self.settings[key])
             if target and target not in targets:
@@ -228,6 +261,8 @@ class HostService:
         """(address, port, instance) of the client to connect to now, if any."""
         with self._lock:
             direct, self._direct = self._direct, None
+            self._manual_session = bool(direct) and self._direct_by_user
+            self._direct_by_user = False
             want = self._want_stream
         if direct:
             return direct[0], direct[1], ""
@@ -261,6 +296,7 @@ class HostService:
             self._set_state("connecting", address=address)
             reason = session.run()
             self.session = None
+            self._manual_session = False
             self._scanner.interval = 1.5
             self._after_session(reason, address, instance or (session.client.instance if session.client else ""))
             self._scanner.scan_now()
@@ -286,13 +322,14 @@ class HostService:
             client = data["client"]
             self.settings.set("last_address", "%s:%d" % (client.address, self.session.port if self.session else P.DEFAULT_PORT))
             self._update_probe_targets()
-            self._log(tr("log_connected") % (client.name or client.address, client.model or "?",
-                                             client.width, client.height, client.refresh))
+            self._log(tr("log_connected") % (client.name or client.address, client.model or "?", client.width,
+                                             client.height, client.refresh, tr("link_" + client.link_kind)))
         elif event == "starting":
             self._set_state("starting", pipeline=data["pipeline"])
         elif event == "streaming":
             self.settings.set("preferred_pipeline", data["pipeline_key"])
-            self._set_state("streaming", **data)
+            self._set_state("streaming", link=self.link_of_session(),
+                            address=self.session.address if self.session else "", **data)
             self._log(tr("log_streaming") % (data["width"], data["height"], data["fps"],
                                              data["bitrate"] / 1e6, data["pipeline"]))
         elif event == "pipeline_failed":

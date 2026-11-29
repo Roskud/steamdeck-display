@@ -346,3 +346,135 @@ def test_service_moves_the_stream_onto_the_usb_cable(ffmpeg_info, tmp_path, monk
             assert [d.address for d in service.devices()] == ["127.0.0.2"]
         finally:
             service.shutdown()
+
+
+class Cable:
+    """Makes the stand-in client answer on the cable's address too, as a plugged-in Deck does."""
+
+    def __init__(self, service, client, address="127.0.0.2"):
+        self._service, self._client, self._address = service, client, address
+        self._plugged = threading.Event()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self):
+        while not self._stop.is_set():
+            if self._plugged.is_set():
+                self._service._scanner._merge([Device(address=self._address, port=self._client.port,
+                                                      instance=self._client.instance, name=self._client.name,
+                                                      state="idle", last_seen=time.monotonic())])
+            self._stop.wait(0.4)
+
+    def plug(self):
+        self._plugged.set()
+
+    def unplug(self):
+        """The cable is pulled: the address goes quiet and whatever ran over it breaks."""
+        self._plugged.clear()
+        with self._service._scanner._lock:
+            answers = self._service._scanner._seen.get(self._client.instance, {})
+            if self._address in answers:
+                answers[self._address].last_seen -= 60
+        if self._client.reached_at and self._client.reached_at[-1] == self._address and self._client._conn is not None:
+            self._client._conn.close()
+
+    def close(self):
+        self._stop.set()
+        self._thread.join(timeout=3)
+
+
+def _cabled_service(tmp_path, monkeypatch, events, client, **settings):
+    monkeypatch.setattr(discovery, "USB_LINK_ADDRESS", "127.0.0.2")
+    service = _service(tmp_path, events, manual_address="127.0.0.1:%d" % client.udp_port, **settings)
+    return service, Cable(service, client)
+
+
+def test_cable_only_mode_waits_for_the_cable(ffmpeg_info, tmp_path, monkeypatch):
+    events = Events()
+    with FakeClient(bind="0.0.0.0") as client:
+        service, cable = _cabled_service(tmp_path, monkeypatch, events, client, link_mode="usb")
+        service.start()
+        try:
+            assert client.wait_for(lambda: client.probes >= 2, 20)
+            time.sleep(3.0)
+            assert client.connections == 0, "the Deck is on the network only: cable-only mode must not use that"
+            assert service.state == "searching" and [d.address for d in service.devices()] == ["127.0.0.1"]
+
+            cable.plug()
+            assert client.wait_frames(3, 40), "plugging the cable in did not start the stream: %s" % events.names()
+            assert client.reached_at == ["127.0.0.2"]
+            assert events.last("state")["link"] == "usb"
+
+            cable.unplug()                                # the stream breaks; the network must not take over
+            assert client.wait_for(lambda: client._conn is None, 20)
+            time.sleep(6.0)
+            assert client.connections == 1, "cable-only mode fell back to the network"
+            cable.plug()
+            assert client.wait_for(lambda: client.connections == 2, 30) and client.reached_at[-1] == "127.0.0.2"
+        finally:
+            cable.close()
+            service.shutdown()
+
+
+def test_network_only_mode_ignores_the_cable(ffmpeg_info, tmp_path, monkeypatch):
+    events = Events()
+    with FakeClient(bind="0.0.0.0") as client:
+        service, cable = _cabled_service(tmp_path, monkeypatch, events, client, link_mode="network")
+        cable.plug()
+        service.start()
+        try:
+            assert client.wait_frames(3, 40)
+            time.sleep(3.0)
+            assert client.reached_at == ["127.0.0.1"], "network-only mode used the cable"
+            assert events.last("state")["link"] in ("network", "local")
+            device, = service.devices()
+            assert device.on_cable and device.on_network, "the window still shows that the cable is there"
+        finally:
+            cable.close()
+            service.shutdown()
+
+
+def test_changing_the_link_mode_moves_a_running_stream(ffmpeg_info, tmp_path, monkeypatch):
+    events = Events()
+    with FakeClient(bind="0.0.0.0") as client:
+        service, cable = _cabled_service(tmp_path, monkeypatch, events, client)
+        cable.plug()
+        service.start()
+        try:
+            assert client.wait_frames(3, 40)
+            assert client.reached_at == ["127.0.0.2"], "automatic mode takes the cable when it is there"
+
+            service.settings.set("link_mode", "network")
+            service.settings_changed(restart_stream=False)
+            assert client.wait_for(lambda: client.connections == 2, 30), "the stream was not moved to the network"
+            assert client.reached_at[-1] == "127.0.0.1"
+            assert client.wait_frames(len(client.frames) + 3, 40)
+
+            service.settings.set("link_mode", "usb")
+            service.settings_changed(restart_stream=False)
+            assert client.wait_for(lambda: client.connections == 3, 30), "the stream was not moved to the cable"
+            assert client.reached_at[-1] == "127.0.0.2"
+
+            service.settings.set("link_mode", "auto")     # nothing to do: the cable is the best link anyway
+            service.settings_changed(restart_stream=False)
+            time.sleep(3.0)
+            assert client.connections == 3
+        finally:
+            cable.close()
+            service.shutdown()
+
+
+def test_an_address_typed_by_the_user_overrides_the_link_mode(ffmpeg_info, tmp_path, monkeypatch):
+    events = Events()
+    with FakeClient(bind="0.0.0.0") as client:
+        service, cable = _cabled_service(tmp_path, monkeypatch, events, client, link_mode="usb", auto_connect=False)
+        service.start()
+        try:
+            service.request_start("127.0.0.1:%d" % client.port)
+            assert client.wait_frames(3, 40)
+            time.sleep(3.0)
+            assert client.connections == 1 and client.reached_at == ["127.0.0.1"], "an explicit address is respected"
+        finally:
+            cable.close()
+            service.shutdown()

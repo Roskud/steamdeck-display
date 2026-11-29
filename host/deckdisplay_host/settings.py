@@ -14,6 +14,7 @@ DEFAULTS: Dict[str, Any] = {
     "language": "auto",          # auto | ru | en
     "auto_connect": True,        # start streaming as soon as a Deck shows up
     "manual_address": "",        # optional "ip[:port]" that is always probed
+    "link_mode": "auto",         # auto (the USB cable when plugged in) | usb (only the cable) | network (only Wi-Fi/LAN)
     "last_address": "",
     "display": "",               # Display.key() of the chosen screen; "" = pick automatically
     "fps": 0,                    # 0 = automatic

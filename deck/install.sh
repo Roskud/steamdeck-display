@@ -108,6 +108,14 @@ if command -v steamos-add-to-steam >/dev/null 2>&1 && pgrep -x steam >/dev/null 
 fi
 
 # ---- the USB cable link (optional, needs root) ---------------------------------------------
+# Already set up by an earlier version: its service runs a root-owned copy of the script,
+# which has to be replaced together with the rest - and it keeps the kind of adapter chosen.
+USB_UNIT="${DECKDISPLAY_SYSROOT:-}/etc/systemd/system/deckdisplay-usb.service"
+USB_OPTION=""
+if [ -f "$USB_UNIT" ]; then
+    [ "$USB" = ask ] && USB=yes
+    grep -qs 'DECKDISPLAY_USB_FUNCTION=ncm' "$USB_UNIT" && USB_OPTION=--ncm
+fi
 if [ "$USB" = ask ]; then
     USB=no
     # Ask on the terminal itself: stdin is the script when it is piped in from curl.
@@ -129,7 +137,7 @@ if [ "$USB" = yes ]; then
     else
         say "$(t "Setting up the USB cable link (sudo will ask for your password)..." \
                  "Настраиваю подключение по USB-кабелю (sudo спросит пароль)...")"
-        if sudo "$PREFIX/usb-gadget.sh" install; then
+        if sudo "$PREFIX/usb-gadget.sh" install $USB_OPTION; then
             USB_DONE=1
         else
             warn "$(t "The USB link could not be set up. Try again later with:" "Не удалось настроить USB-связь. Повторить позже:")  sudo $PREFIX/usb-gadget.sh install"

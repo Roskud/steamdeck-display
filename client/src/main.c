@@ -51,7 +51,7 @@ static bool g_dirty = true;
 static struct {
     int conn_state;
     bool had_connection, clock_valid, format_error;
-    char host_name[64], status_state[24], status_text[256], encoder[48], decoder[24];
+    char host_name[64], status_state[24], status_text[256], encoder[48], decoder[24], link[12];
     int video_w, video_h, video_fps;
     int64_t clock_offset_us;
     uint32_t rtt_us;
@@ -68,8 +68,12 @@ static struct {
     char addresses[256];
     int address_count, usb_state;
     uint64_t addresses_at;
+    bool was_streaming;
+    uint64_t link_note_until; /* how long the "connected over ..." note stays on top of the picture */
     const char *fatal;
 } U;
+
+static const char *link_label(void);
 
 static Finger g_fingers[10];
 static bool g_mouse_down[6];
@@ -586,7 +590,10 @@ static void draw_waiting(uint64_t now) {
             gfx_text(g, FONT_SMALL, (UI_W - widest) / 2.0f, 432 + (float)i * 40, COL_DIM, tr(hints[i]));
         }
     } else {
+        size_t used;
         snprintf(line, sizeof(line), tr(STR_CONNECTED_TO), S.host_name[0] ? S.host_name : "PC");
+        used = strlen(line);
+        snprintf(line + used, sizeof(line) - used, "  ·  %s", link_label());
         gfx_fit_text(FONT_BODY, line, UI_W - 160, fitted, sizeof(fitted));
         gfx_text_centered(g, FONT_BODY, UI_W / 2.0f, y, COL_TEXT, fitted);
         const char *second = S.format_error ? tr(STR_UNSUPPORTED) : (S.status_text[0] ? S.status_text : tr(STR_STARTING));
@@ -629,16 +636,31 @@ static void draw_waiting(uint64_t now) {
     gfx_text(g, FONT_SMALL, UI_W - 28 - gfx_text_width(FONT_SMALL, line), UI_H - 44, COL_FAINT, line);
 }
 
+/* The link the PC is connected over, in the interface language. */
+static const char *link_label(void) {
+    if (strcmp(S.link, "usb") == 0) {
+        return tr(STR_LINK_USB);
+    }
+    if (strcmp(S.link, "wifi") == 0) {
+        return tr(STR_LINK_WIFI);
+    }
+    if (strcmp(S.link, "ethernet") == 0) {
+        return tr(STR_LINK_ETHERNET);
+    }
+    return tr(STR_LINK_OTHER);
+}
+
 static void draw_stats(void) {
     Gfx *g = &g_gfx;
     char l1[256], l2[256];
     snprintf(l1, sizeof(l1), "%.0f %s  ·  %.1f %s  ·  %d×%d  ·  %s → %s", U.fps, tr(STR_FPS), U.mbit, tr(STR_MBIT),
              S.video_w, S.video_h, S.encoder[0] ? S.encoder : "?", S.decoder[0] ? S.decoder : "?");
     if (S.clock_valid) {
-        snprintf(l2, sizeof(l2), "%s %.0f %s  ·  %s %.1f %s  ·  %s %.1f %s", tr(STR_LATENCY), U.latency_ms, tr(STR_MS),
-                 tr(STR_NETWORK), S.rtt_us / 1000.0, tr(STR_MS), tr(STR_DECODE), U.decode_ms, tr(STR_MS));
+        snprintf(l2, sizeof(l2), "%s  ·  %s %.0f %s  ·  %s %.1f %s  ·  %s %.1f %s", link_label(), tr(STR_LATENCY),
+                 U.latency_ms, tr(STR_MS), tr(STR_NETWORK), S.rtt_us / 1000.0, tr(STR_MS), tr(STR_DECODE), U.decode_ms,
+                 tr(STR_MS));
     } else {
-        snprintf(l2, sizeof(l2), "%s %.1f %s", tr(STR_DECODE), U.decode_ms, tr(STR_MS));
+        snprintf(l2, sizeof(l2), "%s  ·  %s %.1f %s", link_label(), tr(STR_DECODE), U.decode_ms, tr(STR_MS));
     }
     if (S.decoder_queue > 0) {
         /* Normally absent: the decoder returns every frame at once. If it holds some back,
@@ -699,6 +721,11 @@ static void draw(uint64_t now) {
             draw_badge(tr(STR_NO_SIGNAL), COL_WARN);
         } else if (U.show_stats) {
             draw_stats();
+        } else if (now < U.link_note_until) {
+            /* For a few seconds after the picture appears: which PC, and over which link. */
+            char note[160];
+            snprintf(note, sizeof(note), "%s  ·  %s", S.host_name[0] ? S.host_name : "PC", link_label());
+            draw_badge(note, COL_ACCENT);
         }
     } else {
         draw_waiting(now);
@@ -974,6 +1001,7 @@ int main(int argc, char **argv) {
         S.video_h = g_app.video_h;
         S.video_fps = g_app.video_fps;
         memcpy(S.host_name, g_app.host_name, sizeof(S.host_name));
+        memcpy(S.link, g_app.link, sizeof(S.link));
         memcpy(S.status_state, g_app.status_state, sizeof(S.status_state));
         memcpy(S.status_text, g_app.status_text, sizeof(S.status_text));
         memcpy(S.encoder, g_app.encoder_name, sizeof(S.encoder));
@@ -985,6 +1013,7 @@ int main(int argc, char **argv) {
 
         if (S.conn_state != prev_state) {
             if (S.conn_state != CONN_STREAMING) {
+                U.was_streaming = false;
                 gfx_drop_video(&g_gfx);
                 memset(g_fingers, 0, sizeof(g_fingers));
                 memset(g_mouse_down, 0, sizeof(g_mouse_down));
@@ -998,6 +1027,11 @@ int main(int argc, char **argv) {
         }
         if (frame) {
             if (S.conn_state == CONN_STREAMING && gfx_upload_frame(&g_gfx, frame) == 0) {
+                if (!U.was_streaming) {
+                    U.was_streaming = true;
+                    U.link_note_until = now + 5000000ull; /* the picture has just appeared */
+                    LOGI("picture from \"%s\" over %s", S.host_name, S.link);
+                }
                 U.rendered++;
                 if (S.clock_valid) {
                     int64_t lat = (int64_t)now - ((int64_t)frame_host_us + S.clock_offset_us);

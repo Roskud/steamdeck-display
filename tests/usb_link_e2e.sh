@@ -16,6 +16,7 @@
 #   - the kernel accepts the gadget and the PC side enumerates a network adapter;
 #   - the device answers the questions Windows asks to pick its driver without a prompt;
 #   - DHCP hands the PC its address, asked the way Windows asks and the way others do;
+#   - "status", run without root as the owner of a Deck runs it, tells what is going on;
 #   - the DeckDisplay host, in the PC's namespace, finds the client on its own and streams;
 #   - the link comes back by itself after the port stopped being a USB device for a while
 #     (as it does when a dock was used in between) and the cable is plugged in again.
@@ -35,7 +36,7 @@ STATE=/run/deckdisplay/state
 NS=ddpc
 FRAMES="${USB_E2E_FRAMES:-60}"
 SUPERVISOR_PID="" USBIPD_PID="" CLIENT_PID="" XVFB_PID="" PC_IF="" PC_DRIVER="" CABLE="" UDC="" UDC_DRIVER="" TAG=""
-ROLE_CHANGE=""
+ROLE_CHANGE="" USER_COPY=""
 
 skip() {
     echo "::warning::USB link test skipped: $*"
@@ -142,8 +143,24 @@ wait_state() { # regex [tries of 0.25 s]
     return 1
 }
 
+# "status" the way the owner of a Deck runs it: as an ordinary user, from a copy of the
+# script that is not the service's own.
+status_as_user() {
+    if [ -z "$USER_COPY" ]; then
+        USER_COPY="$(mktemp -d)"
+        cp "$GADGET_SCRIPT" "$ROOT/deck/dhcp-mini.py" "$USER_COPY/"
+        chmod -R a+rX "$USER_COPY"
+    fi
+    if command -v setpriv >/dev/null 2>&1; then
+        setpriv --reuid=65534 --regid=65534 --clear-groups "$USER_COPY/usb-gadget.sh" status
+    else
+        "$USER_COPY/usb-gadget.sh" status
+    fi
+}
+
 cleanup() {
     set +e
+    [ -n "$USER_COPY" ] && rm -rf "$USER_COPY"
     [ -n "$CLIENT_PID" ] && kill "$CLIENT_PID" 2>/dev/null
     [ -n "$XVFB_PID" ] && kill "$XVFB_PID" 2>/dev/null
     ip netns del "$NS" 2>/dev/null
@@ -205,6 +222,10 @@ pc_gets_address() {
             "address=10.77.77.1 netmask=255.255.255.252 router=- dns=- server=10.77.77.2"*) ;;
             *) fail "[$TAG] unexpected lease: $lease (wanted 10.77.77.1/30 with no router and no DNS)" ;;
         esac
+        case "$lease" in
+            *" from=10.77.77.2") ;;
+            *) fail "[$TAG] the DHCP answer does not come from the Deck's main address: $lease" ;;
+        esac
     done
     ip netns exec "$NS" ip addr replace 10.77.77.1/30 dev "$PC_IF"
     ip netns exec "$NS" ping -c 3 -W 2 -q 10.77.77.2 >/dev/null || fail "[$TAG] the PC cannot reach the Deck over the link"
@@ -240,6 +261,19 @@ link_up() { # dhcp function-asked-for function-expected
 
     pc_gets_address
     ok "[$TAG] DHCP gives the PC 10.77.77.1/30 with no router or DNS, and the two reach each other"
+
+    status="$(status_as_user)" || fail "[$TAG] status does not work for an ordinary user"
+    case "$status" in
+        *"DHCP      : running"*"gives the PC 10.77.77.1 - taken by "*) ;;
+        *) fail "[$TAG] status, run by an ordinary user, does not show the DHCP server and who took the address:
+$status" ;;
+    esac
+    case "$status" in
+        *"PC        : talking to the Deck from 10.77.77.1"*) ;;
+        *) fail "[$TAG] status does not show where the PC talks from:
+$status" ;;
+    esac
+    ok "[$TAG] status, run without root, shows the DHCP server, who took the address and that the PC is talking"
 }
 
 # The port stops being a USB device and becomes one again - what happens on a Steam Deck
@@ -319,6 +353,9 @@ CLIENT_PID=""
 grep -q "incoming connection from 10.77.77.1" "$OUT/client.log" || fail "the connection did not come through the USB link"
 ok "the host found the client by itself and connected from 10.77.77.1 (through the USB adapter)"
 grep -q '"streamed": true' "$OUT/host.out" || fail "the host reports no stream"
+grep -q '"link": "usb"' "$OUT/host.out" || fail "the client did not tell the host that this is the USB cable"
+grep -q 'picture from .* over usb' "$OUT/client.log" || fail "the client does not know it is on the USB cable"
+ok "both sides know the connection is the USB cable (shown on the PC and on the Deck)"
 grep -q '"ended": "client_quit"' "$OUT/host.out" || fail "the session did not end with the client's goodbye"
 rendered="$(sed -n 's/^RESULT rendered=\([0-9]*\).*/\1/p' "$OUT/client.out")"
 [ "${rendered:-0}" -ge "$FRAMES" ] || fail "the client rendered only ${rendered:-0} frames"

@@ -13,7 +13,7 @@ import socket
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Dict, List, Optional, Tuple
 
 from . import protocol as P
@@ -21,7 +21,15 @@ from . import protocol as P
 log = logging.getLogger("deckdisplay.discovery")
 
 DEVICE_TTL = 6.0  # seconds without an answer before a device is forgotten
-USB_LINK_ADDRESS = "10.77.77.2"  # where a Deck plugged in by USB cable answers (deck/usb-gadget.sh)
+# Where a Deck plugged in by USB cable answers (deck/usb-gadget.sh): the address it hands the
+# PC a neighbour for, and the self-assigned one that works when the PC got nothing from DHCP.
+USB_LINK_ADDRESS = "10.77.77.2"
+USB_LINK_FALLBACK = "169.254.77.2"
+LINK_MODES = ("auto", "usb", "network")  # which link to stream over: the cable if there, only the cable, only the network
+
+
+def is_usb_address(address: str) -> bool:
+    return address in (USB_LINK_ADDRESS, USB_LINK_FALLBACK)
 
 
 def link_rank(address: str) -> int:
@@ -29,7 +37,16 @@ def link_rank(address: str) -> int:
 
     A Deck that is on Wi-Fi and also plugged in by cable answers on both; the cable is
     the link to use."""
-    return 0 if address == USB_LINK_ADDRESS else 1
+    return 0 if is_usb_address(address) else 1
+
+
+def link_allowed(address: str, mode: str) -> bool:
+    """May a stream use this address under the chosen link mode?"""
+    if mode == "usb":
+        return is_usb_address(address)
+    if mode == "network":
+        return not is_usb_address(address)
+    return True
 
 
 @dataclass
@@ -45,13 +62,26 @@ class Device:
     height: int = 0
     refresh: int = 0
     last_seen: float = 0.0
+    addresses: Tuple[str, ...] = ()  # every address this client currently answers on, the cable's first
 
     @property
-    def label(self) -> str:
+    def title(self) -> str:
         title = self.name or self.address
         if self.model and self.model not in title:
             title = "%s (%s)" % (title, self.model)
-        return "%s - %s%s" % (title, self.address, ", USB" if link_rank(self.address) == 0 else "")
+        return title
+
+    @property
+    def label(self) -> str:
+        return "%s - %s%s" % (self.title, self.address, ", USB" if is_usb_address(self.address) else "")
+
+    @property
+    def on_cable(self) -> bool:
+        return any(is_usb_address(a) for a in self.addresses or (self.address,))
+
+    @property
+    def on_network(self) -> bool:
+        return any(not is_usb_address(a) for a in self.addresses or (self.address,))
 
 
 def local_ipv4() -> List[Tuple[str, Optional[str]]]:
@@ -155,7 +185,7 @@ def probe_once(extra_targets: List[Tuple[str, int]] = (), port: int = P.DEFAULT_
             except OSError:
                 pass  # interface going away, host unreachable, ... - simply not found this round
 
-    devices: Dict[str, Device] = {}
+    devices: Dict[Tuple[str, str], Device] = {}
     deadline = time.monotonic() + wait
     try:
         while sockets:
@@ -173,10 +203,8 @@ def probe_once(extra_targets: List[Tuple[str, int]] = (), port: int = P.DEFAULT_
                     continue
                 device = _parse_reply(data, sender)
                 if device is not None:
-                    key = device.instance or device.address
-                    # one client, several addresses: the best link, else the quickest answer
-                    if key not in devices or link_rank(device.address) < link_rank(devices[key].address):
-                        devices[key] = device
+                    # one client may answer on several of its addresses: all of them are kept
+                    devices[(device.instance or device.address, device.address)] = device
     finally:
         for s in sockets:
             s.close()
@@ -188,7 +216,9 @@ class Scanner:
 
     def __init__(self, on_change: Optional[Callable[[List[Device]], None]] = None) -> None:
         self._on_change = on_change
-        self._devices: Dict[str, Device] = {}
+        self._seen: Dict[str, Dict[str, Device]] = {}  # client (its instance id) -> address -> newest answer
+        self._network: Dict[str, str] = {}              # client -> the network address in use for it
+        self.link_mode = "auto"
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._kick = threading.Event()
@@ -212,9 +242,37 @@ class Scanner:
     def scan_now(self) -> None:
         self._kick.set()
 
-    def devices(self) -> List[Device]:
+    def devices(self, mode: Optional[str] = None) -> List[Device]:
+        """One entry per client, at the address to stream to under the link mode; clients that
+        cannot be reached that way (no cable in "usb" mode, only the cable in "network" mode)
+        are left out."""
         with self._lock:
-            return sorted(self._devices.values(), key=lambda d: (d.name, d.address))
+            picked = [self._pick(key, mode or self.link_mode) for key in self._seen]
+        return sorted((d for d in picked if d is not None), key=lambda d: (d.name, d.address))
+
+    def known(self) -> List[Device]:
+        """One entry per client whatever the link mode - what there is to show."""
+        with self._lock:
+            picked = [self._pick(key, "auto") for key in self._seen]
+        return sorted((d for d in picked if d is not None), key=lambda d: (d.name, d.address))
+
+    def _pick(self, key: str, mode: str) -> Optional[Device]:
+        answers = self._seen.get(key) or {}
+        cable = sorted((a for a in answers if is_usb_address(a)), key=lambda a: a != USB_LINK_ADDRESS)
+        network = [a for a in answers if not is_usb_address(a)]
+        if network:
+            # Stay with the network address in use: no hopping between Wi-Fi and a dock's Ethernet.
+            current = self._network.get(key)
+            if current not in network:
+                current = self._network[key] = network[0]
+            network = [current] + [a for a in network if a != current]
+        if mode != "network" and cable:
+            address = cable[0]
+        elif mode != "usb" and network:
+            address = network[0]
+        else:
+            return None
+        return replace(answers[address], addresses=tuple(cable + network))
 
     def _run(self) -> None:
         while not self._stop.is_set():
@@ -228,24 +286,31 @@ class Scanner:
             self._kick.wait(self.interval)
             self._kick.clear()
 
+    def _view(self) -> list:
+        """What listeners care about: who is there, on which addresses, in which state."""
+        view = []
+        for key in sorted(self._seen):
+            device = self._pick(key, "auto")
+            if device is not None:
+                view.append((key, device.addresses, device.state, device.name))
+        return view
+
     def _merge(self, found: List[Device]) -> None:
         now = time.monotonic()
         with self._lock:
-            before = {k: (d.address, d.state, d.name) for k, d in self._devices.items()}
+            before = self._view()
             for device in found:
-                key = device.instance or device.address
-                known = self._devices.get(key)
-                # A client answering on another of its addresses does not displace the one in
-                # use - unless the new link is better, or the known address has gone quiet.
-                if (known is not None and known.address != device.address and now - known.last_seen < DEVICE_TTL
-                        and link_rank(known.address) <= link_rank(device.address)):
-                    continue
-                self._devices[key] = device
-            for key in [k for k, d in self._devices.items() if now - d.last_seen > DEVICE_TTL]:
-                del self._devices[key]
-            after = {k: (d.address, d.state, d.name) for k, d in self._devices.items()}
+                self._seen.setdefault(device.instance or device.address, {})[device.address] = device
+            for key in list(self._seen):
+                answers = self._seen[key]
+                for address in [a for a, d in answers.items() if now - d.last_seen > DEVICE_TTL]:
+                    del answers[address]       # e.g. the cable was unplugged: that address went quiet
+                if not answers:
+                    del self._seen[key]
+                    self._network.pop(key, None)
+            after = self._view()
         if before != after and self._on_change:
-            self._on_change(self.devices())
+            self._on_change(self.known())
 
 
 if __name__ == "__main__":  # manual check: python -m deckdisplay_host.discovery

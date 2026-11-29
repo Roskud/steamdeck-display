@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -91,6 +92,9 @@ int util_local_addresses(char *out, size_t size) {
         }
         char ip[INET_ADDRSTRLEN];
         struct sockaddr_in *sin = (struct sockaddr_in *)it->ifa_addr;
+        if ((ntohl(sin->sin_addr.s_addr) >> 16) == 0xA9FE) {
+            continue; /* 169.254.x.x: the cable link's self-assigned spare, nothing a person would type */
+        }
         if (!inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip))) {
             continue;
         }
@@ -104,6 +108,56 @@ int util_local_addresses(char *out, size_t size) {
     }
     freeifaddrs(list);
     return count;
+}
+
+static bool file_contains(const char *path, const char *needle) {
+    char text[512];
+    FILE *f = fopen(path, "r");
+    if (!f) {
+        return false;
+    }
+    size_t len = fread(text, 1, sizeof(text) - 1, f);
+    fclose(f);
+    text[len] = '\0';
+    return strstr(text, needle) != NULL;
+}
+
+void util_link_of_socket(int fd, char *kind, size_t size) {
+    struct sockaddr_in local;
+    socklen_t len = sizeof(local);
+    snprintf(kind, size, "ethernet");
+    if (getsockname(fd, (struct sockaddr *)&local, &len) != 0 || local.sin_family != AF_INET) {
+        return;
+    }
+    uint32_t address = ntohl(local.sin_addr.s_addr);
+    if ((address >> 24) == 127) {
+        snprintf(kind, size, "local");
+        return;
+    }
+    /* 10.77.77.2 and 169.254.77.2 are the addresses usb-gadget.sh gives the cable link. */
+    bool cable_address = address == 0x0A4D4D02u || address == 0xA9FE4D02u;
+    char name[IFNAMSIZ] = "";
+    struct ifaddrs *list = NULL;
+    if (getifaddrs(&list) == 0) {
+        for (struct ifaddrs *it = list; it; it = it->ifa_next) {
+            if (it->ifa_addr && it->ifa_addr->sa_family == AF_INET &&
+                ((struct sockaddr_in *)it->ifa_addr)->sin_addr.s_addr == local.sin_addr.s_addr) {
+                snprintf(name, sizeof(name), "%s", it->ifa_name);
+                break;
+            }
+        }
+        freeifaddrs(list);
+    }
+    char path[128];
+    snprintf(path, sizeof(path), "/sys/class/net/%s/uevent", name);
+    if (cable_address || (name[0] && file_contains(path, "DEVTYPE=gadget"))) {
+        snprintf(kind, size, "usb");
+        return;
+    }
+    snprintf(path, sizeof(path), "/sys/class/net/%s/wireless", name);
+    if (name[0] && (access(path, F_OK) == 0 || file_contains("/proc/net/wireless", name))) {
+        snprintf(kind, size, "wifi");
+    }
 }
 
 void util_random_hex(char *out, size_t size) {
@@ -224,6 +278,10 @@ static const char *const strings[STR_COUNT][2] = {
     [STR_USB_CONNECTED] = {"USB cable: connected to the PC", "USB-кабель: подключён к ПК"},
     [STR_USB_FAILED] = {"USB cable: the system did not start the USB link (see: usb-gadget.sh status)",
                         "USB-кабель: система не запустила USB-связь (см. usb-gadget.sh status)"},
+    [STR_LINK_USB] = {"USB cable", "кабель USB"},
+    [STR_LINK_WIFI] = {"Wi-Fi", "Wi-Fi"},
+    [STR_LINK_ETHERNET] = {"Ethernet", "Ethernet"},
+    [STR_LINK_OTHER] = {"network", "сеть"},
 };
 
 const char *tr(int id) {

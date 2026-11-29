@@ -6,8 +6,10 @@ It installs DeckDisplay silently, the way a person does with the default choices
 checks what matters afterwards: the program is in place with its shortcuts, the virtual
 display driver is installed without any prompt, Windows shows one more monitor in the
 Steam Deck's 1280x800, the installed program recognises it as virtual and streams it to a
-client. Installing a second time must be harmless. Finally it uninstalls and checks that
-everything it added - the driver included - is gone again.
+client. Installing a second time must be harmless. Then it uninstalls and checks that
+everything it added - the driver included - is gone again. Finally the copy of the program
+that is not installed (the one in the release archive) installs and removes the virtual
+display by itself, the way its button in the window does.
 """
 import os
 import re
@@ -56,6 +58,33 @@ def displays(exe, work):
     out = os.path.join(work, "displays-%d.txt" % int(time.time() * 1000))
     subprocess.run([exe, "--list-displays", "--log-file", out], timeout=120)
     return [line for line in read(out).splitlines() if re.match(r"\d+: \S+ +\d+x\d+ @ ", line)]
+
+
+def offered_modes(device):
+    """Every (width, height, refresh rate) Windows offers for a display such as \\\\.\\DISPLAY2."""
+    import ctypes
+    from deckdisplay_host import winapi
+    modes, index = set(), 0
+    mode = winapi.DEVMODEW()
+    mode.dmSize = ctypes.sizeof(winapi.DEVMODEW)
+    while winapi.user32.EnumDisplaySettingsW(device, index, ctypes.byref(mode)):
+        modes.add((mode.dmPelsWidth, mode.dmPelsHeight, mode.dmDisplayFrequency))
+        index += 1
+    return modes
+
+
+def press_button(exe, action, log_file):
+    """What the button in the program's window does: the program starts an elevated copy of itself."""
+    saved = sys.executable, getattr(sys, "frozen", None)
+    sys.executable, sys.frozen = exe, True      # as inside the built program
+    try:
+        return vdisplay.run_elevated(action, log_file)
+    finally:
+        sys.executable = saved[0]
+        if saved[1] is None:
+            del sys.frozen
+        else:
+            sys.frozen = saved[1]
 
 
 def wait_for(predicate, seconds):
@@ -132,6 +161,10 @@ def main():
         check(len(lines) >= 2 and "[primary]" not in virtual[0], "it extends the desktop instead of replacing the main screen")
         device = virtual[0].split()[1]
         before = len(lines)
+        modes = offered_modes(device)
+        print("modes of %s: %s" % (device, " ".join("%dx%d@%d" % m for m in sorted(modes))))
+        check((1280, 800, 60) in modes and (1280, 800, 90) in modes,
+              "Windows offers 1280x800 at 60 and at 90 Hz on it (the LCD and the OLED Steam Deck)")
 
         stream_virtual_display(exe, work, device)
 
@@ -160,6 +193,23 @@ def main():
         remaining = wait_for(lambda: [d for d in list_displays() if d.virtual] == [] and list_displays(), 30)
         check(remaining and len(remaining) == before - 1 and not any(d.virtual for d in remaining),
               "Windows is back to the monitors it had before")
+
+        # ---- without the installer: the program from the archive and its own button ---------------
+        portable = os.path.join(ROOT, "host", "dist", "DeckDisplay", "DeckDisplay.exe")
+        check(os.path.isfile(portable), "the copy that goes into the archive is there (%s)" % portable)
+        button_log = os.path.join(work, "button.log")
+        result = press_button(portable, "install", button_log)
+        print(read(button_log))
+        check(result == "installed", "the program installs the virtual display by itself (%s)" % result)
+        check(vdisplay.driver_installed() and vdisplay.installed_by_us(), "Windows knows the device again")
+        back = wait_for(lambda: [d for d in list_displays() if d.virtual], 60)
+        check(back and len(back) == 1 and (back[0].width, back[0].height) == (1280, 800),
+              "the virtual monitor appears in 1280x800 this way too")
+        result = press_button(portable, "remove", button_log)
+        check(result == "removed", "the program removes it again (%s)" % result)
+        check(wait_for(lambda: not vdisplay.driver_installed(), 30) and not os.path.exists(vdisplay.VDD_CONFIG),
+              "and nothing of it is left")
+        check(wait_for(lambda: not [d for d in list_displays() if d.virtual], 30), "the monitor is gone again")
     print("RESULT PASS")
 
 

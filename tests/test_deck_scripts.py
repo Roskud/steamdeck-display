@@ -49,6 +49,21 @@ def test_dhcp_offers_and_acknowledges_the_single_address():
     assert _options(ack)[53] == bytes([dhcp.ACK]) and ack[16:20] == socket.inet_aton(CLIENT)
 
 
+def test_dhcp_reports_who_took_the_address():
+    """One line per granted lease, which `usb-gadget.sh status` shows to the user."""
+    dhcp = _load_dhcp()
+    wanted = bytes([50, 4]) + socket.inet_aton(CLIENT) + bytes([54, 4]) + socket.inet_aton(SERVER)
+    named = _request(dhcp.REQUEST, options=wanted + bytes([12, 12]) + b"DESKTOP-GAME")
+    ack = dhcp.build_reply(named, SERVER, CLIENT, MASK)
+    assert dhcp.lease_line(named, ack, CLIENT) == "lease %s 02:11:22:33:44:55 DESKTOP-GAME" % CLIENT
+    nameless = _request(dhcp.REQUEST, options=wanted)
+    assert dhcp.lease_line(nameless, dhcp.build_reply(nameless, SERVER, CLIENT, MASK), CLIENT).endswith(" *")
+    discover = _request(dhcp.DISCOVER)
+    assert dhcp.lease_line(discover, dhcp.build_reply(discover, SERVER, CLIENT, MASK), CLIENT) == "", "an offer is no lease yet"
+    odd = _request(dhcp.REQUEST, options=wanted + bytes([12, 9]) + b"bad name\n")
+    assert dhcp.lease_line(odd, dhcp.build_reply(odd, SERVER, CLIENT, MASK), CLIENT).split()[-1] == "badname"
+
+
 def test_dhcp_refuses_other_addresses_and_ignores_noise():
     dhcp = _load_dhcp()
     other = bytes([50, 4]) + socket.inet_aton("192.168.1.77")
@@ -115,3 +130,25 @@ def test_installer_installs_into_the_home_directory_and_uninstalls(tmp_path):
     gone = subprocess.run(["bash", str(prefix / "uninstall.sh")], env=env, capture_output=True, text=True)
     assert gone.returncode == 0, gone.stdout + gone.stderr
     assert not prefix.exists() and not (home / "Desktop/DeckDisplay.desktop").exists()
+
+    # An update over an installation that has the USB link: its service runs a root-owned
+    # copy of the script, so the installer brings that up to date too, without being asked
+    # to and without changing the kind of adapter that was chosen.
+    sysroot = tmp_path / "sysroot"
+    unit = sysroot / "etc/systemd/system/deckdisplay-usb.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\nEnvironment=DECKDISPLAY_USB_FUNCTION=ncm\nExecStart=/etc/deckdisplay/usb-gadget.sh run\n")
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "sudo").write_text('#!/bin/sh\necho "$@" >> "%s"\nexec "$@"\n' % (tmp_path / "sudo.log"))
+    (tools / "sudo").chmod(0o755)
+    env.update(PATH="%s:/usr/bin:/bin" % tools, DECKDISPLAY_SYSROOT=str(sysroot))
+    again = subprocess.run(["bash", str(package / "install.sh")], env=env, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, start_new_session=True, timeout=60)
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert (tmp_path / "sudo.log").read_text().split() == [str(prefix / "usb-gadget.sh"), "install", "--ncm"]
+    assert "DECKDISPLAY_USB_FUNCTION=ncm" in unit.read_text() and os.access(sysroot / "etc/deckdisplay/usb-gadget.sh", os.X_OK)
+
+    refused = subprocess.run(["bash", str(package / "install.sh"), "--no-usb"], env=env, capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL, start_new_session=True, timeout=60)
+    assert refused.returncode == 0 and len((tmp_path / "sudo.log").read_text().splitlines()) == 1, "--no-usb must be respected"

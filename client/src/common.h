@@ -30,6 +30,10 @@ void util_random_hex(char *out, size_t size);
 /* State of the optional USB cable link, as published by deck/usb-gadget.sh. */
 enum { USB_NOT_SET_UP = 0, USB_NO_CONTROLLER, USB_HOST, USB_READY, USB_CONNECTED, USB_FAILED };
 int util_usb_link_state(void);
+
+/* Which link the connection on socket `fd` arrived over: "usb" (the cable link set up by
+ * deck/usb-gadget.sh), "wifi", "ethernet" or "local" (this machine itself). */
+void util_link_of_socket(int fd, char *kind, size_t size);
 /* Parses "key=value\n" text; copies the value for `key` into out. Returns false if absent. */
 bool util_kv_get(const char *text, size_t len, const char *key, char *out, size_t size);
 
@@ -41,6 +45,7 @@ enum {
     STR_MENU_DISCONNECT, STR_MENU_QUIT, STR_FPS, STR_MBIT, STR_LATENCY, STR_NETWORK,
     STR_DECODE, STR_MS, STR_UNSUPPORTED, STR_BUFFER,
     STR_USB_NOT_SET_UP, STR_USB_NO_CONTROLLER, STR_USB_HOST, STR_USB_READY, STR_USB_CONNECTED, STR_USB_FAILED,
+    STR_LINK_USB, STR_LINK_WIFI, STR_LINK_ETHERNET, STR_LINK_OTHER,
     STR_COUNT
 };
 enum { LANG_EN = 0, LANG_RU = 1 };
@@ -66,6 +71,7 @@ typedef struct App {
     bool had_connection; /* a host was connected at some point (changes the waiting text) */
     char host_name[64];
     char host_addr[64];
+    char link[12]; /* how the host reaches this device: usb, wifi, ethernet, local */
     char status_state[24];
     char status_text[256];
     int video_w, video_h, video_fps, bitrate_kbps;

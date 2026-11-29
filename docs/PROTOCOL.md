@@ -17,9 +17,13 @@ the two in step. All integers are little-endian.
 
 The host sends the ASCII datagram `DECKDISPLAY?1` to the broadcast address of each of its
 network interfaces, and as a unicast to every address it already knows — the address typed
-by the user, the last one that worked, and always `10.77.77.2`, where a Deck connected by
-cable lives. A client answers the sender with `DECKDISPLAY!1` followed by a newline and
-`key=value` lines:
+by the user, the last one that worked, and always `10.77.77.2` and `169.254.77.2`, where a
+Deck connected by cable lives (the second is its self-assigned address, reachable even when
+the PC got no address from the Deck's DHCP server). A client answers the sender with
+`DECKDISPLAY!1` followed by a newline and `key=value` lines. A Deck that is on Wi‑Fi and on
+the cable answers on both addresses; the host keeps all of them and uses the one its
+"connection" setting asks for — the cable when there is one, only the cable, or only the
+network:
 
 | Key | Meaning |
 |---|---|
@@ -61,7 +65,10 @@ Unknown message types are ignored, so either side can be extended without breaki
 
 1. The host connects and sends HELLO: `proto=1`, `role=host`, `version`, `name`.
 2. The client answers with HELLO: `proto=1`, `role=client`, `name`, `version`, `instance`,
-   `model`, `width`, `height`, `refresh`, `decoder` (`vaapi` or `software`).
+   `model`, `width`, `height`, `refresh`, `decoder` (`vaapi` or `software`) and `link` — the
+   link this connection arrived over, as only the client can know it: `usb` (the cable),
+   `wifi`, `ethernet` or `local`. Both programs show it; a client that does not send it is
+   classified by its address.
 3. If the `proto` numbers differ, the side that notices sends BYE `protocol` and closes.
 
 A client that is already serving a host answers a second connection with BYE `busy` — unless

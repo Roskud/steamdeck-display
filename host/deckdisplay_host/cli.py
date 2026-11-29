@@ -158,7 +158,7 @@ def run_selftest(settings: Settings, display_arg: str, seconds: float = 3.0) -> 
 
 
 def run_headless(args: argparse.Namespace, settings: Settings) -> int:
-    summary = {"streamed": False, "frames": 0.0, "pipeline": "", "ended": "", "client": ""}
+    summary = {"streamed": False, "frames": 0.0, "pipeline": "", "ended": "", "client": "", "link": "", "address": ""}
     ended = threading.Event()
     recorders: List[RecordingInjector] = []
 
@@ -174,6 +174,7 @@ def run_headless(args: argparse.Namespace, settings: Settings) -> int:
             summary["pipeline"] = data["pipeline"]
         elif name == "connected":
             summary["client"] = data["client"].name
+            summary["link"], summary["address"] = data["client"].link_kind, data["client"].address
         elif name == "stats":
             summary["frames"] += data["fps"]
             client = data.get("client") or {}
@@ -184,7 +185,8 @@ def run_headless(args: argparse.Namespace, settings: Settings) -> int:
             summary["ended"] = data["reason"]
             ended.set()
         elif name == "state":
-            log.info("state: %s", data["state"])
+            log.info("state: %s%s", data["state"], " over %s (%s)" % (data["link"], data.get("address", ""))
+                     if data.get("link") else "")
 
     service = HostService(settings, on_event, make_injector)
     if args.display:
@@ -222,6 +224,8 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--headless", action="store_true", help="stream without showing a window")
     g.add_argument("--connect", metavar="HOST[:PORT]", help="connect to this address instead of searching")
     g.add_argument("--display", metavar="N|NAME|test", help="display to stream (see --list-displays)")
+    g.add_argument("--link", choices=("auto", "usb", "network"),
+                   help="which connection to use: the USB cable when plugged in (auto), only the cable, only the network")
     g.add_argument("--fps", type=int, help="frames per second (default: automatic)")
     g.add_argument("--bitrate", type=int, metavar="MBIT", help="video bitrate in Mbit/s")
     g.add_argument("--encoder", choices=("auto", "nvenc", "amf", "qsv", "x264", "mf"))
@@ -271,15 +275,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _print_displays()
     if args.discover:
         devices = probe_once(wait=1.5)
+        from .discovery import is_usb_address
         for device in devices:
-            print("%s  %s:%d  %s  %dx%d @ %d Hz  [%s]" % (device.name, device.address, device.port, device.model,
-                                                          device.width, device.height, device.refresh, device.state))
+            print("%s  %s:%d  %s  %dx%d @ %d Hz  [%s]  %s" % (
+                device.name, device.address, device.port, device.model, device.width, device.height, device.refresh,
+                device.state, "USB cable" if is_usb_address(device.address) else "network"))
         if not devices:
             print("no DeckDisplay clients answered")
         return 0 if devices else 1
 
     overrides = {"fps": args.fps, "bitrate_mbps": args.bitrate, "encoder": args.encoder, "capture": args.capture,
-                 "scale": args.scale, "touch_mode": args.touch}
+                 "scale": args.scale, "touch_mode": args.touch, "link_mode": args.link}
     if any(v is not None for v in overrides.values()) or cli_mode:
         settings.readonly = True
         for key, value in overrides.items():

@@ -123,6 +123,7 @@ def test_test_pattern_is_shown_with_correct_colours_and_touch_comes_back(client_
     assert code == 0, log
     assert host.returncode == 0 and host_result["streamed"], host.stderr[-2000:]
     assert host_result["ended"] == "client_quit", "the client's exit must reach the host as a clean goodbye"
+    assert host_result["link"] == "local", "the client tells the host which link the connection uses"
     assert int(result["rendered"]) >= 45 and result["size"] == "1280x800" and result["decoder"] == "CPU"
     assert result["queue"] == "0", "the decoder must hand back every frame immediately (no added delay)"
 

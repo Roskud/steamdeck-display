@@ -62,6 +62,15 @@ class ClientInfo:
     height: int = 800
     refresh: int = 60
     decoder: str = ""
+    link: str = ""          # what the client says it is connected over: usb | wifi | ethernet | local
+
+    @property
+    def link_kind(self) -> str:
+        """usb | wifi | ethernet | local | network (an older client does not say: then by its address)."""
+        if self.link in ("usb", "wifi", "ethernet", "local"):
+            return self.link
+        from .discovery import is_usb_address
+        return "usb" if is_usb_address(self.address) else "network"
 
 
 class _Stale(Exception):
@@ -274,7 +283,8 @@ class StreamSession:
         self.client = ClientInfo(address=self.address, name=fields.get("name", ""), version=fields.get("version", ""),
                                  instance=fields.get("instance", ""), model=fields.get("model", ""),
                                  width=number("width", 1280), height=number("height", 800),
-                                 refresh=number("refresh", 60), decoder=fields.get("decoder", ""))
+                                 refresh=number("refresh", 60), decoder=fields.get("decoder", ""),
+                                 link=fields.get("link", ""))
         sock.settimeout(LINK_TIMEOUT)
         self._last_rx = time.monotonic()
         return True

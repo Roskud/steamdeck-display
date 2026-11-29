@@ -4,7 +4,8 @@
     dhcp_probe.py [--unicast] [--client-id=HEX] <interface>
 
 prints e.g. "address=10.77.77.1 netmask=255.255.255.252 router=- dns=- server=10.77.77.2
-lease=43200 delivery=broadcast". It performs the usual DISCOVER/OFFER/REQUEST/ACK exchange
+lease=43200 delivery=broadcast from=10.77.77.2" (`from` is the address the acknowledgement
+was sent from). It performs the usual DISCOVER/OFFER/REQUEST/ACK exchange
 but leaves the interface alone; the caller configures the address. Exits with status 1 if
 no server answers.
 
@@ -78,7 +79,7 @@ def dhcp_payload(packet):
     header = (packet[0] & 0x0F) * 4
     if len(packet) < header + 8 or struct.unpack("!H", packet[header + 2:header + 4])[0] != 68:
         return None, None
-    return packet[header + 8:], packet[16:20]
+    return packet[header + 8:], (packet[12:16], packet[16:20])
 
 
 def main():
@@ -120,7 +121,7 @@ def main():
         print("no DHCP offer on %s" % interface, file=sys.stderr)
         return 1
     address, server = offer[16:20], opts[54]
-    ack, opts, target = exchange(request(3, xid, mac, broadcast,
+    ack, opts, addresses = exchange(request(3, xid, mac, broadcast,
                                          identity + bytes([50, 4]) + address + bytes([54, 4]) + server), 5)
     if ack is None:
         print("no DHCP acknowledgement on %s" % interface, file=sys.stderr)
@@ -129,9 +130,10 @@ def main():
     def show(code):
         return socket.inet_ntoa(opts[code][:4]) if opts.get(code) else "-"
 
-    print("address=%s netmask=%s router=%s dns=%s server=%s lease=%d delivery=%s" % (
+    source, target = addresses
+    print("address=%s netmask=%s router=%s dns=%s server=%s lease=%d delivery=%s from=%s" % (
         socket.inet_ntoa(ack[16:20]), show(1), show(3), show(6), show(54), struct.unpack("!I", opts[51])[0],
-        "broadcast" if target == b"\xff" * 4 else "unicast"))
+        "broadcast" if target == b"\xff" * 4 else "unicast", socket.inet_ntoa(source)))
     return 0
 
 

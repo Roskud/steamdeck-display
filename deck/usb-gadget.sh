@@ -37,6 +37,11 @@ DECK_IP=10.77.77.2
 PC_IP=10.77.77.1
 PREFIX_LEN=30
 NETMASK=255.255.255.252
+# A second, self-assigned address. A PC that for any reason does not get its address from
+# the DHCP server here gives itself one in 169.254.x.x - and still reaches the Deck at this one.
+# It is added after the main address and with the same scope, so the main one stays the
+# first on the interface: that is the address the kernel sends broadcasts (DHCP answers) from.
+LINK_LOCAL=169.254.77.2/16
 DHCP="${DECKDISPLAY_DHCP:-auto}"          # auto | dnsmasq | builtin | none
 FUNCTION="${DECKDISPLAY_USB_FUNCTION:-auto}"  # auto (RNDIS if the kernel has it) | rndis | ncm
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
@@ -311,6 +316,7 @@ network_up() {
             fi
             ip link set "$ifname" up || return 1
             ip addr replace "$DECK_IP/$PREFIX_LEN" dev "$ifname" || return 1
+            ip addr replace "$LINK_LOCAL" dev "$ifname" 2>/dev/null
             ;;
     esac
     start_dhcp "$ifname"
@@ -323,10 +329,11 @@ interface_id() {
     echo "$1 $(attribute "$NET_CLASS/$1/ifindex")"
 }
 
-# Running, and not merely a dead process nobody has collected yet.
+# Running, and not merely a dead process nobody has collected yet. Asked through /proc and
+# not with a signal: "status" is run by an ordinary user, who may not signal the server.
 process_alive() { # pid
     local key value
-    [ -n "$1" ] && kill -0 "$1" 2>/dev/null || return 1
+    [ -n "$1" ] && [ -r "/proc/$1/status" ] || return 1
     while read -r key value; do
         if [ "$key" = "State:" ]; then
             case "$value" in Z*) return 1 ;; *) return 0 ;; esac
@@ -365,11 +372,13 @@ start_dhcp() { # interface
             --interface="$1" --bind-interfaces --dhcp-range="$PC_IP,$PC_IP,$NETMASK,12h" --dhcp-option=3 \
             --dhcp-option=6 --dhcp-authoritative --no-ping ${reserve[@]+"${reserve[@]}"} \
             --dhcp-leasefile="$RUN/dnsmasq.leases" --pid-file="$RUN/dnsmasq.pid" 2>/dev/null; then
+        echo dnsmasq > "$RUN/dhcp.server"
         return 0
     fi
     if [ "$DHCP" != dnsmasq ] && command -v python3 >/dev/null 2>&1 && [ -r "$SELF_DIR/dhcp-mini.py" ]; then
-        python3 "$SELF_DIR/dhcp-mini.py" "$1" "$DECK_IP" "$PC_IP" "$NETMASK" >/dev/null 2>&1 &
+        python3 "$SELF_DIR/dhcp-mini.py" "$1" "$DECK_IP" "$PC_IP" "$NETMASK" > "$RUN/dhcp.log" 2>&1 &
         echo $! > "$RUN/dhcp.pid"
+        echo built-in > "$RUN/dhcp.server"
         return 0
     fi
     return 1
@@ -383,7 +392,35 @@ stop_dhcp() {
             rm -f "$pidfile"
         fi
     done
-    rm -f "$RUN/dhcp.interface" "$RUN/dnsmasq.leases"
+    rm -f "$RUN/dhcp.interface" "$RUN/dnsmasq.leases" "$RUN/dhcp.server" "$RUN/dhcp.log"
+}
+
+# Who has taken the PC's address from the DHCP server here ("" if nobody has yet).
+lease_holder() {
+    local word mac address name last=""
+    if [ -r "$RUN/dnsmasq.leases" ]; then        # expiry, hardware address, address, host name, ...
+        while read -r _ mac address name _; do
+            [ "$address" = "$PC_IP" ] && last="$name ($mac)"
+        done < "$RUN/dnsmasq.leases"
+    elif [ -r "$RUN/dhcp.log" ]; then             # "lease", address, hardware address, host name
+        while read -r word address mac name _; do
+            [ "$word" = lease ] && last="$name ($mac)"
+        done < "$RUN/dhcp.log"
+    fi
+    echo "${last/#\*/a PC}"
+}
+
+# The address the PC has been heard from on this link ("" if it has not spoken yet).
+pc_heard_at() { # interface
+    local neighbours address word mac state rest
+    neighbours="$(ip -4 neigh show dev "$1" 2>/dev/null)"
+    while read -r address word mac state rest; do
+        [ "$word" = lladdr ] || continue
+        case "$state $rest" in *FAILED*|*INCOMPLETE*) continue ;; esac
+        echo "$address"
+        return 0
+    done <<< "$neighbours"
+    return 1
 }
 
 # One word describing the link, for "status" and for the client's waiting screen:
@@ -494,11 +531,37 @@ status() {
         echo "Controller: $udc ($(udc_state))"
     fi
     if ifname="$(interface_name)"; then
-        echo "Interface : $ifname  $(ip -4 -brief addr show dev "$ifname" 2>/dev/null | awk '{print $2, $3}')"
-        echo "PC address: $PC_IP (handed out by $(dhcp_alive && echo "the DHCP server here" || echo "nobody - DHCP is not running"))"
+        local addresses holder heard server
+        addresses="$(ip -4 -brief addr show dev "$ifname" 2>/dev/null)"
+        echo "Interface : $ifname  $(echo "$addresses" | awk '{$1 = ""; print}' | sed 's/^ *//')"
+        if dhcp_alive; then
+            holder="$(lease_holder)"
+            server="$(attribute "$RUN/dhcp.server")"
+            echo "DHCP      : running${server:+ ($server)}, gives the PC $PC_IP${holder:+ - taken by $holder}"
+        elif [ "$DHCP" = none ]; then
+            echo "DHCP      : switched off"
+        else
+            echo "DHCP      : NOT running - try: sudo systemctl restart deckdisplay-usb.service"
+            [ -s "$RUN/dhcp.log" ] && sed 's/^/            /' "$RUN/dhcp.log" | tail -n 3
+        fi
+        if [ "$state" = connected ]; then
+            if heard="$(pc_heard_at "$ifname")"; then
+                case "$heard" in
+                    "$PC_IP") echo "PC        : talking to the Deck from $heard" ;;
+                    *) echo "PC        : talking to the Deck from $heard (it did not take $PC_IP; the link works all the same)" ;;
+                esac
+            else
+                echo "PC        : not heard from yet - start DeckDisplay on the PC"
+            fi
+        fi
     fi
     if [ -f "$UNIT" ]; then
         echo "Service   : $(systemctl is-active deckdisplay-usb.service 2>/dev/null), $(systemctl is-enabled deckdisplay-usb.service 2>/dev/null) at boot"
+        # The service runs its own root-owned copy of this script, made by "install".
+        if [ "$SELF" != "$ETC/usb-gadget.sh" ] && [ -r "$ETC/usb-gadget.sh" ] \
+                && [ "$(md5sum < "$SELF")" != "$(md5sum < "$ETC/usb-gadget.sh")" ]; then
+            echo "            it is from another version of DeckDisplay - bring it up to date: sudo $SELF install"
+        fi
     else
         echo "Service   : not installed (sudo $SELF install)"
     fi

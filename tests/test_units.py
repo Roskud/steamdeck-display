@@ -7,7 +7,8 @@ import threading
 import pytest
 
 from deckdisplay_host import protocol as P
-from deckdisplay_host.discovery import DEVICE_TTL, USB_LINK_ADDRESS, Device, Scanner, link_rank, parse_address, probe_once
+from deckdisplay_host.discovery import (DEVICE_TTL, USB_LINK_ADDRESS, USB_LINK_FALLBACK, Device, Scanner, is_usb_address,
+                                        link_allowed, link_rank, parse_address, probe_once)
 from deckdisplay_host.displays import VENDOR_AMD, VENDOR_INTEL, VENDOR_NVIDIA, Display, choose_display
 from deckdisplay_host.encoder import (FFmpegInfo, Pipeline, PipelinePlan, StreamParams, build_pipelines,
                                       classify_failure, fit_size)
@@ -431,31 +432,61 @@ def _seen(address, ago=0.0, instance="deck-1"):
 
 def test_the_usb_cable_is_the_preferred_way_to_reach_a_deck():
     assert USB_LINK_ADDRESS == "10.77.77.2" and link_rank(USB_LINK_ADDRESS) < link_rank("192.168.1.20")
+    assert is_usb_address(USB_LINK_FALLBACK), "the self-assigned address of the cable link counts as the cable too"
     assert _seen(USB_LINK_ADDRESS).label.endswith("10.77.77.2, USB") and "USB" not in _seen("192.168.1.20").label
 
     changes = []
-    scanner = Scanner(lambda devices: changes.append([d.address for d in devices]))
+    scanner = Scanner(lambda devices: changes.append([d.addresses for d in devices]))
     scanner._merge([_seen("192.168.1.20")])                       # on Wi-Fi only
     assert [d.address for d in scanner.devices()] == ["192.168.1.20"]
     scanner._merge([_seen("192.168.1.20"), _seen(USB_LINK_ADDRESS)])   # plugged in: answers on both
-    assert [d.address for d in scanner.devices()] == [USB_LINK_ADDRESS]
+    device, = scanner.devices()
+    assert device.address == USB_LINK_ADDRESS and device.addresses == (USB_LINK_ADDRESS, "192.168.1.20")
+    assert device.on_cable and device.on_network
     scanner._merge([_seen("192.168.1.20")])                       # one answer over the cable got lost
     assert [d.address for d in scanner.devices()] == [USB_LINK_ADDRESS], "a single missed answer must not change the link"
-    assert changes == [["192.168.1.20"], [USB_LINK_ADDRESS]]
 
     # the cable is unplugged: its address goes quiet and the network one takes over at once
-    scanner._devices["deck-1"].last_seen -= DEVICE_TTL + 1
+    scanner._seen["deck-1"][USB_LINK_ADDRESS].last_seen -= DEVICE_TTL + 1
     scanner._merge([_seen("192.168.1.20")])
-    assert [d.address for d in scanner.devices()] == ["192.168.1.20"]
+    device, = scanner.devices()
+    assert device.address == "192.168.1.20" and not device.on_cable
+    assert changes == [[("192.168.1.20",)], [(USB_LINK_ADDRESS, "192.168.1.20")], [("192.168.1.20",)]]
 
 
 def test_a_deck_with_two_network_addresses_keeps_the_one_in_use():
     scanner = Scanner()
     scanner._merge([_seen("192.168.1.20")])                        # Wi-Fi
-    scanner._merge([_seen("192.168.1.77")])                        # the same Deck on a dock's Ethernet
+    assert [d.address for d in scanner.devices()] == ["192.168.1.20"]
+    scanner._merge([_seen("192.168.1.20"), _seen("192.168.1.77")])   # the same Deck on a dock's Ethernet as well
     assert [d.address for d in scanner.devices()] == ["192.168.1.20"], "no hopping between equal links"
     scanner._merge([_seen("192.168.1.77", instance="deck-2")])     # a different Deck is a different entry
     assert sorted(d.instance for d in scanner.devices()) == ["deck-1", "deck-2"]
+
+
+def test_the_link_mode_decides_which_address_is_used():
+    scanner = Scanner()
+    scanner._merge([_seen("192.168.1.20"), _seen(USB_LINK_ADDRESS)])
+    assert [d.address for d in scanner.devices("auto")] == [USB_LINK_ADDRESS]
+    assert [d.address for d in scanner.devices("usb")] == [USB_LINK_ADDRESS]
+    assert [d.address for d in scanner.devices("network")] == ["192.168.1.20"]
+    scanner.link_mode = "network"
+    assert [d.address for d in scanner.devices()] == ["192.168.1.20"], "the scanner's own mode is the default"
+    assert link_allowed(USB_LINK_ADDRESS, "usb") and not link_allowed("192.168.1.20", "usb")
+    assert link_allowed("192.168.1.20", "network") and not link_allowed(USB_LINK_FALLBACK, "network")
+    assert link_allowed("192.168.1.20", "auto") and link_allowed(USB_LINK_ADDRESS, "auto")
+
+    wifi_only = Scanner()
+    wifi_only._merge([_seen("192.168.1.20")])
+    assert wifi_only.devices("usb") == [], "no cable: nothing to stream to in cable-only mode"
+    assert [d.address for d in wifi_only.known()] == ["192.168.1.20"], "...but the Deck is still known and shown"
+
+    cable_only = Scanner()
+    cable_only._merge([_seen(USB_LINK_FALLBACK)])                  # the PC got no address from DHCP
+    assert [d.address for d in cable_only.devices("usb")] == [USB_LINK_FALLBACK]
+    assert cable_only.devices("network") == []
+    cable_only._merge([_seen(USB_LINK_FALLBACK), _seen(USB_LINK_ADDRESS)])
+    assert [d.address for d in cable_only.devices()] == [USB_LINK_ADDRESS], "the regular cable address comes first"
 
 
 # ---- the virtual display driver ------------------------------------------------------------------

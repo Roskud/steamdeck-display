@@ -120,6 +120,25 @@ def test_the_pc_is_given_its_address(link, server, mode):
     assert got["address"] == "10.77.77.1" and got["netmask"] == "255.255.255.252" and got["server"] == "10.77.77.2"
     assert got["router"] == "-" and got["dns"] == "-", "offering a router or DNS would hijack the PC's internet access"
     assert int(got["lease"]) >= 3600
+    assert got["from"] == "10.77.77.2", "the answer must come from the server's address, not from the spare one"
+
+
+def test_the_main_address_stays_the_first_on_the_interface(link):
+    """Broadcasts leave from the first address of an interface - also those of a DHCP server that does not choose."""
+    link.up("builtin")
+    listed = [line.split()[1] for line in sh("ip", "-4", "-o", "addr", "show", "dev", DECK_IF).stdout.splitlines()
+              for line in [line[line.index("inet"):]]]
+    assert listed == ["10.77.77.2/30", "169.254.77.2/16"]
+
+
+def test_the_built_in_dhcp_server_answers_from_its_own_address_whatever_the_order(link):
+    link.up("builtin")
+    sh("ip", "addr", "del", "10.77.77.2/30", "dev", DECK_IF)        # now the spare address is the first one
+    sh("ip", "addr", "add", "10.77.77.2/30", "dev", DECK_IF)
+    assert sh("ip", "-4", "-o", "addr", "show", "dev", DECK_IF).stdout.index("169.254.77.2") \
+        < sh("ip", "-4", "-o", "addr", "show", "dev", DECK_IF).stdout.index("10.77.77.2")
+    got = link.lease()
+    assert got["address"] == "10.77.77.1" and got["from"] == "10.77.77.2"
 
 
 @SERVERS
@@ -146,11 +165,20 @@ def test_dhcp_keeps_working_when_the_interface_is_made_anew(link, server):
 
 
 @pytest.mark.skipif(not os.path.exists(CLIENT) or shutil.which("Xvfb") is None, reason="needs the built client and Xvfb")
-def test_host_finds_the_client_over_the_link_and_streams(link, tmp_path):
-    link.up("auto")
-    assert link.lease("--unicast")["address"] == "10.77.77.1"
-    sh("ip", "netns", "exec", NS, "ip", "addr", "add", "10.77.77.1/30", "dev", PC_IF)
-    assert sh("ip", "netns", "exec", NS, "ping", "-c", "1", "-W", "2", "10.77.77.2", check=False).returncode == 0
+@pytest.mark.parametrize("pc_address", ["from DHCP", "self-assigned"])
+def test_host_finds_the_client_over_the_link_and_streams(link, tmp_path, pc_address):
+    if pc_address == "from DHCP":
+        link.up("auto")
+        assert link.lease("--unicast")["address"] == "10.77.77.1"
+        pc, deck = "10.77.77.1", "10.77.77.2"
+        sh("ip", "netns", "exec", NS, "ip", "addr", "add", pc + "/30", "dev", PC_IF)
+    else:
+        # A PC that got no answer from a DHCP server gives itself an address in 169.254.x.x
+        # (this is what Windows does). The Deck is reachable all the same, at its spare address.
+        link.up("none")
+        pc, deck = "169.254.20.7", "169.254.77.2"
+        sh("ip", "netns", "exec", NS, "ip", "addr", "add", pc + "/16", "dev", PC_IF)
+    assert sh("ip", "netns", "exec", NS, "ping", "-c", "1", "-W", "2", deck, check=False).returncode == 0
 
     xvfb = subprocess.Popen(["Xvfb", ":92", "-screen", "0", "1280x800x24", "-nolisten", "tcp"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -172,6 +200,8 @@ def test_host_finds_the_client_over_the_link_and_streams(link, tmp_path):
 
     result = next(json.loads(line[7:]) for line in host.stdout.splitlines() if line.startswith("RESULT "))
     assert result["streamed"] and result["ended"] == "client_quit", host.stderr[-2000:]
-    assert "incoming connection from 10.77.77.1" in client_log, client_log
+    assert "incoming connection from %s" % pc in client_log, client_log
+    assert result["link"] == "usb" and result["address"] == deck, "the client did not report the cable link"
+    assert 'over usb' in client_log
     rendered = int(out.split("rendered=")[1].split()[0])
     assert rendered >= 45

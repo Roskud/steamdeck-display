@@ -42,16 +42,34 @@ i18n.register({
     "start": ("Start", "Старт"),
     "stop": ("Stop", "Стоп"),
     "state_idle": ("Stopped", "Остановлено"),
-    "state_searching": ("Looking for a Steam Deck on the network…", "Поиск Steam Deck в сети…"),
+    "state_searching": ("Looking for a Steam Deck (USB cable or network)…", "Поиск Steam Deck (кабель USB или сеть)…"),
+    "state_searching_usb": ("Waiting for a Steam Deck on the USB cable…", "Жду Steam Deck по кабелю USB…"),
+    "state_searching_network": ("Looking for a Steam Deck on the network…", "Поиск Steam Deck в сети…"),
     "state_connecting": ("Connecting to %s…", "Подключение к %s…"),
     "state_starting": ("Starting the stream…", "Запуск трансляции…"),
-    "state_streaming": ("Streaming to %s", "Идёт трансляция на %s"),
+    "state_streaming": ("Streaming to %s  ·  %s", "Идёт трансляция на %s  ·  %s"),
     "state_no_ffmpeg": ("FFmpeg not found", "FFmpeg не найден"),
     "card_device": ("Steam Deck", "Steam Deck"),
     "device_none": ("No device found yet. Start DeckDisplay on the Steam Deck.",
                     "Устройство пока не найдено. Запустите DeckDisplay на Steam Deck."),
-    "device_hint": ("Works over a USB-C cable (enable the USB link on the Deck once), Wi-Fi or Ethernet.",
-                    "Работает по кабелю USB-C (один раз включите USB-связь на Deck), Wi-Fi или Ethernet."),
+    "dev_cable": ("USB cable", "кабель USB"),
+    "dev_network": ("network", "сеть"),
+    "dev_both": ("USB cable + network", "кабель USB + сеть"),
+    "link_label": ("Connection:", "Подключение:"),
+    "link_auto": ("Automatic", "Авто"),
+    "link_usb_only": ("USB cable", "Кабель USB"),
+    "link_network_only": ("Wi-Fi / network", "Wi-Fi / сеть"),
+    "link_hint_auto": ("The USB cable is used whenever it is plugged in, otherwise Wi-Fi or Ethernet.",
+                       "Если кабель USB подключён, трансляция идёт по нему, иначе — по Wi-Fi или Ethernet."),
+    "link_hint_usb": ("Only the USB cable is used. Without the cable nothing is streamed.",
+                      "Только кабель USB. Без кабеля трансляция не идёт."),
+    "link_hint_network": ("Only Wi-Fi or Ethernet is used, even while the cable is plugged in.",
+                          "Только Wi-Fi или Ethernet, даже если кабель подключён."),
+    "link_missing_usb": ("The Steam Deck is not reachable by cable right now: check the cable and that the USB link "
+                         "is enabled on the Deck.",
+                         "По кабелю Steam Deck сейчас не виден: проверьте кабель и что на Deck включена USB-связь."),
+    "link_missing_network": ("The Steam Deck is not reachable over the network right now (only by cable).",
+                             "По сети Steam Deck сейчас не виден (только по кабелю)."),
     "device_auto": ("First one found", "Первое найденное"),
     "manual_label": ("Or enter its address:", "Или введите адрес вручную:"),
     "manual_placeholder": ("for example 192.168.1.50", "например 192.168.1.50"),
@@ -65,8 +83,28 @@ i18n.register({
     "display_hint": ("To use the Deck as an extra monitor (not a copy of the main one), Windows needs a virtual display.",
                      "Чтобы Deck стал дополнительным монитором (а не копией основного), Windows нужен виртуальный дисплей."),
     "display_help": ("How to add one", "Как его добавить"),
+    "display_hint_ok": ("The virtual display is installed: the Deck is a separate screen you can drag windows onto.",
+                        "Виртуальный дисплей установлен: Deck — отдельный экран, на который можно перетаскивать окна."),
+    "vdd_about": ("Virtual display…", "Виртуальный дисплей…"),
+    "vdd_install": ("Install the virtual display", "Установить виртуальный дисплей"),
+    "vdd_remove": ("Remove the virtual display", "Удалить виртуальный дисплей"),
+    "vdd_working": ("Working… Windows will ask for permission.", "Выполняю… Windows запросит разрешение."),
+    "vdd_res_installed": ("The virtual display is installed: Windows has one more monitor, and it is selected automatically.",
+                          "Виртуальный дисплей установлен: в Windows появился ещё один монитор, он выбирается автоматически."),
+    "vdd_res_present": ("The virtual display is already installed.", "Виртуальный дисплей уже установлен."),
+    "vdd_res_removed": ("The virtual display is removed.", "Виртуальный дисплей удалён."),
+    "vdd_res_absent": ("There is no virtual display to remove.", "Виртуального дисплея нет — удалять нечего."),
+    "vdd_res_not_ours": ("This virtual display was not installed by DeckDisplay, so it is left in place.",
+                         "Этот виртуальный дисплей установлен не DeckDisplay, поэтому он оставлен."),
+    "vdd_res_not_admin": ("Windows did not grant permission (the question was declined).",
+                          "Windows не дала разрешения (запрос был отклонён)."),
+    "vdd_res_no_files": ("This copy of DeckDisplay has no driver files: use the installer, or the steps below.",
+                         "В этой копии DeckDisplay нет файлов драйвера: воспользуйтесь установщиком или шагами ниже."),
+    "vdd_res_failed": ("That did not work; the details are in the Log tab.",
+                       "Не получилось; подробности — на вкладке «Журнал»."),
     "card_now": ("Right now", "Сейчас"),
     "now_idle": ("Nothing is being streamed.", "Трансляция не идёт."),
+    "now_link": ("Connection: %s  (%s)", "Подключение: %s  (%s)"),
     "now_line1": ("%(fps).0f fps  ·  %(mbit).1f Mbit/s  ·  %(size)s  ·  %(pipeline)s",
                   "%(fps).0f кадр/с  ·  %(mbit).1f Мбит/с  ·  %(size)s  ·  %(pipeline)s"),
     "now_line2": ("On the Deck: %(cfps)s fps  ·  latency %(lat)s ms  ·  network %(rtt).1f ms  ·  decoder %(dec)s",
@@ -117,26 +155,59 @@ i18n.register({
                         "DeckDisplay уже запущен — найдите его значок в области уведомлений."),
     "vdd_title": ("A virtual display for Windows", "Виртуальный дисплей для Windows"),
     "vdd_text": (
+        "Windows only extends the desktop onto a monitor it believes is connected. DeckDisplay comes with a "
+        "small free driver (Virtual Display Driver) that adds such a monitor - the Steam Deck then is a "
+        "separate screen you can drag windows onto.\n\n"
+        "Install.  Press \"Install the virtual display\" below. Windows asks for permission once. A new monitor "
+        "appears, extending the desktop, in the Deck's own 1280 x 800. DeckDisplay marks it \"virtual\" and "
+        "picks it by itself.\n\n"
+        "Where it sits.  Windows Settings > System > Display: drag the rectangle of the new monitor to the side "
+        "of the main screen where the Deck stands. The refresh rate (60 or 90 Hz) is chosen there too, under "
+        "\"Advanced display\".\n\n"
+        "Remove.  Press \"Remove the virtual display\" below, or uninstall DeckDisplay - either takes the "
+        "driver away again.\n\n"
+        "A virtual display you installed yourself is used as it is and never removed. \"Add 1280 x 800\" puts "
+        "the Deck's resolution into its settings (C:\\VirtualDisplayDriver\\vdd_settings.xml); restart the "
+        "driver or the PC afterwards and choose 1280 x 800 in the Windows display settings.\n\n"
+        "No driver?  A cheap HDMI or DisplayPort \"dummy plug\" does the same job, or simply show a copy of the "
+        "main screen.",
+        "Windows расширяет рабочий стол только на монитор, который считает подключённым. В DeckDisplay входит "
+        "небольшой бесплатный драйвер (Virtual Display Driver), который добавляет такой монитор, — и Steam Deck "
+        "становится отдельным экраном, на который можно перетаскивать окна.\n\n"
+        "Установка.  Нажмите ниже «Установить виртуальный дисплей». Windows один раз спросит разрешение. "
+        "Появится новый монитор — сразу в режиме «расширить» и в родном разрешении Deck 1280 × 800. DeckDisplay "
+        "помечает его «виртуальный» и выбирает сам.\n\n"
+        "Расположение.  Параметры Windows → Система → Дисплей: перетащите прямоугольник нового монитора на ту "
+        "сторону от основного экрана, где стоит Deck. Там же, в «Расширенных параметрах дисплея», выбирается "
+        "частота (60 или 90 Гц).\n\n"
+        "Удаление.  Кнопка «Удалить виртуальный дисплей» ниже или удаление DeckDisplay — драйвер убирается в "
+        "обоих случаях.\n\n"
+        "Виртуальный дисплей, который вы установили сами, используется как есть и не удаляется. Кнопка "
+        "«Добавить 1280 × 800» внесёт разрешение Deck в его настройки "
+        "(C:\\VirtualDisplayDriver\\vdd_settings.xml); после этого перезапустите драйвер или ПК и выберите "
+        "1280 × 800 в параметрах дисплея Windows.\n\n"
+        "Без драйвера.  То же самое делает недорогая HDMI/DisplayPort-заглушка («эмулятор монитора»), либо можно "
+        "просто показывать копию основного экрана."),
+    "vdd_text_manual": (
         "Windows only extends the desktop onto a monitor it believes is connected. A small free driver adds "
         "such a monitor, and DeckDisplay then shows it on the Steam Deck.\n\n"
+        "The DeckDisplay installer (DeckDisplay-Setup-x64.exe) and the program from the release archive install "
+        "this driver for you. This copy has no driver files, so do it by hand:\n\n"
         "1.  Download \"Virtual Driver Control\" from the Virtual Display Driver project (button below), "
         "unpack it, run it and press Install.\n"
         "     Or run in a terminal:  winget install --id=VirtualDrivers.Virtual-Display-Driver -e\n\n"
         "2.  Open Windows Settings > System > Display. A new monitor appears: choose \"Extend these displays\".\n\n"
         "3.  Come back here, press Refresh and pick the new monitor (it is marked \"virtual\").\n\n"
         "Resolution. The driver offers 1920 x 1080 and larger by default; DeckDisplay shrinks the picture to "
-        "fit the Deck. For a pixel-sharp picture use the Deck's own 1280 x 800: press \"Add 1280 x 800\" below "
-        "(it adds this block to C:\\VirtualDisplayDriver\\vdd_settings.xml, inside <resolutions>):\n\n"
-        "     <resolution>\n"
-        "         <width>1280</width>\n"
-        "         <height>800</height>\n"
-        "         <refresh_rate>60</refresh_rate>\n"
-        "     </resolution>\n\n"
-        "Then restart the driver (Virtual Driver Control > restart driver, or reboot) and choose 1280 x 800 in "
-        "the Windows display settings. 90 Hz for the OLED Deck is in the driver's refresh-rate list already.\n\n"
-        "No driver? A cheap HDMI or DisplayPort \"dummy plug\" does the same job, or simply mirror the main screen.",
+        "fit the Deck. For a pixel-sharp picture press \"Add 1280 x 800\" below (it adds the Deck's resolution "
+        "to C:\\VirtualDisplayDriver\\vdd_settings.xml), restart the driver or the PC and choose 1280 x 800 in "
+        "the Windows display settings.\n\n"
+        "No driver? A cheap HDMI or DisplayPort \"dummy plug\" does the same job, or simply show a copy of the "
+        "main screen.",
         "Windows расширяет рабочий стол только на монитор, который считает подключённым. Небольшой бесплатный "
         "драйвер добавляет такой монитор, а DeckDisplay показывает его на Steam Deck.\n\n"
+        "Установщик DeckDisplay (DeckDisplay-Setup-x64.exe) и программа из архива релиза ставят этот драйвер "
+        "сами. В этой копии файлов драйвера нет, поэтому вручную:\n\n"
         "1.  Скачайте «Virtual Driver Control» из проекта Virtual Display Driver (кнопка ниже), распакуйте, "
         "запустите и нажмите Install.\n"
         "     Либо выполните в терминале:  winget install --id=VirtualDrivers.Virtual-Display-Driver -e\n\n"
@@ -144,18 +215,11 @@ i18n.register({
         "экраны».\n\n"
         "3.  Вернитесь сюда, нажмите «Обновить» и выберите новый монитор (он помечен «виртуальный»).\n\n"
         "Разрешение. По умолчанию драйвер предлагает 1920 × 1080 и больше; DeckDisplay уменьшает картинку под "
-        "экран Deck. Чтобы изображение было попиксельно чётким, используйте родное разрешение Deck 1280 × 800: "
-        "нажмите ниже «Добавить 1280 × 800» (в файл C:\\VirtualDisplayDriver\\vdd_settings.xml, внутрь "
-        "<resolutions>, добавится такой блок):\n\n"
-        "     <resolution>\n"
-        "         <width>1280</width>\n"
-        "         <height>800</height>\n"
-        "         <refresh_rate>60</refresh_rate>\n"
-        "     </resolution>\n\n"
-        "Затем перезапустите драйвер (Virtual Driver Control → restart driver или перезагрузка) и выберите "
-        "1280 × 800 в параметрах дисплея Windows. Частота 90 Гц для Deck OLED уже есть в списке частот драйвера.\n\n"
+        "экран Deck. Чтобы изображение было попиксельно чётким, нажмите ниже «Добавить 1280 × 800» (разрешение "
+        "Deck добавится в C:\\VirtualDisplayDriver\\vdd_settings.xml), перезапустите драйвер или ПК и выберите "
+        "1280 × 800 в параметрах дисплея Windows.\n\n"
         "Без драйвера: то же самое делает недорогая HDMI/DisplayPort-заглушка («эмулятор монитора»), либо можно "
-        "просто дублировать основной экран."),
+        "просто показывать копию основного экрана."),
     "vdd_download": ("Open the download page", "Открыть страницу загрузки"),
     "vdd_settings": ("Open Windows display settings", "Открыть параметры дисплея Windows"),
     "vdd_add": ("Add 1280 x 800", "Добавить 1280 × 800"),
@@ -191,6 +255,12 @@ def _label(key: str) -> str:
 
 def asset(name: str) -> str:
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", name)
+
+
+def device_label(d: Device) -> str:
+    """A Deck in the list, with the ways it can be reached right now."""
+    where = "dev_both" if d.on_cable and d.on_network else "dev_cable" if d.on_cable else "dev_network"
+    return "%s  —  %s" % (d.title, tr(where))
 
 
 def display_label(d: Display) -> str:
@@ -236,8 +306,8 @@ class MainWindow(ctk.CTk):
         self._ffmpeg_ok = True
 
         self.title(APP_NAME)
-        self.geometry("860x640")
-        self.minsize(780, 560)
+        self.geometry("860x690")
+        self.minsize(780, 600)
         self._set_icon()
 
         self.service = HostService(settings, lambda name, data: self._events.put((name, data)))
@@ -313,9 +383,19 @@ class MainWindow(ctk.CTk):
         self.device_menu = ctk.CTkOptionMenu(device, values=[tr("device_none")], command=self._device_chosen, width=520,
                                              fg_color=CARD_ALT, button_color=CARD_ALT, button_hover_color="#2a3650",
                                              dynamic_resizing=False)
-        self.device_menu.pack(anchor="w", padx=16, pady=(0, 4))
-        ctk.CTkLabel(device, text=tr("device_hint"), text_color=FAINT, font=ctk.CTkFont(size=12)).pack(
-            anchor="w", padx=18, pady=(0, 6))
+        self.device_menu.pack(anchor="w", padx=16, pady=(0, 6))
+        link = ctk.CTkFrame(device, fg_color="transparent")
+        link.pack(fill="x", padx=16, pady=(0, 2))
+        ctk.CTkLabel(link, text=tr("link_label"), text_color=DIM).pack(side="left")
+        self._link_modes = [("auto", tr("link_auto")), ("usb", tr("link_usb_only")), ("network", tr("link_network_only"))]
+        self.link_buttons = ctk.CTkSegmentedButton(link, values=[label for _mode, label in self._link_modes],
+                                                   command=self._link_chosen, fg_color=CARD_ALT,
+                                                   unselected_color=CARD_ALT, unselected_hover_color="#2a3650")
+        self.link_buttons.pack(side="left", padx=10)
+        self.link_buttons.set(dict(self._link_modes).get(self.service.link_mode, self._link_modes[0][1]))
+        self.link_hint = ctk.CTkLabel(device, text="", text_color=FAINT, font=ctk.CTkFont(size=12), wraplength=760,
+                                      justify="left")
+        self.link_hint.pack(anchor="w", padx=18, pady=(0, 6))
         manual = ctk.CTkFrame(device, fg_color="transparent")
         manual.pack(fill="x", padx=16, pady=(0, 14))
         ctk.CTkLabel(manual, text=tr("manual_label"), text_color=DIM).pack(side="left")
@@ -339,10 +419,13 @@ class MainWindow(ctk.CTk):
                       fg_color=CARD_ALT, hover_color="#2a3650").pack(side="left", padx=10)
         hint = ctk.CTkFrame(display, fg_color="transparent")
         hint.pack(fill="x", padx=16, pady=(0, 14))
-        ctk.CTkLabel(hint, text=tr("display_hint"), text_color=DIM, wraplength=560, justify="left").pack(side="left")
-        ctk.CTkButton(hint, text=tr("display_help"), width=150, command=self._show_vdd_help).pack(side="right")
+        self.display_hint = ctk.CTkLabel(hint, text=tr("display_hint"), text_color=DIM, wraplength=520, justify="left")
+        self.display_hint.pack(side="left")
+        self.vdd_button = ctk.CTkButton(hint, text=tr("display_help"), width=230, command=self._vdd_button_pressed)
+        self.vdd_button.pack(side="right")
 
         now = self._card(tab, tr("card_now"))
+        self.now_link = ctk.CTkLabel(now, text="", text_color=GREEN, font=ctk.CTkFont(size=14, weight="bold"))
         self.now_line1 = ctk.CTkLabel(now, text=tr("now_idle"), text_color=TEXT, font=ctk.CTkFont(size=14))
         self.now_line1.pack(anchor="w", padx=16)
         self.now_line2 = ctk.CTkLabel(now, text="", text_color=DIM)
@@ -474,10 +557,28 @@ class MainWindow(ctk.CTk):
 
     def _device_chosen(self, label: str) -> None:
         for device in self._devices:
-            if device.label == label:
+            if device_label(device) == label:
                 self.service.select_device(device.instance)
                 return
         self.service.select_device("")
+
+    def _link_chosen(self, label: str) -> None:
+        mode = next((mode for mode, text in self._link_modes if text == label), "auto")
+        self.settings.set("link_mode", mode)
+        self.service.settings_changed(restart_stream=False)
+        self._update_link_hint()
+        self.after(50, self._update_state)
+
+    def _update_link_hint(self) -> None:
+        """Under the choice: what it means - or, when the chosen link is not there, what to check."""
+        mode = self.service.link_mode
+        text, colour = tr("link_hint_" + mode), FAINT
+        if self._devices and self.service.wants_stream and self._state != "streaming":
+            if mode == "usb" and not any(d.on_cable for d in self._devices):
+                text, colour = tr("link_missing_usb"), AMBER
+            elif mode == "network" and not any(d.on_network for d in self._devices):
+                text, colour = tr("link_missing_network"), AMBER
+        self.link_hint.configure(text=text, text_color=colour)
 
     def _display_chosen(self, label: str) -> None:
         key = ""
@@ -495,6 +596,7 @@ class MainWindow(ctk.CTk):
             return
         self._display_signature = signature
         self._displays = displays
+        self._update_vdd_button()
         self._display_labels = [tr("display_auto")] + [display_label(d) for d in displays]
         self.display_menu.configure(values=self._display_labels)
         saved = self.settings["display"]
@@ -502,6 +604,73 @@ class MainWindow(ctk.CTk):
         self.display_menu.set(self._display_labels[chosen])
         if force:
             self.service.display_changed()
+
+    # ---- the virtual display ---------------------------------------------------------------------
+    def _can_install_vdd(self) -> bool:
+        if not hasattr(self, "_vdd_files"):
+            from . import vdisplay
+            self._vdd_files = sys.platform == "win32" and vdisplay.bundled_driver_dir() is not None
+        return self._vdd_files
+
+    def _update_vdd_button(self) -> None:
+        if getattr(self, "_vdd_busy", False):
+            return
+        if any(d.virtual for d in self._displays):
+            self.display_hint.configure(text=tr("display_hint_ok"), text_color=DIM)
+            self.vdd_button.configure(text=tr("vdd_about"), fg_color=CARD_ALT, hover_color="#2a3650")
+        elif self._can_install_vdd():
+            self.display_hint.configure(text=tr("display_hint"), text_color=DIM)
+            self.vdd_button.configure(text=tr("vdd_install"), fg_color=ACCENT, hover_color=ACCENT_HOVER)
+        else:
+            self.display_hint.configure(text=tr("display_hint"), text_color=DIM)
+            self.vdd_button.configure(text=tr("display_help"), fg_color=ACCENT, hover_color=ACCENT_HOVER)
+
+    def _vdd_button_pressed(self) -> None:
+        if self._can_install_vdd() and not any(d.virtual for d in self._displays):
+            self._run_vdd("install")
+        else:
+            self._show_vdd_help()
+
+    def _run_vdd(self, action: str, report=None) -> None:
+        """Installs or removes the virtual display in an elevated copy of the program, without freezing the window."""
+        from . import vdisplay
+        if getattr(self, "_vdd_busy", False):
+            return
+        self._vdd_busy = True
+        self.vdd_button.configure(state="disabled")
+        self.display_hint.configure(text=tr("vdd_working"), text_color=AMBER)
+        log_file = os.path.join(config_dir(), "virtual-display.log")
+
+        def work() -> None:
+            try:
+                os.remove(log_file)
+            except OSError:
+                pass
+            result = vdisplay.run_elevated(action, log_file)
+            try:
+                with open(log_file, encoding="utf-8", errors="replace") as fh:
+                    details = fh.read().strip()
+            except OSError:
+                details = ""
+            self._events.put(("virtual_display", {"result": result, "details": details, "report": report}))
+
+        threading.Thread(target=work, name="virtual-display", daemon=True).start()
+
+    def _vdd_finished(self, data: dict) -> None:
+        self._vdd_busy = False
+        self.vdd_button.configure(state="normal")
+        result = data["result"]
+        if data["details"]:
+            self._append_log(data["details"], "info" if result in ("installed", "present", "removed") else "warn")
+        text = tr("vdd_res_" + result)
+        good = result in ("installed", "present", "removed")
+        self._update_vdd_button()
+        self.display_hint.configure(text=text, text_color=GREEN if good else AMBER)
+        if data.get("report"):
+            data["report"](text, good)
+        # Windows needs a moment to bring the new monitor up (or to take it away).
+        for delay in (1500, 4000, 9000):
+            self.after(delay, lambda: self._refresh_displays(force=True))
 
     def _show_vdd_help(self) -> None:
         dialog = ctk.CTkToplevel(self, fg_color=BG)
@@ -512,23 +681,40 @@ class MainWindow(ctk.CTk):
             anchor="w", padx=20, pady=(18, 8))
         box = ctk.CTkTextbox(dialog, fg_color=CARD, text_color=TEXT, wrap="word", font=ctk.CTkFont(size=13))
         box.pack(fill="both", expand=True, padx=20)
-        box.insert("1.0", tr("vdd_text"))
+        bundled = self._can_install_vdd()
+        box.insert("1.0", tr("vdd_text" if bundled else "vdd_text_manual"))
         box.configure(state="disabled")
         result = ctk.CTkLabel(dialog, text="", text_color=AMBER, wraplength=660, justify="left")
         result.pack(anchor="w", padx=20, pady=(8, 0))
         buttons = ctk.CTkFrame(dialog, fg_color="transparent")
         buttons.pack(fill="x", padx=20, pady=14)
-        ctk.CTkButton(buttons, text=tr("vdd_download"), command=lambda: webbrowser.open(VDD_URL)).pack(side="left")
+        from . import vdisplay
+
+        def report(text: str, good: bool) -> None:
+            if result.winfo_exists():
+                result.configure(text=text, text_color=GREEN if good else AMBER)
 
         def add_mode() -> None:
-            from .vdisplay import ensure_resolution
-            result.configure(text=tr("vdd_" + ensure_resolution(1280, 800)))
+            result.configure(text=tr("vdd_" + vdisplay.ensure_resolution(1280, 800)))
 
-        ctk.CTkButton(buttons, text=tr("vdd_add"), fg_color=CARD_ALT, hover_color="#2a3650",
-                      command=add_mode).pack(side="left", padx=(10, 0))
+        ours = False
+        if bundled:
+            ours = vdisplay.installed_by_us()
+            if not vdisplay.driver_installed():
+                ctk.CTkButton(buttons, text=tr("vdd_install"),
+                              command=lambda: self._run_vdd("install", report)).pack(side="left", padx=(0, 10))
+            elif ours:
+                ctk.CTkButton(buttons, text=tr("vdd_remove"), fg_color=CARD_ALT, hover_color="#2a3650",
+                              command=lambda: self._run_vdd("remove", report)).pack(side="left", padx=(0, 10))
+        else:
+            ctk.CTkButton(buttons, text=tr("vdd_download"), fg_color=CARD_ALT, hover_color="#2a3650",
+                          command=lambda: webbrowser.open(VDD_URL)).pack(side="left", padx=(0, 10))
+        if not ours:        # the one DeckDisplay installs has this resolution from the start
+            ctk.CTkButton(buttons, text=tr("vdd_add"), fg_color=CARD_ALT, hover_color="#2a3650",
+                          command=add_mode).pack(side="left", padx=(0, 10))
         if sys.platform == "win32":
             ctk.CTkButton(buttons, text=tr("vdd_settings"), fg_color=CARD_ALT, hover_color="#2a3650",
-                          command=lambda: os.startfile("ms-settings:display")).pack(side="left", padx=10)  # noqa: S606
+                          command=lambda: os.startfile("ms-settings:display")).pack(side="left")  # noqa: S606
         ctk.CTkButton(buttons, text=tr("close"), width=100, fg_color=CARD_ALT, hover_color="#2a3650",
                       command=dialog.destroy).pack(side="right")
         dialog.after(150, dialog.lift)
@@ -619,13 +805,19 @@ class MainWindow(ctk.CTk):
                 self._show_stats(None)
             else:
                 self._stream = data
+                self._show_link()
             self._update_state()
+            self._update_link_hint()
         elif name == "devices":
+            chosen = next((d.instance for d in self._devices if device_label(d) == self.device_menu.get()), "")
             self._devices = data["devices"]
-            labels = [d.label for d in self._devices] or [tr("device_none")]
-            current = self.device_menu.get()
+            labels = [device_label(d) for d in self._devices] or [tr("device_none")]
+            keep = next((device_label(d) for d in self._devices if d.instance and d.instance == chosen), labels[0])
             self.device_menu.configure(values=labels)
-            self.device_menu.set(current if current in labels else labels[0])
+            self.device_menu.set(keep)
+            self._update_link_hint()
+        elif name == "virtual_display":
+            self._vdd_finished(data)
         elif name == "connected":
             self._client_name = data["client"].name or data["client"].address
             self._update_state()
@@ -641,8 +833,19 @@ class MainWindow(ctk.CTk):
             self._append_log(data["text"])
             self.diag_button.configure(state="normal")
 
+    def _show_link(self) -> None:
+        """The line that says how the Deck is connected right now: by cable or over the network."""
+        link = self._stream.get("link") if self._stream else ""
+        if not link:
+            self.now_link.pack_forget()
+            return
+        self.now_link.configure(text=tr("now_link") % (tr("link_" + link), self._stream.get("address", "")),
+                                text_color=GREEN if link == "usb" else TEXT)
+        self.now_link.pack(anchor="w", padx=16, before=self.now_line1)
+
     def _show_stats(self, data: Optional[dict]) -> None:
         if not data or not self._stream:
+            self._show_link()
             self.now_line1.configure(text=tr("now_idle"))
             self.now_line2.configure(text="")
             return
@@ -663,13 +866,15 @@ class MainWindow(ctk.CTk):
         if not self._ffmpeg_ok:
             text, colour, tray_state = tr("state_no_ffmpeg"), RED, "error"
         elif state == "streaming":
-            text, colour, tray_state = tr("state_streaming") % (self._client_name or "Steam Deck"), GREEN, "streaming"
+            link = tr("link_" + (self._stream.get("link") or "network"))
+            text, colour, tray_state = tr("state_streaming") % (self._client_name or "Steam Deck", link), GREEN, "streaming"
         elif state == "starting":
             text, colour, tray_state = tr("state_starting"), AMBER, "busy"
         elif state == "connecting":
             text, colour, tray_state = tr("state_connecting") % self._state_data.get("address", ""), AMBER, "busy"
         elif state == "searching" or active:
-            text, colour, tray_state = tr("state_searching"), AMBER, "busy"
+            mode = self.service.link_mode
+            text, colour, tray_state = tr("state_searching" + ("" if mode == "auto" else "_" + mode)), AMBER, "busy"
         else:
             text, colour, tray_state = tr("state_idle"), FAINT, "idle"
         self.status_text.configure(text=text)

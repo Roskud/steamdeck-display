@@ -35,11 +35,14 @@ class FakeSystem:
         self.address_flag = tmp_path / "address-set"
         self.no_rndis_flag = tmp_path / "kernel-without-rndis"
         self.dnsmasq_flag = tmp_path / "dnsmasq-works"
+        self.neighbours = tmp_path / "neighbours"          # what "ip neigh show" prints: who has spoken on the link
         self._stub("ip", 'echo "ip $*" >> "%s"\n'
                          'case "$*" in\n'
                          '  *"addr show"*) [ -e "%s" ] && echo "    inet 10.77.77.2/30 scope global usb0" ;;\n'
                          '  *"addr replace"*) touch "%s" ;;\n'
-                         'esac\nexit 0\n' % (self.log, self.address_flag, self.address_flag))
+                         '  *"neigh show"*) [ -e "%s" ] && cat "%s" ;;\n'
+                         'esac\nexit 0\n' % (self.log, self.address_flag, self.address_flag, self.neighbours,
+                                              self.neighbours))
         self._stub("pgrep", '[ -e "%s" ]\n' % self.client_flag)
         # dnsmasq is "not usable" (which forces the built-in server) unless the flag file exists;
         # then it behaves like the real one: goes to the background and leaves its pid behind.
@@ -191,6 +194,10 @@ def test_network_and_dhcp_come_up_once_the_interface_exists(system):
     assert done.returncode == 0, done.stderr
     calls = system.calls()
     assert "ip link set usb0 up" in calls and "ip addr replace 10.77.77.2/30 dev usb0" in calls
+    # a self-assigned address too: a PC that got nothing from DHCP still reaches the Deck there.
+    # It comes second and with the same scope: the first address is the one broadcasts are sent from.
+    assert "ip addr replace 169.254.77.2/16 dev usb0\n" in calls and "scope link" not in calls
+    assert calls.index("addr replace 10.77.77.2/30") < calls.index("addr replace 169.254.77.2/16")
     assert read(system.root / "proc/sys/net/ipv6/conf/usb0/disable_ipv6") == "1", "the link is IPv4 only"
     # dnsmasq was unusable, so the built-in server takes over: Deck address, PC address, netmask
     assert "dhcp-mini.py usb0 10.77.77.2 10.77.77.1 255.255.255.252" in calls
@@ -200,7 +207,7 @@ def test_network_and_dhcp_come_up_once_the_interface_exists(system):
     before = system.calls().count("dhcp-mini.py")
     system.run("start")                                # a later pass finds everything in place
     assert system.calls().count("dhcp-mini.py") == before, "the DHCP server must not be started twice"
-    assert system.calls().count("addr replace") == 1, "the address must not be re-applied when it is already there"
+    assert system.calls().count("addr replace") == 2, "the addresses must not be re-applied when they are already there"
     status = system.run("status").stdout
     assert "ready - plug the cable" in status and "usb0" in status
 
@@ -224,7 +231,58 @@ def test_dhcp_follows_the_interface_when_the_kernel_makes_a_new_one(system):
     assert system.calls().count("dnsmasq ") == 2, "a server bound to the old interface hears nothing"
     assert read(run / "dnsmasq.pid") != first
     assert not running(first), "the old server must be stopped"
-    assert system.calls().count("addr replace") == 2
+    assert system.calls().count("addr replace") == 4
+
+
+def test_status_tells_an_ordinary_user_the_truth(system):
+    """`status` is run without sudo; it must still see a DHCP server that belongs to root."""
+    system.add_udc("configured")
+    system.run("start")
+    system.add_interface()
+    system.run("start")
+    run = system.root / "run/deckdisplay"
+    status = system.run("status").stdout
+    assert "DHCP      : running (built-in), gives the PC 10.77.77.1" in status
+    assert "not heard from yet" in status, "nobody has spoken on the link so far"
+
+    # Process 1 always exists and (unless the tests run as root) may not be signalled by this user.
+    subprocess.run(["kill", read(run / "dhcp.pid")])
+    (run / "dhcp.pid").write_text("1\n")
+    (run / "dhcp.log").write_text("serving 10.77.77.1 on usb0\nlease 10.77.77.1 02:a7:a2:e8:8f:01 DESKTOP-GAME\n")
+    system.neighbours.write_text("10.77.77.1 lladdr 02:a7:a2:e8:8f:01 REACHABLE\n")
+    status = system.run("status").stdout
+    assert "DHCP      : running (built-in)" in status and "taken by DESKTOP-GAME (02:a7:a2:e8:8f:01)" in status
+    assert "PC        : talking to the Deck from 10.77.77.1" in status
+
+    # dnsmasq keeps its own list of leases; a PC without a name is still reported
+    (run / "dhcp.log").unlink()
+    (run / "dhcp.server").write_text("dnsmasq\n")
+    (run / "dnsmasq.leases").write_text("1764500000 02:a7:a2:e8:8f:01 10.77.77.1 * 01:02:a7:a2:e8:8f:01\n")
+    status = system.run("status").stdout
+    assert "DHCP      : running (dnsmasq)" in status and "taken by a PC (02:a7:a2:e8:8f:01)" in status
+
+    # the PC gave itself an address: say so, and that the link works anyway
+    system.neighbours.write_text("10.77.77.1  FAILED\n169.254.20.7 lladdr 02:a7:a2:e8:8f:01 STALE\n")
+    status = system.run("status").stdout
+    assert "talking to the Deck from 169.254.20.7" in status and "did not take 10.77.77.1" in status
+
+    # a service left over from an older version does not say which server it started
+    (run / "dhcp.server").unlink()
+    assert "DHCP      : running, gives the PC 10.77.77.1" in system.run("status").stdout
+
+    (run / "dhcp.pid").unlink()
+    status = system.run("status").stdout
+    assert "DHCP      : NOT running" in status
+
+
+def test_status_notices_a_service_left_behind_by_an_older_version(system):
+    """The service runs its own copy of the script; updating the program must not leave it behind unnoticed."""
+    assert system.run("install").returncode == 0
+    assert "another version" not in system.run("status").stdout
+    with open(system.root / "etc/deckdisplay/usb-gadget.sh", "a") as old:
+        old.write("# an older version\n")
+    status = system.run("status").stdout
+    assert "another version" in status and "usb-gadget.sh install" in status
 
 
 def test_placeholder_interface_name_is_not_used(system):
