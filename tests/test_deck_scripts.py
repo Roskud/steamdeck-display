@@ -152,3 +152,47 @@ def test_installer_installs_into_the_home_directory_and_uninstalls(tmp_path):
     refused = subprocess.run(["bash", str(package / "install.sh"), "--no-usb"], env=env, capture_output=True, text=True,
                              stdin=subprocess.DEVNULL, start_new_session=True, timeout=60)
     assert refused.returncode == 0 and len((tmp_path / "sudo.log").read_text().splitlines()) == 1, "--no-usb must be respected"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs Linux")
+def test_uninstalling_from_anywhere_and_in_russian(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("the scripts refuse to run as root")
+    package = tmp_path / "DeckDisplay-SteamDeck"
+    package.mkdir()
+    for name in ("deckdisplay.sh", "install.sh", "uninstall.sh", "usb-gadget.sh", "dhcp-mini.py"):
+        target = package / name
+        target.write_bytes(open(os.path.join(DECK, name), "rb").read())
+        target.chmod(0o755)
+    client = package / "deckdisplay-client"
+    client.write_text("#!/bin/sh\necho 9.9.9\n")
+    client.chmod(0o755)
+    (package / "VERSION").write_text("9.9.9\n")
+    home = tmp_path / "home"
+    (home / "Desktop").mkdir(parents=True)
+    state = home / ".local/state/deckdisplay"
+    env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "XDG_DATA_HOME": str(home / ".local/share"),
+           "DECKDISPLAY_SYSROOT": str(tmp_path / "sysroot")}
+    run = dict(env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL, start_new_session=True, timeout=60)
+    assert subprocess.run(["bash", str(package / "install.sh"), "--no-usb"], **run).returncode == 0
+    prefix = home / ".local/share/deckdisplay"
+    state.mkdir(parents=True)
+    (state / "client.log").write_text("log")
+
+    # the one-liner: install.sh --uninstall hands over to the installed uninstall.sh
+    gone = subprocess.run(["bash", str(package / "install.sh"), "--uninstall"], **dict(run, env=dict(env, LANG="ru_RU.UTF-8")))
+    assert gone.returncode == 0, gone.stdout + gone.stderr
+    assert "DeckDisplay удалён" in gone.stdout and "библиотеки" in gone.stdout
+    assert not prefix.exists() and not state.exists()
+    assert not (home / ".local/share/applications/deckdisplay.desktop").exists()
+    assert not (home / "Desktop/DeckDisplay.desktop").exists()
+    again = subprocess.run(["bash", str(package / "install.sh"), "--uninstall"], **run)
+    assert again.returncode == 0 and "not installed" in again.stdout
+
+    # uninstall.sh never deletes a folder that is not a DeckDisplay installation
+    stranger = tmp_path / "stranger"
+    stranger.mkdir()
+    (stranger / "uninstall.sh").write_bytes(open(os.path.join(DECK, "uninstall.sh"), "rb").read())
+    (stranger / "precious.txt").write_text("keep me")
+    refused = subprocess.run(["bash", str(stranger / "uninstall.sh")], **run)
+    assert refused.returncode != 0 and (stranger / "precious.txt").exists()

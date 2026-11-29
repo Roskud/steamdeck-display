@@ -250,6 +250,22 @@ DeckDisplay.exe --minimized                             # запуск свёр�
 
 При обращении приложите журнал с ПК (вкладка «Журнал» → «Копировать», а лучше файл `%APPDATA%\DeckDisplay\deckdisplay.log`) и `client.log` с Deck.
 
+## Удаление
+
+**Steam Deck** (режим рабочего стола → Konsole), любой из вариантов:
+
+```bash
+~/.local/share/deckdisplay/uninstall.sh
+```
+
+```bash
+curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/install.sh | bash -s -- --uninstall
+```
+
+Убираются программа, её значки в меню и на рабочем столе, журнал и — если она была настроена — служба USB‑связи (для неё спросят пароль `sudo`). Ярлык в библиотеке Steam уберите в самом Steam: выберите DeckDisplay → «Управление» (шестерёнка) → «Удалить стороннюю игру из библиотеки». Этот список ведёт Steam, и менять его в обход Steam небезопасно.
+
+**ПК с Windows:** «Параметры» → «Приложения» → DeckDisplay → «Удалить». Убираются программа, ярлыки и драйвер виртуального дисплея, если его ставил DeckDisplay. Настройки и журнал остаются в `%APPDATA%\DeckDisplay` — эту папку можно удалить вручную.
+
 ## Что проверено, а что нет
 
 Проверяется автоматически при каждом изменении ([GitHub Actions](https://github.com/Roskud/steamdeck-display/actions)):

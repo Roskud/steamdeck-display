@@ -6,8 +6,9 @@
 #   From the unpacked release:   ./install.sh [--usb]
 #   Straight from the internet:  curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/install.sh | bash -s -- --usb
 #
-#   --usb      also set up the USB cable link (the Deck as a USB network adapter for the PC)
-#   --no-usb   do not ask about the USB cable link
+#   --usb        also set up the USB cable link (the Deck as a USB network adapter for the PC)
+#   --no-usb     do not ask about the USB cable link
+#   --uninstall  remove DeckDisplay again (the same as running uninstall.sh in its folder)
 set -euo pipefail
 
 REPO="Roskud/steamdeck-display"
@@ -27,17 +28,31 @@ warn() { printf '\033[1;33m!!\033[0m  %s\n' "$*" >&2; }
 die() { printf '\033[1;31mxx\033[0m  %s\n' "$*" >&2; exit 1; }
 
 USB=ask
+UNINSTALL=0
 for arg in "$@"; do
     case "$arg" in
+        --uninstall) UNINSTALL=1 ;;
         --usb) USB=yes ;;
         --no-usb) USB=no ;;
-        -h|--help) sed -n '2,11p' "${BASH_SOURCE[0]:-$0}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,12p' "${BASH_SOURCE[0]:-$0}" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) die "$(t "unknown option: $arg" "неизвестный параметр: $arg")" ;;
     esac
 done
 
 if [ "$(id -u)" = "0" ]; then
     die "$(t "Run this as your normal user (deck), not with sudo." "Запускайте от обычного пользователя (deck), без sudo.")"
+fi
+if [ "$UNINSTALL" = 1 ]; then
+    if [ -f "$PREFIX/uninstall.sh" ]; then
+        exec bash "$PREFIX/uninstall.sh"
+    fi
+    if [ -f "${DECKDISPLAY_SYSROOT:-}/etc/deckdisplay/usb-gadget.sh" ]; then
+        say "$(t "Only the USB cable link service is left; removing it needs your password." \
+                 "Осталась только служба USB-связи; для её удаления нужен пароль.")"
+        exec sudo "${DECKDISPLAY_SYSROOT:-}/etc/deckdisplay/usb-gadget.sh" uninstall
+    fi
+    say "$(t "DeckDisplay is not installed in" "DeckDisplay не установлен в") $PREFIX"
+    exit 0
 fi
 [ "$(uname -m)" = "x86_64" ] || die "$(t "DeckDisplay is built for x86_64, this machine is $(uname -m)." "DeckDisplay собран для x86_64, а это $(uname -m).")"
 

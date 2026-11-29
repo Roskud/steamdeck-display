@@ -250,6 +250,22 @@ DeckDisplay.exe --minimized                             # start minimised to the
 
 When you ask for help, attach the log from the PC ("Log" tab → "Copy", or better the file `%APPDATA%\DeckDisplay\deckdisplay.log`) and `client.log` from the Deck.
 
+## Uninstalling
+
+**Steam Deck** (Desktop Mode → Konsole), either of:
+
+```bash
+~/.local/share/deckdisplay/uninstall.sh
+```
+
+```bash
+curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/install.sh | bash -s -- --uninstall
+```
+
+This removes the program, its menu and desktop icons, its log and — if it was set up — the USB link service (that asks for the `sudo` password). Remove the shortcut in the Steam library in Steam itself: select DeckDisplay → Manage (gear) → Remove non-Steam game from your library. Steam keeps that list, and changing it behind Steam's back is not safe.
+
+**Windows PC:** Settings → Apps → DeckDisplay → Uninstall. This removes the program, its shortcuts and the virtual display driver if DeckDisplay installed it. Settings and the log stay in `%APPDATA%\DeckDisplay` — delete that folder by hand if you like.
+
 ## What has been verified, and what has not
 
 Checked automatically on every change ([GitHub Actions](https://github.com/Roskud/steamdeck-display/actions)):
