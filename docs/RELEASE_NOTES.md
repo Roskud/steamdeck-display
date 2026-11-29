@@ -1,4 +1,4 @@
-## DeckDisplay 2.2.1 — Steam Deck как второй монитор для ПК
+## DeckDisplay 2.3.0 — Steam Deck как второй монитор для ПК
 
 ### Что скачать
 
@@ -16,6 +16,10 @@ curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/
 ```
 
 **Обновление.** На ПК запустите новый установщик поверх старой версии с галочкой «Установить виртуальный дисплей». Старый драйвер виртуального дисплея установщик уберёт сам. С 2.1.0 на Deck ничего обновлять не нужно; с 2.0 выполните на Deck ту же команду ещё раз — она обновит и программу, и службу USB‑связи (спросит пароль `sudo`). Версии 2.0 и 2.1 совместимы между собой; чтобы способ подключения был виден и на ПК, и на Deck, обновите обе стороны.
+
+### Что нового в 2.3.0
+
+- **Новое окно на ПК.** Тёмная тема с фиолетовым акцентом, иконки во вкладках, карточках и кнопках, переключатель подключения с иконками (Авто, Кабель USB, Wi‑Fi / сеть). В блоке «Сейчас» — как подключён Deck (зелёная плашка «Активно»), разрешение, способ захвата и кодирования, кадры в секунду, а строкой ниже — задержка, сеть, битрейт и декодер на Deck.
 
 ### Что нового в 2.2.1
 
@@ -65,12 +69,16 @@ curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/
 
 ---
 
-## DeckDisplay 2.2.1 — your Steam Deck as a second monitor for a PC
+## DeckDisplay 2.3.0 — your Steam Deck as a second monitor for a PC
 
 - **Windows 10/11:** run **`DeckDisplay-Setup-x64.exe`**. It installs the program, FFmpeg and Parsec's virtual display driver — nothing else to download, no internet needed. (`DeckDisplay-Windows-x64.zip` is the same without installing; the virtual display is then set up with a button in the program.)
 - **Steam Deck:** in Desktop Mode open Konsole and run
   `curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/install.sh | bash -s -- --usb`
   (or unpack `DeckDisplay-SteamDeck.tar.gz` and run `./install.sh`). Coming from 2.1.0 the Deck needs no update; from 2.0, run the same command again: it updates the USB link service too.
+
+New in 2.3.0:
+
+- **A new window on the PC.** A dark theme with a purple accent, icons on the tabs, cards and buttons, a connection switch with icons (Automatic, USB cable, Wi‑Fi / network). "Right now" shows how the Deck is connected (a green "Active" pill), the resolution, the capture and encoding method and the frame rate, with latency, network, bitrate and decoder on the Deck underneath.
 
 New in 2.2.1:
 

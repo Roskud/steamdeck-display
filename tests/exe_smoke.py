@@ -132,10 +132,17 @@ def window(exe, work, env, screenshot):
         def near(colour, expected, tolerance=10):
             return all(abs(a - b) <= tolerance for a, b in zip(colour, expected))
 
+        from deckdisplay_host import theme
+
+        def rgb(colour):
+            return tuple(int(colour[i:i + 2], 16) for i in (1, 3, 5))
+
         header, body = pixel(w // 2, 12), pixel(8, height - 60)
         print("      header pixel %s, body pixel %s" % (header, body))
-        check(near(header, (0x16, 0x1D, 0x2B)), "the header is painted in the interface's own dark colour")
-        check(near(body, (0x0E, 0x13, 0x1D)), "the window body is painted too")
+        check(near(header, rgb(theme.BG)), "the window is painted in the interface's own dark colour")
+        check(near(body, rgb(theme.BG)), "all the way down")
+        accent = [pixel(x, y) for y in range(0, min(height, 140), 2) for x in range(0, min(w, 60), 2)]
+        check(any(near(p, rgb(theme.ACCENT), 24) for p in accent), "the purple accent bar of the title is there")
     finally:
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
     text = read(os.path.join(env["DECKDISPLAY_CONFIG_DIR"], "deckdisplay.log"))

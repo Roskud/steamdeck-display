@@ -28,11 +28,61 @@ log = logging.getLogger("deckdisplay.gui")
 VDD_URL = "https://github.com/nomi-san/parsec-vdd#readme"
 PROJECT_URL = "https://github.com/Roskud/steamdeck-display"
 
-BG, CARD, CARD_ALT = "#0e131d", "#161d2b", "#1d2637"
-TEXT, DIM, FAINT = "#e9eef6", "#9dabc0", "#6b7a92"
-ACCENT, ACCENT_HOVER = "#1f8ae0", "#1873bd"
-GREEN, AMBER, RED = "#3ddc84", "#ffb74d", "#ff6b6b"
-STOP, STOP_HOVER = "#c2463f", "#a23a34"
+from . import theme  # noqa: E402
+from .theme import (ACCENT, ACCENT_HOVER, ACCENT_ICON, ACCENT_SOFT, ACCENT_SOFT_BORDER, AMBER, BG, CARD,  # noqa: E402
+                    CARD_BORDER, DIM, FAINT, FIELD, FIELD_BORDER, FIELD_HOVER, FONT_FAMILY, GREEN, GREEN_BADGE,
+                    GREEN_SOFT, GREEN_SOFT_BORDER, LOG_BG, RED, SEPARATOR, TEXT)
+
+CARD_ALT = FIELD
+
+
+def font(size: int, weight: str = "normal") -> ctk.CTkFont:
+    return ctk.CTkFont(family=FONT_FAMILY, size=size, weight=weight)
+
+
+_ICONS: Dict[tuple, ctk.CTkImage] = {}
+
+
+def icon(name: str, colour: str = TEXT, size: int = 18) -> ctk.CTkImage:
+    """A line icon from theme.py, drawn at three times its size so it stays sharp on high-DPI screens."""
+    key = (name, colour, size)
+    if key not in _ICONS:
+        image = theme.icon_image(name, colour, size * 3)
+        _ICONS[key] = ctk.CTkImage(light_image=image, dark_image=image, size=(size, size))
+    return _ICONS[key]
+
+
+class Segmented:
+    """A row of buttons where one is chosen, each with an optional icon - the reference's toggle."""
+
+    def __init__(self, parent, options, value, command, height: int = 38, size: int = 14) -> None:
+        self._command = command
+        self.frame = ctk.CTkFrame(parent, fg_color=FIELD, corner_radius=11, border_width=1, border_color=FIELD_BORDER)
+        self._buttons = {}
+        for item, label, glyph in options:
+            button = ctk.CTkButton(self.frame, text=label, height=height - 8, corner_radius=8, font=font(size),
+                                   fg_color="transparent", hover_color=FIELD_HOVER, text_color=DIM, compound="left",
+                                   width=10, command=lambda v=item: self._pressed(v))
+            button.pack(side="left", padx=3, pady=3)
+            self._buttons[item] = (button, glyph)
+        self.value = None
+        self.set(value)
+
+    def set(self, value) -> None:
+        if value not in self._buttons:
+            value = next(iter(self._buttons))
+        self.value = value
+        for item, (button, glyph) in self._buttons.items():
+            chosen = item == value
+            button.configure(fg_color=ACCENT if chosen else "transparent", hover_color=ACCENT_HOVER if chosen else FIELD_HOVER,
+                             text_color=TEXT if chosen else DIM,
+                             image=icon(glyph, TEXT if chosen else DIM, size=17) if glyph else None)
+            button.configure(width=max(64, button.winfo_reqwidth()))
+
+    def _pressed(self, value) -> None:
+        if value != self.value:
+            self.set(value)
+            self._command(value)
 
 i18n.register({
     "subtitle": ("Second monitor on your Steam Deck", "Второй монитор на Steam Deck"),
@@ -108,6 +158,11 @@ i18n.register({
                        "Не получилось; подробности — на вкладке «Журнал»."),
     "card_now": ("Right now", "Сейчас"),
     "now_idle": ("Nothing is being streamed.", "Трансляция не идёт."),
+    "now_active": ("Active", "Активно"),
+    "now_fps": ("%.0f fps", "%.0f кадр/с"),
+    "now_on_deck": ("On the Deck: %(cfps)s fps  ·  latency %(lat)s ms  ·  network %(rtt).1f ms  ·  %(mbit).1f Mbit/s  ·  decoder %(dec)s",
+                    "На Deck: %(cfps)s кадр/с  ·  задержка %(lat)s мс  ·  сеть %(rtt).1f мс  ·  %(mbit).1f Мбит/с  ·  декодер %(dec)s"),
+    "state_streaming_short": ("Streaming: %s  ·  %s", "Трансляция: %s  ·  %s"),
     "now_link": ("Connection: %s  (%s)", "Подключение: %s  (%s)"),
     "now_line1": ("%(fps).0f fps  ·  %(mbit).1f Mbit/s  ·  %(size)s  ·  %(pipeline)s",
                   "%(fps).0f кадр/с  ·  %(mbit).1f Мбит/с  ·  %(size)s  ·  %(pipeline)s"),
@@ -277,6 +332,19 @@ def display_label(d: Display) -> str:
     return "%s  -  %s" % (text, name)
 
 
+def option_menu(parent, values, command, width: int = 250) -> ctk.CTkOptionMenu:
+    return ctk.CTkOptionMenu(parent, values=values, width=width, height=38, command=command, corner_radius=10,
+                             fg_color=FIELD, button_color=FIELD, button_hover_color=FIELD_HOVER, text_color=TEXT,
+                             font=font(14), dropdown_font=font(14), dropdown_fg_color=CARD,
+                             dropdown_hover_color=FIELD_HOVER, dynamic_resizing=False)
+
+
+def flat_button(parent, text: str, command, glyph: str = "", width: int = 120) -> ctk.CTkButton:
+    return ctk.CTkButton(parent, text=text, command=command, width=width, height=38, corner_radius=10,
+                         fg_color=FIELD, hover_color=FIELD_HOVER, border_width=1, border_color=FIELD_BORDER,
+                         text_color=TEXT, font=font(14), image=icon(glyph, DIM, 16) if glyph else None, compound="left")
+
+
 class Choice:
     """An option menu bound to one setting: shows labels, stores values."""
 
@@ -284,8 +352,7 @@ class Choice:
         self._values = [v for v, _ in options]
         self._labels = [_label(key) for _, key in options]
         self._on_change = on_change
-        self.widget = ctk.CTkOptionMenu(parent, values=self._labels, width=width, command=self._changed,
-                                        fg_color=CARD_ALT, button_color=CARD_ALT, button_hover_color="#2a3650")
+        self.widget = option_menu(parent, self._labels, self._changed, width=width)
         self.widget.set(self._labels[self._values.index(value)] if value in self._values else self._labels[0])
 
     def _changed(self, label: str) -> None:
@@ -311,8 +378,8 @@ class MainWindow(ctk.CTk):
         self._ffmpeg_ok = True
 
         self.title(APP_NAME)
-        self.geometry("860x690")
-        self.minsize(780, 600)
+        self.geometry("1000x800")
+        self.minsize(900, 660)
         self._set_icon()
 
         self.service = HostService(settings, lambda name, data: self._events.put((name, data)))
@@ -345,130 +412,162 @@ class MainWindow(ctk.CTk):
             log.debug("window icon not set", exc_info=True)
 
     def _build(self) -> None:
-        header = ctk.CTkFrame(self, fg_color=CARD, corner_radius=0, height=84)
-        header.pack(fill="x")
-        header.pack_propagate(False)
+        header = ctk.CTkFrame(self, fg_color="transparent")
+        header.pack(fill="x", padx=26, pady=(18, 6))
+        ctk.CTkFrame(header, fg_color=ACCENT, width=5, height=58, corner_radius=3).pack(side="left", padx=(0, 18))
         titles = ctk.CTkFrame(header, fg_color="transparent")
-        titles.pack(side="left", padx=22)
-        ctk.CTkLabel(titles, text=APP_NAME, font=ctk.CTkFont(size=24, weight="bold"), text_color=TEXT).pack(anchor="w")
-        ctk.CTkLabel(titles, text=tr("subtitle"), font=ctk.CTkFont(size=12), text_color=DIM).pack(anchor="w")
-        self.toggle_button = ctk.CTkButton(header, text=tr("start"), width=130, height=42, corner_radius=10,
-                                           font=ctk.CTkFont(size=15, weight="bold"), command=self._toggle)
-        self.toggle_button.pack(side="right", padx=22)
-        status = ctk.CTkFrame(header, fg_color=CARD_ALT, corner_radius=18)
-        status.pack(side="right", padx=4)
-        self.status_dot = ctk.CTkLabel(status, text="●", font=ctk.CTkFont(size=15), text_color=FAINT)
-        self.status_dot.pack(side="left", padx=(14, 6), pady=7)
-        self.status_text = ctk.CTkLabel(status, text="", font=ctk.CTkFont(size=13), text_color=TEXT)
-        self.status_text.pack(side="left", padx=(0, 16))
+        titles.pack(side="left")
+        ctk.CTkLabel(titles, text=APP_NAME, font=font(28, "bold"), text_color=TEXT).pack(anchor="w")
+        ctk.CTkLabel(titles, text=tr("subtitle"), font=font(14), text_color=DIM).pack(anchor="w")
+        self.toggle_button = ctk.CTkButton(header, text=tr("start"), width=150, height=48, corner_radius=14,
+                                           font=font(16, "bold"), compound="left", command=self._toggle)
+        self.toggle_button.pack(side="right")
+        status = ctk.CTkFrame(header, fg_color=CARD, corner_radius=22, border_width=1, border_color=CARD_BORDER, height=46)
+        status.pack(side="right", padx=16)
+        self.status_dot = ctk.CTkLabel(status, text="●", font=font(16), text_color=FAINT)
+        self.status_dot.pack(side="left", padx=(18, 8), pady=8)
+        self.status_text = ctk.CTkLabel(status, text="", font=font(14), text_color=TEXT)
+        self.status_text.pack(side="left", padx=(0, 6))
+        self.status_icon = ctk.CTkLabel(status, text="", image=None, width=1)
+        self.status_icon.pack(side="left", padx=(4, 18))
 
-        self.tabs = ctk.CTkTabview(self, fg_color=BG, segmented_button_fg_color=CARD,
-                                   segmented_button_selected_color=ACCENT, segmented_button_selected_hover_color=ACCENT_HOVER,
-                                   segmented_button_unselected_color=CARD, corner_radius=10)
-        self.tabs.pack(fill="both", expand=True, padx=14, pady=(6, 4))
+        bar = ctk.CTkFrame(self, fg_color="transparent")
+        bar.pack(fill="x", padx=26)
+        tabs = ctk.CTkFrame(bar, fg_color="transparent")
+        tabs.pack(pady=(2, 8))
+        ctk.CTkFrame(self, fg_color=SEPARATOR, height=2, corner_radius=0, border_width=0).pack(fill="x", padx=26)
+        footer = ctk.CTkFrame(self, fg_color="transparent")
+        footer.pack(side="bottom", fill="x", padx=26, pady=(0, 10))
+        ctk.CTkLabel(footer, text="  %s %s" % (APP_NAME, __version__), image=icon("info", FAINT, 16), compound="left",
+                     font=font(12), text_color=FAINT).pack(side="right")
         self._tab_names = [tr("tab_main"), tr("tab_settings"), tr("tab_log")]
-        for name in self._tab_names:
-            self.tabs.add(name)
-        self._build_main(self.tabs.tab(self._tab_names[0]))
-        self._build_settings(self.tabs.tab(self._tab_names[1]))
-        self._build_log(self.tabs.tab(self._tab_names[2]))
+        self._tab_buttons, self._tab_frames = [], []
+        body = ctk.CTkFrame(self, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=26, pady=(14, 0))
+        for index, (name, glyph) in enumerate(zip(self._tab_names, ("home", "settings", "log"))):
+            button = ctk.CTkButton(tabs, text=name, image=icon(glyph, TEXT, 20), compound="left", height=44, width=170,
+                                   corner_radius=12, font=font(15), text_color=TEXT, fg_color="transparent",
+                                   hover_color=FIELD, border_width=1, border_color=BG,
+                                   command=lambda i=index: self._select_tab(i))
+            button.pack(side="left", padx=8)
+            self._tab_buttons.append(button)
+            self._tab_frames.append(ctk.CTkFrame(body, fg_color="transparent"))
+        self._build_main(self._tab_frames[0])
+        self._build_settings(self._tab_frames[1])
+        self._build_log(self._tab_frames[2])
+        self._select_tab(0)
 
-        footer = ctk.CTkLabel(self, text="%s %s" % (APP_NAME, __version__), font=ctk.CTkFont(size=11), text_color=FAINT)
-        footer.pack(side="bottom", anchor="e", padx=18, pady=(0, 6))
+    def _select_tab(self, index: int) -> None:
+        for i, (button, frame) in enumerate(zip(self._tab_buttons, self._tab_frames)):
+            chosen = i == index
+            button.configure(fg_color=ACCENT_SOFT if chosen else "transparent",
+                             border_color=ACCENT_SOFT_BORDER if chosen else BG,
+                             hover_color=ACCENT_SOFT if chosen else FIELD)
+            if chosen:
+                frame.pack(fill="both", expand=True)
+            else:
+                frame.pack_forget()
 
-    def _card(self, parent, title: str) -> ctk.CTkFrame:
-        card = ctk.CTkFrame(parent, fg_color=CARD, corner_radius=12)
-        card.pack(fill="x", padx=4, pady=(0, 10))
-        ctk.CTkLabel(card, text=title, font=ctk.CTkFont(size=15, weight="bold"), text_color=TEXT).pack(
-            anchor="w", padx=16, pady=(12, 6))
+    def _card(self, parent, title: str, glyph: str = "") -> ctk.CTkFrame:
+        card = ctk.CTkFrame(parent, fg_color=CARD, corner_radius=16, border_width=1, border_color=CARD_BORDER)
+        card.pack(fill="x", pady=(0, 12))
+        ctk.CTkLabel(card, text="   " + title if glyph else title, image=icon(glyph, ACCENT_ICON, 24) if glyph else None,
+                     compound="left", font=font(18, "bold"), text_color=TEXT).pack(anchor="w", padx=20, pady=(14, 8))
         return card
 
     def _build_main(self, tab) -> None:
-        device = self._card(tab, tr("card_device"))
-        self.device_menu = ctk.CTkOptionMenu(device, values=[tr("device_none")], command=self._device_chosen, width=520,
-                                             fg_color=CARD_ALT, button_color=CARD_ALT, button_hover_color="#2a3650",
-                                             dynamic_resizing=False)
-        self.device_menu.pack(anchor="w", padx=16, pady=(0, 6))
+        device = self._card(tab, tr("card_device"), "deck")
+        self.device_menu = option_menu(device, [tr("device_none")], self._device_chosen, width=560)
+        self.device_menu.pack(anchor="w", padx=20, pady=(0, 10))
         link = ctk.CTkFrame(device, fg_color="transparent")
-        link.pack(fill="x", padx=16, pady=(0, 2))
-        ctk.CTkLabel(link, text=tr("link_label"), text_color=DIM).pack(side="left")
+        link.pack(fill="x", padx=20, pady=(0, 2))
+        ctk.CTkLabel(link, text=tr("link_label"), text_color=TEXT, font=font(14)).pack(side="left", padx=(0, 14))
         self._link_modes = [("auto", tr("link_auto")), ("usb", tr("link_usb_only")), ("network", tr("link_network_only"))]
-        self.link_buttons = ctk.CTkSegmentedButton(link, values=[label for _mode, label in self._link_modes],
-                                                   command=self._link_chosen, fg_color=CARD_ALT,
-                                                   unselected_color=CARD_ALT, unselected_hover_color="#2a3650")
-        self.link_buttons.pack(side="left", padx=10)
-        self.link_buttons.set(dict(self._link_modes).get(self.service.link_mode, self._link_modes[0][1]))
-        self.link_hint = ctk.CTkLabel(device, text="", text_color=FAINT, font=ctk.CTkFont(size=12), wraplength=760,
-                                      justify="left")
-        self.link_hint.pack(anchor="w", padx=18, pady=(0, 6))
+        self.link_buttons = Segmented(link, [("auto", tr("link_auto"), "auto"), ("usb", tr("link_usb_only"), "usb"),
+                                             ("network", tr("link_network_only"), "wifi")],
+                                      self.service.link_mode, self._link_chosen)
+        self.link_buttons.frame.pack(side="left")
+        self.link_hint = ctk.CTkLabel(device, text="", text_color=FAINT, font=font(12), wraplength=820, justify="left")
+        self.link_hint.pack(anchor="w", padx=20, pady=(6, 4))
         manual = ctk.CTkFrame(device, fg_color="transparent")
-        manual.pack(fill="x", padx=16, pady=(0, 14))
-        ctk.CTkLabel(manual, text=tr("manual_label"), text_color=DIM).pack(side="left")
-        self.manual_entry = ctk.CTkEntry(manual, width=220, placeholder_text=tr("manual_placeholder"),
-                                         fg_color=CARD_ALT, border_color="#2a3650")
+        manual.pack(fill="x", padx=20, pady=(0, 16))
+        ctk.CTkLabel(manual, text=tr("manual_label"), text_color=DIM, font=font(13)).pack(side="left")
+        self.manual_entry = ctk.CTkEntry(manual, width=220, height=36, corner_radius=10, placeholder_text=tr("manual_placeholder"),
+                                         fg_color=FIELD, border_color=FIELD_BORDER, text_color=TEXT, font=font(13))
         self.manual_entry.pack(side="left", padx=10)
         if self.settings["manual_address"]:
             self.manual_entry.insert(0, self.settings["manual_address"])
         self.manual_entry.bind("<Return>", lambda _e: self._connect_manual())
-        ctk.CTkButton(manual, text=tr("connect"), width=110, command=self._connect_manual,
-                      fg_color=CARD_ALT, hover_color="#2a3650").pack(side="left")
+        flat_button(manual, tr("connect"), self._connect_manual, width=120).pack(side="left")
 
-        display = self._card(tab, tr("card_display"))
+        display = self._card(tab, tr("card_display"), "monitor")
         row = ctk.CTkFrame(display, fg_color="transparent")
-        row.pack(fill="x", padx=16, pady=(0, 8))
-        self.display_menu = ctk.CTkOptionMenu(row, values=[tr("display_auto")], command=self._display_chosen, width=520,
-                                              fg_color=CARD_ALT, button_color=CARD_ALT, button_hover_color="#2a3650",
-                                              dynamic_resizing=False)
+        row.pack(fill="x", padx=20, pady=(0, 10))
+        self.display_menu = option_menu(row, [tr("display_auto")], self._display_chosen, width=560)
         self.display_menu.pack(side="left")
-        ctk.CTkButton(row, text=tr("refresh"), width=110, command=lambda: self._refresh_displays(force=True),
-                      fg_color=CARD_ALT, hover_color="#2a3650").pack(side="left", padx=10)
+        flat_button(row, tr("refresh"), lambda: self._refresh_displays(force=True), "refresh", width=130).pack(
+            side="left", padx=10)
         hint = ctk.CTkFrame(display, fg_color="transparent")
-        hint.pack(fill="x", padx=16, pady=(0, 14))
-        self.display_hint = ctk.CTkLabel(hint, text=tr("display_hint"), text_color=DIM, wraplength=520, justify="left")
+        hint.pack(fill="x", padx=20, pady=(0, 16))
+        self.display_hint = ctk.CTkLabel(hint, text=tr("display_hint"), text_color=DIM, font=font(13), wraplength=520,
+                                         justify="left")
         self.display_hint.pack(side="left")
-        self.vdd_button = ctk.CTkButton(hint, text=tr("display_help"), width=230, command=self._vdd_button_pressed)
+        self.vdd_button = ctk.CTkButton(hint, text=tr("display_help"), width=240, height=38, corner_radius=10,
+                                        font=font(14), command=self._vdd_button_pressed)
         self.vdd_button.pack(side="right")
 
-        now = self._card(tab, tr("card_now"))
-        self.now_link = ctk.CTkLabel(now, text="", text_color=GREEN, font=ctk.CTkFont(size=14, weight="bold"))
-        self.now_line1 = ctk.CTkLabel(now, text=tr("now_idle"), text_color=TEXT, font=ctk.CTkFont(size=14))
-        self.now_line1.pack(anchor="w", padx=16)
-        self.now_line2 = ctk.CTkLabel(now, text="", text_color=DIM)
-        self.now_line2.pack(anchor="w", padx=16, pady=(0, 14))
+        now = self._card(tab, tr("card_now"), "pulse")
+        row = ctk.CTkFrame(now, fg_color="transparent")
+        row.pack(fill="x", padx=20, pady=(0, 16))
+        self._now_row = row
+        self.now_pill = ctk.CTkFrame(row, fg_color=FIELD, corner_radius=22, border_width=1, border_color=FIELD_BORDER)
+        self.now_pill.pack(side="left")
+        self.now_link = ctk.CTkLabel(self.now_pill, text=tr("now_idle"), font=font(15), text_color=DIM, compound="left")
+        self.now_link.pack(side="left", padx=(16, 10), pady=8)
+        self.now_badge = ctk.CTkLabel(self.now_pill, text=" %s " % tr("now_active"), font=font(12), text_color=TEXT,
+                                      fg_color=GREEN_BADGE, corner_radius=8)
+        self.now_items, self._now_parts = [], []
+        for glyph in ("monitor", "layers", "gauge"):
+            line = ctk.CTkFrame(row, fg_color=FIELD_BORDER, width=2, height=34, corner_radius=0, border_width=0)
+            label = ctk.CTkLabel(row, text="—", image=icon(glyph, DIM, 22), compound="left", font=font(14), text_color=TEXT)
+            self.now_items.append(label)
+            self._now_parts += [(line, 18), (label, 0)]
+        self.now_line2 = ctk.CTkLabel(now, text="", text_color=DIM, font=font(12))
 
     def _row(self, parent, label: str) -> ctk.CTkFrame:
         row = ctk.CTkFrame(parent, fg_color="transparent")
-        row.pack(fill="x", padx=16, pady=5)
-        ctk.CTkLabel(row, text=label, text_color=TEXT, width=230, anchor="w").pack(side="left")
+        row.pack(fill="x", padx=20, pady=5)
+        ctk.CTkLabel(row, text=label, text_color=TEXT, width=230, anchor="w", font=font(14)).pack(side="left")
         return row
 
     def _switch(self, parent, label: str, value: bool, command) -> ctk.CTkSwitch:
         switch = ctk.CTkSwitch(parent, text=label, command=lambda: command(bool(switch.get())), text_color=TEXT,
-                               progress_color=ACCENT)
-        switch.pack(anchor="w", padx=16, pady=6)
+                               progress_color=ACCENT, button_color=TEXT, button_hover_color=TEXT, fg_color=FIELD_BORDER,
+                               font=font(14))
+        switch.pack(anchor="w", padx=20, pady=6)
         if value:
             switch.select()
         return switch
 
     def _build_settings(self, tab) -> None:
         s = self.settings
-        scroll = ctk.CTkScrollableFrame(tab, fg_color="transparent")
+        scroll = ctk.CTkScrollableFrame(tab, fg_color="transparent", scrollbar_button_color=FIELD,
+                                        scrollbar_button_hover_color=FIELD_HOVER)
         scroll.pack(fill="both", expand=True)
 
-        quality = self._card(scroll, tr("sec_quality"))
+        quality = self._card(scroll, tr("sec_quality"), "monitor")
         row = self._row(quality, tr("fps"))
-        labels = [_label(key) for _, key in _FPS]
-        self.fps_buttons = ctk.CTkSegmentedButton(row, values=labels, selected_color=ACCENT, selected_hover_color=ACCENT_HOVER,
-                                                  command=lambda label: self._set("fps", _FPS[labels.index(label)][0]))
-        self.fps_buttons.set(labels[[v for v, _ in _FPS].index(s["fps"])] if s["fps"] in [v for v, _ in _FPS] else labels[0])
-        self.fps_buttons.pack(side="left")
+        self.fps_buttons = Segmented(row, [(value, _label(key), None) for value, key in _FPS], s["fps"],
+                                     lambda value: self._set("fps", value))
+        self.fps_buttons.frame.pack(side="left")
 
         row = self._row(quality, tr("bitrate"))
         self.bitrate_slider = ctk.CTkSlider(row, from_=2, to=80, number_of_steps=78, width=300, command=self._bitrate_moved,
-                                            progress_color=ACCENT, button_color=ACCENT, button_hover_color=ACCENT_HOVER)
+                                            progress_color=ACCENT, button_color=TEXT, button_hover_color=TEXT, fg_color=FIELD_BORDER)
         self.bitrate_slider.set(min(80, int(s["bitrate_mbps"])))
         self.bitrate_slider.pack(side="left")
-        self.bitrate_label = ctk.CTkLabel(row, text=tr("bitrate_value") % int(s["bitrate_mbps"]), text_color=DIM, width=110)
+        self.bitrate_label = ctk.CTkLabel(row, text=tr("bitrate_value") % int(s["bitrate_mbps"]), text_color=DIM, width=110,
+                                          font=font(14))
         self.bitrate_label.pack(side="left", padx=10)
         self._switch(quality, tr("auto_bitrate"), s["auto_bitrate"], lambda v: self._set("auto_bitrate", v))
 
@@ -481,13 +580,13 @@ class MainWindow(ctk.CTk):
         self._switch(quality, tr("cursor"), s["draw_cursor"], lambda v: self._set("draw_cursor", v))
         ctk.CTkFrame(quality, fg_color="transparent", height=6).pack()
 
-        control = self._card(scroll, tr("sec_input"))
+        control = self._card(scroll, tr("sec_input"), "deck")
         row = self._row(control, tr("touch"))
         Choice(row, _TOUCH, s["touch_mode"], lambda v: self._set("touch_mode", v)).widget.pack(side="left")
         self._switch(control, tr("allow_input"), s["allow_input"], lambda v: self._set("allow_input", v))
         ctk.CTkFrame(control, fg_color="transparent", height=6).pack()
 
-        app = self._card(scroll, tr("sec_app"))
+        app = self._card(scroll, tr("sec_app"), "settings")
         self._switch(app, tr("auto_connect"), s["auto_connect"], lambda v: self._set("auto_connect", v, restart=False))
         autostart_switch = self._switch(app, tr("autostart"), autostart.is_enabled(), self._set_autostart)
         if not autostart.supported():
@@ -500,26 +599,23 @@ class MainWindow(ctk.CTk):
         self._switch(app, tr("start_minimized"), s["start_minimized"], lambda v: self._set("start_minimized", v, restart=False))
         row = self._row(app, tr("language"))
         Choice(row, _LANGS, s["language"], self._set_language, width=160).widget.pack(side="left")
-        self.language_note = ctk.CTkLabel(row, text="", text_color=AMBER)
+        self.language_note = ctk.CTkLabel(row, text="", text_color=AMBER, font=font(13))
         self.language_note.pack(side="left", padx=10)
         buttons = ctk.CTkFrame(app, fg_color="transparent")
-        buttons.pack(fill="x", padx=16, pady=(8, 14))
-        self.diag_button = ctk.CTkButton(buttons, text=tr("diagnostics"), width=170, command=self._run_diagnostics,
-                                         fg_color=CARD_ALT, hover_color="#2a3650")
+        buttons.pack(fill="x", padx=20, pady=(8, 16))
+        self.diag_button = flat_button(buttons, tr("diagnostics"), self._run_diagnostics, "check", width=190)
         self.diag_button.pack(side="left")
-        ctk.CTkButton(buttons, text=tr("open_folder"), width=220, command=self._open_log_folder,
-                      fg_color=CARD_ALT, hover_color="#2a3650").pack(side="left", padx=10)
+        flat_button(buttons, tr("open_folder"), self._open_log_folder, "folder", width=240).pack(side="left", padx=10)
 
     def _build_log(self, tab) -> None:
         bar = ctk.CTkFrame(tab, fg_color="transparent")
-        bar.pack(fill="x", pady=(0, 6))
-        ctk.CTkButton(bar, text=tr("copy"), width=110, command=self._copy_log, fg_color=CARD_ALT,
-                      hover_color="#2a3650").pack(side="left", padx=(4, 8))
-        ctk.CTkButton(bar, text=tr("clear"), width=110, command=self._clear_log, fg_color=CARD_ALT,
-                      hover_color="#2a3650").pack(side="left")
-        self.log_box = ctk.CTkTextbox(tab, fg_color="#0a0e16", text_color="#c7d2e2", wrap="word",
+        bar.pack(fill="x", pady=(0, 10))
+        flat_button(bar, tr("copy"), self._copy_log, "copy", width=140).pack(side="left", padx=(0, 10))
+        flat_button(bar, tr("clear"), self._clear_log, "trash", width=140).pack(side="left")
+        self.log_box = ctk.CTkTextbox(tab, fg_color=LOG_BG, text_color="#c9cde3", wrap="word", corner_radius=14,
+                                      border_width=1, border_color=CARD_BORDER,
                                       font=ctk.CTkFont(family="Consolas" if sys.platform == "win32" else "monospace", size=12))
-        self.log_box.pack(fill="both", expand=True, padx=4, pady=(0, 4))
+        self.log_box.pack(fill="both", expand=True, pady=(0, 10))
         self.log_box.configure(state="disabled")
 
     # ---- settings ---------------------------------------------------------------------------
@@ -571,8 +667,7 @@ class MainWindow(ctk.CTk):
                 return
         self.service.select_device("")
 
-    def _link_chosen(self, label: str) -> None:
-        mode = next((mode for mode, text in self._link_modes if text == label), "auto")
+    def _link_chosen(self, mode: str) -> None:
         self.settings.set("link_mode", mode)
         self.service.settings_changed(restart_stream=False)
         self._update_link_hint()
@@ -633,7 +728,7 @@ class MainWindow(ctk.CTk):
             return
         if any(d.virtual for d in self._displays) or self._vdd_present():
             self.display_hint.configure(text=tr("display_hint_ok"), text_color=DIM)
-            self.vdd_button.configure(text=tr("vdd_about"), fg_color=CARD_ALT, hover_color="#2a3650")
+            self.vdd_button.configure(text=tr("vdd_about"), fg_color=CARD_ALT, hover_color=FIELD_HOVER)
         elif self._can_install_vdd():
             self.display_hint.configure(text=tr("display_hint"), text_color=DIM)
             self.vdd_button.configure(text=tr("vdd_install"), fg_color=ACCENT, hover_color=ACCENT_HOVER)
@@ -724,26 +819,26 @@ class MainWindow(ctk.CTk):
                 ctk.CTkButton(buttons, text=tr("vdd_install"),
                               command=lambda: self._run_vdd("install", report)).pack(side="left", padx=(0, 10))
             if ours:
-                ctk.CTkButton(buttons, text=tr("vdd_remove"), fg_color=CARD_ALT, hover_color="#2a3650",
+                ctk.CTkButton(buttons, text=tr("vdd_remove"), fg_color=CARD_ALT, hover_color=FIELD_HOVER,
                               command=lambda: self._run_vdd("remove", report)).pack(side="left", padx=(0, 10))
         else:
-            ctk.CTkButton(buttons, text=tr("vdd_download"), fg_color=CARD_ALT, hover_color="#2a3650",
+            ctk.CTkButton(buttons, text=tr("vdd_download"), fg_color=CARD_ALT, hover_color=FIELD_HOVER,
                           command=lambda: webbrowser.open(VDD_URL)).pack(side="left", padx=(0, 10))
         if vdisplay.driver_installed() and not vdisplay.installed_by_us():
             # Someone else's old-style Virtual Display Driver: it can be given the Deck's resolution.
-            ctk.CTkButton(buttons, text=tr("vdd_add"), fg_color=CARD_ALT, hover_color="#2a3650",
+            ctk.CTkButton(buttons, text=tr("vdd_add"), fg_color=CARD_ALT, hover_color=FIELD_HOVER,
                           command=add_mode).pack(side="left", padx=(0, 10))
         if sys.platform == "win32":
-            ctk.CTkButton(buttons, text=tr("vdd_settings"), fg_color=CARD_ALT, hover_color="#2a3650",
+            ctk.CTkButton(buttons, text=tr("vdd_settings"), fg_color=CARD_ALT, hover_color=FIELD_HOVER,
                           command=lambda: os.startfile("ms-settings:display")).pack(side="left")  # noqa: S606
-        ctk.CTkButton(buttons, text=tr("close"), width=100, fg_color=CARD_ALT, hover_color="#2a3650",
+        ctk.CTkButton(buttons, text=tr("close"), width=100, fg_color=CARD_ALT, hover_color=FIELD_HOVER,
                       command=dialog.destroy).pack(side="right")
         dialog.after(150, dialog.lift)
 
     def _run_diagnostics(self) -> None:
         from .cli import run_selftest
         self.diag_button.configure(state="disabled")
-        self.tabs.set(self._tab_names[2])
+        self._select_tab(2)
         self._append_log(tr("diag_running"))
 
         def work() -> None:
@@ -855,20 +950,32 @@ class MainWindow(ctk.CTk):
             self.diag_button.configure(state="normal")
 
     def _show_link(self) -> None:
-        """The line that says how the Deck is connected right now: by cable or over the network."""
+        """The pill in "Right now": how the Deck is connected - by cable or over the network - or that nothing runs."""
         link = self._stream.get("link") if self._stream else ""
         if not link:
-            self.now_link.pack_forget()
+            self.now_pill.configure(fg_color=FIELD, border_color=FIELD_BORDER)
+            self.now_link.configure(text=tr("now_idle"), text_color=DIM, image=None)
+            self.now_badge.pack_forget()
+            for part, _pad in self._now_parts:
+                part.pack_forget()
             return
-        self.now_link.configure(text=tr("now_link") % (tr("link_" + link), self._stream.get("address", "")),
-                                text_color=GREEN if link == "usb" else TEXT)
-        self.now_link.pack(anchor="w", padx=16, before=self.now_line1)
+        glyph = "usb" if link == "usb" else "wifi" if link == "wifi" else "network"
+        address = self._stream.get("address", "")
+        self.now_pill.configure(fg_color=GREEN_SOFT, border_color=GREEN_SOFT_BORDER)
+        self.now_link.configure(text="  %s (%s)" % (tr("link_" + link), address) if address else "  " + tr("link_" + link),
+                                text_color=TEXT, image=icon(glyph, GREEN, 22))
+        self.now_badge.pack(side="left", padx=(0, 12), pady=8)
+        if not self._now_parts[0][0].winfo_ismapped():
+            for part, pad in self._now_parts:
+                part.pack(side="left", padx=pad)
+        self.now_items[0].configure(text="  %s × %s" % (self._stream.get("width", "?"), self._stream.get("height", "?")))
+        self.now_items[1].configure(text="  " + (self._stream.get("pipeline", "") or "—"))
 
     def _show_stats(self, data: Optional[dict]) -> None:
+        self._show_link()
         if not data or not self._stream:
-            self._show_link()
-            self.now_line1.configure(text=tr("now_idle"))
-            self.now_line2.configure(text="")
+            self.now_line2.pack_forget()
+            self._now_row.pack_configure(pady=(0, 16))
             return
         client = data.get("client") or {}
         latency = client.get("latency_ms", "")
@@ -876,11 +983,13 @@ class MainWindow(ctk.CTk):
             latency = "%.0f" % float(latency) if float(latency) >= 0 else "—"
         except ValueError:
             latency = "—"
-        self.now_line1.configure(text=tr("now_line1") % {
-            "fps": data["fps"], "mbit": data["mbit"], "pipeline": self._stream.get("pipeline", ""),
-            "size": "%s × %s" % (self._stream.get("width", "?"), self._stream.get("height", "?"))})
-        self.now_line2.configure(text=tr("now_line2") % {
-            "cfps": client.get("fps", "—"), "lat": latency, "rtt": data["rtt_ms"], "dec": client.get("decoder", "—")})
+        self.now_items[2].configure(text="  " + tr("now_fps") % data["fps"])
+        self.now_line2.configure(text=tr("now_on_deck") % {
+            "cfps": client.get("fps", "—"), "lat": latency, "rtt": data["rtt_ms"], "mbit": data["mbit"],
+            "dec": client.get("decoder", "—")})
+        if not self.now_line2.winfo_ismapped():
+            self.now_line2.pack(anchor="w", padx=22, pady=(0, 14))
+            self._now_row.pack_configure(pady=(0, 6))
 
     def _update_state(self) -> None:
         state, active = self._state, self.service.wants_stream
@@ -888,7 +997,7 @@ class MainWindow(ctk.CTk):
             text, colour, tray_state = tr("state_no_ffmpeg"), RED, "error"
         elif state == "streaming":
             link = tr("link_" + (self._stream.get("link") or "network"))
-            text, colour, tray_state = tr("state_streaming") % (self._client_name or "Steam Deck", link), GREEN, "streaming"
+            text, colour, tray_state = tr("state_streaming_short") % (self._client_name or "Steam Deck", link), GREEN, "streaming"
         elif state == "starting":
             text, colour, tray_state = tr("state_starting"), AMBER, "busy"
         elif state == "connecting":
@@ -900,10 +1009,21 @@ class MainWindow(ctk.CTk):
             text, colour, tray_state = tr("state_idle"), FAINT, "idle"
         self.status_text.configure(text=text)
         self.status_dot.configure(text_color=colour)
-        if active:
-            self.toggle_button.configure(text=tr("stop"), fg_color=STOP, hover_color=STOP_HOVER)
+        link = self._stream.get("link") if state == "streaming" and self._stream else ""
+        if link:
+            self.status_icon.configure(image=icon("usb" if link == "usb" else "wifi", GREEN, 20))
+            self.status_icon.pack(side="left", padx=(4, 18))
         else:
-            self.toggle_button.configure(text=tr("start"), fg_color=ACCENT, hover_color=ACCENT_HOVER)
+            self.status_icon.pack_forget()
+            self.status_text.pack_configure(padx=(0, 18))
+        if link:
+            self.status_text.pack_configure(padx=(0, 6))
+        if active:
+            self.toggle_button.configure(text="  " + tr("stop"), image=icon("stop", TEXT, 18),
+                                         fg_color=ACCENT, hover_color=ACCENT_HOVER)
+        else:
+            self.toggle_button.configure(text="  " + tr("start"), image=icon("play", TEXT, 18),
+                                         fg_color=ACCENT, hover_color=ACCENT_HOVER)
         self.tray.set_state(tray_state, "%s - %s" % (APP_NAME, text))
 
     # ---- window life cycle --------------------------------------------------------------------------
