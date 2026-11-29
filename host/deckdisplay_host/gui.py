@@ -98,10 +98,12 @@ i18n.register({
                          "Этот виртуальный дисплей установлен не DeckDisplay, поэтому он оставлен."),
     "vdd_res_not_admin": ("Windows did not grant permission (the question was declined).",
                           "Windows не дала разрешения (запрос был отклонён)."),
-    "vdd_res_no_files": ("The driver could not be downloaded from Parsec's server: check the internet connection and try again.",
-                         "Не удалось скачать драйвер с сервера Parsec: проверьте подключение к интернету и попробуйте ещё раз."),
-    "vdd_res_untrusted": ("The downloaded driver is not signed by Parsec, so it was not installed.",
-                          "Скачанный драйвер не подписан Parsec, поэтому он не установлен."),
+    "vdd_res_no_files": ("This copy of DeckDisplay has no driver installer, and Parsec's server could not be reached. "
+                         "Use the full installer (DeckDisplay-Setup-x64.exe) from the release page.",
+                         "В этой копии DeckDisplay нет установщика драйвера, а сервер Parsec недоступен. "
+                         "Воспользуйтесь полным установщиком (DeckDisplay-Setup-x64.exe) со страницы релиза."),
+    "vdd_res_untrusted": ("The driver installer is not signed by Parsec (or Windows does not trust it), so it was not run.",
+                          "Установщик драйвера не подписан Parsec (или Windows не доверяет подписи), поэтому он не запущен."),
     "vdd_res_failed": ("That did not work; the details are in the Log tab.",
                        "Не получилось; подробности — на вкладке «Журнал»."),
     "card_now": ("Right now", "Сейчас"),
@@ -165,7 +167,7 @@ i18n.register({
         "Parsec Virtual Display Driver (by Parsec, the game streaming app) to add such a monitor - the Steam Deck "
         "then is a separate screen you can drag windows onto.\n\n"
         "Install.  Press \"Install the virtual display\" below. Windows asks for permission once; the driver "
-        "is downloaded from Parsec's server and checked for Parsec's signature.\n\n"
+        "comes with DeckDisplay and runs only once Windows has confirmed Parsec's signature.\n\n"
         "How it works.  The virtual monitor appears in the Deck's own 1280 x 800 at 60 Hz when a Deck connects, "
         "and goes away 20 seconds after it disconnects (or at once when you press Stop). If DeckDisplay quits "
         "or hangs, the driver removes the monitor by itself within a second - Windows is never left with a "
@@ -180,7 +182,7 @@ i18n.register({
         "такой монитор с помощью бесплатного драйвера Parsec Virtual Display Driver (от Parsec — приложения для "
         "стриминга игр), и Steam Deck становится отдельным экраном, на который можно перетаскивать окна.\n\n"
         "Установка.  Нажмите ниже «Установить виртуальный дисплей». Windows один раз спросит разрешение; драйвер "
-        "скачивается с сервера Parsec и проверяется на подпись Parsec.\n\n"
+        "входит в DeckDisplay и запускается, только если Windows подтверждает подпись Parsec.\n\n"
         "Как это работает.  Виртуальный монитор появляется в родном разрешении Deck 1280 × 800 при 60 Гц, когда "
         "Deck подключается, и исчезает через 20 секунд после отключения (или сразу по кнопке «Стоп»). Если "
         "DeckDisplay закроется или зависнет, драйвер сам уберёт монитор в течение секунды — Windows не останется "

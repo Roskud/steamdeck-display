@@ -10,9 +10,10 @@ The control codes and the order of the calls follow nomi-san/parsec-vdd (core/pa
 BSD-style licence), which documents the driver's interface:
     https://github.com/nomi-san/parsec-vdd
 
-The driver itself is not shipped with DeckDisplay: install() downloads Parsec's own
-installer from Parsec's server, checks that Windows trusts its signature and that Parsec
-signed it, and runs it silently.
+Parsec's own driver installer ships with DeckDisplay (drivers\\parsec-vdd-0.45.0.0.exe, put
+there at build time); install() falls back to downloading it from Parsec only when that
+copy is missing. Either way it runs only after Windows has confirmed a signature by
+Parsec, and silently.
 """
 from __future__ import annotations
 
@@ -363,7 +364,7 @@ def signed_by_parsec(path: str) -> bool:
 
 
 def local_installer() -> Optional[str]:
-    """An installer placed next to DeckDisplay (for PCs without internet), if there is one."""
+    """The installer shipped with DeckDisplay (drivers\\), or one placed next to it, if there is one."""
     candidates = [os.environ.get("DECKDISPLAY_PARSEC_VDD", "")]
     base = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
     candidates += [os.path.join(base, INSTALLER_NAME), os.path.join(base, "drivers", INSTALLER_NAME)]

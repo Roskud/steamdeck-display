@@ -23,10 +23,10 @@ APP_DIR = os.path.join(DIST, "DeckDisplay")
 ZIP_PATH = os.path.join(DIST, "DeckDisplay-Windows-x64.zip")
 SETUP_PATH = os.path.join(DIST, "DeckDisplay-Setup-x64.exe")
 
-# The virtual display is Parsec's driver, downloaded from Parsec when it is installed (see
-# deckdisplay_host/parsecvdd.py): nothing of it is shipped. What is shipped is the tool that
-# takes away the driver earlier versions installed (MttVDD) - fetched as released,
-# unmodified, and checked against this checksum.
+# The virtual display is Parsec's driver: its installer is fetched from Parsec at build time
+# and shipped unmodified once its signature checks out (add_parsec_driver). Also shipped:
+# the tool that takes away the driver earlier versions installed (MttVDD) - fetched as
+# released, unmodified, and checked against this checksum.
 NEFCON = {
     "name": "nefcon 1.14.0",
     "url": "https://github.com/nefarius/nefcon/releases/download/v1.14.0/nefcon_v1.14.0.zip",
@@ -62,7 +62,7 @@ DeckDisplay {version} - Steam Deck as a second monitor
    keep both on the same network: it is found and streaming starts by itself.
 3. To make the Deck a separate second screen (not a copy of the main one),
    press "Install the virtual display" in the program (the Parsec virtual
-   display driver is downloaded from Parsec).
+   display driver comes with it, in the drivers folder).
 
 Keep this folder together: DeckDisplay.exe needs ffmpeg.exe, _internal and
 drivers.
@@ -81,7 +81,7 @@ DeckDisplay {version} - Steam Deck как второй монитор
    трансляцию сама.
 3. Чтобы Deck стал отдельным вторым экраном (а не копией основного),
    нажмите в программе «Установить виртуальный дисплей» (драйвер
-   виртуального дисплея Parsec скачивается с сервера Parsec).
+   виртуального дисплея Parsec лежит в папке drivers).
 
 Не разделяйте папку: DeckDisplay.exe нужны ffmpeg.exe, _internal и drivers.
 
@@ -107,12 +107,14 @@ Public License version 3 (it includes GPL components such as x264).
 
 {ffmpeg_configuration}
 
-Parsec Virtual Display Driver (not shipped)
--------------------------------------------
-When you ask for the virtual display (in the installer or in the program), DeckDisplay
-downloads Parsec's own driver installer from {parsec_url},
-checks that it carries a valid signature by Parsec, and runs it. The driver is Parsec's
-software under Parsec's terms (https://parsec.app). DeckDisplay talks to it the way
+Parsec Virtual Display Driver (drivers\\parsec-vdd-0.45.0.0.exe)
+---------------------------------------------------------------
+Parsec's own driver installer, unmodified, as published at
+{parsec_url}
+(SHA-256 {parsec_sha256}). It is run only when you ask for the virtual
+display (in the installer or in the program), and only after Windows has confirmed its
+signature by Parsec Cloud, Inc. The driver is Parsec's software under Parsec's terms
+(https://parsec.app). DeckDisplay talks to it the way
 https://github.com/nomi-san/parsec-vdd documents (core/parsec-vdd.h, BSD-style licence,
 Copyright (c) 2023 Nguyen Duy).
 
@@ -179,10 +181,28 @@ def fetch(item) -> str:
                 print("  retrying after: %s" % exc, flush=True)
     with open(path, "rb") as fh:
         actual = hashlib.sha256(fh.read()).hexdigest()
-    if actual != item["sha256"]:
+    if item.get("sha256") and actual != item["sha256"]:
         os.remove(path)
         raise SystemExit("%s has checksum %s, expected %s" % (os.path.basename(path), actual, item["sha256"]))
     return path
+
+
+def add_parsec_driver(app_dir: str) -> str:
+    """Puts Parsec's own, unmodified driver installer into <app>/drivers, so that installing
+    the virtual display needs no download (Parsec's server is not reachable everywhere).
+    It must carry a signature by Parsec that Windows trusts - checked here and again before
+    it is run on a PC."""
+    from deckdisplay_host.parsecvdd import INSTALLER_NAME, INSTALLER_URL, SIGNERS, signature
+    path = fetch({"url": INSTALLER_URL})
+    trusted, signer = signature(path)
+    with open(path, "rb") as fh:
+        digest = hashlib.sha256(fh.read()).hexdigest()
+    print("Parsec driver installer: %s, %s, signed by %s" % (digest, "trusted" if trusted else "NOT trusted", signer))
+    if not (trusted and any(name.lower() in signer.lower() for name in SIGNERS)):
+        raise SystemExit("the downloaded Parsec driver installer is not signed by Parsec")
+    os.makedirs(os.path.join(app_dir, "drivers"), exist_ok=True)
+    shutil.copy2(path, os.path.join(app_dir, "drivers", INSTALLER_NAME))
+    return digest
 
 
 def add_virtual_display(app_dir: str) -> None:
@@ -234,9 +254,10 @@ def main() -> int:
     ffmpeg_version = banner[0] if banner else "unknown"
     configuration = next((line for line in banner if line.startswith("configuration:")), "")
     add_virtual_display(APP_DIR)
+    parsec_sha256 = add_parsec_driver(APP_DIR)
     with open(os.path.join(APP_DIR, "THIRD-PARTY-NOTICES.txt"), "w", encoding="utf-8") as fh:
         fh.write(NOTICES.format(ffmpeg_version=ffmpeg_version, ffmpeg_configuration=configuration,
-                                parsec_url=INSTALLER_URL, nefcon_name=NEFCON["name"]))
+                                parsec_url=INSTALLER_URL, parsec_sha256=parsec_sha256, nefcon_name=NEFCON["name"]))
     shutil.copy2(os.path.join(ROOT, "LICENSE"), os.path.join(APP_DIR, "LICENSE.txt"))
     with open(os.path.join(APP_DIR, "README.txt"), "w", encoding="utf-8-sig") as fh:
         fh.write(README_TXT.format(version=version))

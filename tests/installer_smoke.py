@@ -308,6 +308,8 @@ def main():
         driver_log = read(os.path.join(app, "virtual-display.log"))
         print(driver_log)
         check("RESULT installed" in driver_log, "the installer set up the virtual display")
+        check("downloading" not in driver_log and "signed by Parsec Cloud" in driver_log,
+              "from the driver installer it ships, after checking its signature by Parsec - no download")
         check(wait_for(lambda: not vdisplay.driver_installed(), 30) and not vdisplay.installed_by_us(),
               "the old driver of the previous release is gone")
         check(not os.path.exists(vdisplay.VDD_CONFIG), "and so is its settings file")
