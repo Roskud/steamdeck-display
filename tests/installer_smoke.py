@@ -282,16 +282,25 @@ def main():
         before = len(lines)
         modes = offered_modes(device)
         print("modes of %s: %s" % (device, " ".join("%dx%d@%d" % m for m in sorted(modes))))
-        check((1280, 800, 60) in modes and (1280, 800, 90) in modes,
-              "Windows offers 1280x800 at 60 and at 90 Hz on it (the LCD and the OLED Steam Deck)")
+        check((1280, 800, 60) in modes and not any(rate > 61 for _w, _h, rate in modes),
+              "Windows offers 1280x800 at 60 Hz on it, and nothing faster")
+        check("<HardwareCursor>false</HardwareCursor>" in settings, "the virtual display has no hardware cursor")
 
         stream_virtual_display(exe, work, device)
         soak(exe, work)
 
         # ---- installing again (an update) must not disturb anything --------------------------------
+        # ... and brings the settings an older version wrote (90 and 120 Hz, a hardware cursor) up to date.
+        with open(vdisplay.VDD_CONFIG, "w", encoding="utf-8", newline="\r\n") as fh:
+            fh.write(settings.replace("<g_refresh_rate>60</g_refresh_rate>",
+                                      "<g_refresh_rate>60</g_refresh_rate>\n        <g_refresh_rate>90</g_refresh_rate>")
+                     .replace("<HardwareCursor>false</HardwareCursor>", "<HardwareCursor>true</HardwareCursor>"))
         done = subprocess.run([setup, *SILENT, "/LOG=" + os.path.join(work, "setup2.log")], timeout=900)
         check(done.returncode == 0, "installing over the existing copy works")
         check("RESULT present" in read(os.path.join(app, "virtual-display.log")), "the second run leaves the driver alone")
+        updated = read(vdisplay.VDD_CONFIG)
+        check("<g_refresh_rate>90" not in updated and "<HardwareCursor>false</HardwareCursor>" in updated,
+              "the update rewrote the old settings: 60 Hz only, no hardware cursor")
         check(len([l for l in displays(exe, work) if "[virtual]" in l]) == 1, "there is still exactly one virtual monitor")
 
         # ---- uninstall ---------------------------------------------------------------------------------------

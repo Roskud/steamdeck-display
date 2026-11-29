@@ -1,4 +1,4 @@
-## DeckDisplay 2.1.1 — Steam Deck как второй монитор для ПК
+## DeckDisplay 2.1.2 — Steam Deck как второй монитор для ПК
 
 ### Что скачать
 
@@ -15,7 +15,15 @@
 curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/install.sh | bash -s -- --usb
 ```
 
-**Обновление.** На ПК запустите новый установщик поверх старой версии. С 2.1.0 на Deck ничего обновлять не нужно; с 2.0 выполните на Deck ту же команду ещё раз — она обновит и программу, и службу USB‑связи (спросит пароль `sudo`). Версии 2.0 и 2.1 совместимы между собой; чтобы способ подключения был виден и на ПК, и на Deck, обновите обе стороны.
+**Обновление.** На ПК запустите новый установщик поверх старой версии (с галочкой «Установить виртуальный дисплей») и перезагрузите ПК. С 2.1.0 на Deck ничего обновлять не нужно; с 2.0 выполните на Deck ту же команду ещё раз — она обновит и программу, и службу USB‑связи (спросит пароль `sudo`). Версии 2.0 и 2.1 совместимы между собой; чтобы способ подключения был виден и на ПК, и на Deck, обновите обе стороны.
+
+### Что нового в 2.1.2
+
+Для ПК, которые зависали во время трансляции (картинка замирает при живом звуке, иногда встаёт и курсор) — чаще всего с видеокартами AMD Radeon:
+
+- **Виртуальный дисплей осторожнее.** Только 60 Гц (90 и 120 Гц убраны) и без аппаратного курсора — курсор рисуется в картинке. Новый установщик сам поправит настройки уже установленного виртуального дисплея; после установки перезагрузите ПК.
+- **Кодировщик AMD получает кадры через процессор.** Прямая передача кадра с видеокарты в AMF падала с ошибкой `SubmitInput() failed` на ПК, которые потом зависали. Нагрузка на процессор чуть выше, задержка практически та же. NVIDIA работает как раньше.
+- **Настройки не пропадают после жёсткой перезагрузки.** Раньше после зависания файл настроек мог оказаться пустым, и программа начинала с настроек по умолчанию.
 
 ### Что нового в 2.1.1
 
@@ -28,7 +36,7 @@ curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/
 
 ### Что нового в 2.1
 
-- **Установщик для Windows.** Один файл ставит всё: программу, FFmpeg и [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver). После установки в Windows появляется ещё один монитор — сразу в режиме «расширить» и в родном разрешении Deck 1280×800 (60 и 90 Гц), и DeckDisplay показывает на Deck именно его. Удаление DeckDisplay убирает и драйвер. В версии из архива то же делает кнопка «Установить виртуальный дисплей».
+- **Установщик для Windows.** Один файл ставит всё: программу, FFmpeg и [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver). После установки в Windows появляется ещё один монитор — сразу в режиме «расширить» и в родном разрешении Deck 1280×800 (с 2.1.2 — 60 Гц), и DeckDisplay показывает на Deck именно его. Удаление DeckDisplay убирает и драйвер. В версии из архива то же делает кнопка «Установить виртуальный дисплей».
 - **Выбор подключения.** В окне на ПК появился переключатель «Подключение»: «Авто» (кабель USB, если он подключён, иначе сеть), «Кабель USB» (только кабель) и «Wi‑Fi / сеть» (только сеть). Смена режима переносит идущую трансляцию на нужную связь.
 - **Видно, как подключено.** На ПК — в строке состояния («Идёт трансляция на steamdeck · кабель USB») и в строке «Подключение: кабель USB (10.77.77.2)»; на Deck — в подсказке при появлении картинки и в статистике. В списке устройств Deck помечен «кабель USB», «сеть» или «кабель USB + сеть».
 - **USB‑связь на Deck.**
@@ -42,12 +50,18 @@ curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/
 
 ---
 
-## DeckDisplay 2.1.1 — your Steam Deck as a second monitor for a PC
+## DeckDisplay 2.1.2 — your Steam Deck as a second monitor for a PC
 
 - **Windows 10/11:** run **`DeckDisplay-Setup-x64.exe`**. It installs the program, FFmpeg and the virtual display driver — nothing else to download. (`DeckDisplay-Windows-x64.zip` is the same without installing; the virtual display is then set up with a button in the program.)
 - **Steam Deck:** in Desktop Mode open Konsole and run
   `curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/install.sh | bash -s -- --usb`
   (or unpack `DeckDisplay-SteamDeck.tar.gz` and run `./install.sh`). Coming from 2.1.0 the Deck needs no update; from 2.0, run the same command again: it updates the USB link service too.
+
+New in 2.1.2 — for PCs that froze while streaming (the picture stops while the sound goes on, sometimes the cursor too), mostly with AMD Radeon cards:
+
+- **A more cautious virtual display:** 60 Hz only (90 and 120 Hz are gone) and no hardware cursor — the cursor is drawn into the picture. The new installer updates the settings of a virtual display that is already installed; restart the PC afterwards.
+- **The AMD encoder gets its frames through the processor.** Handing frames from the graphics card straight to AMF failed with `SubmitInput() failed` on PCs that later froze. Slightly more processor load, practically the same delay. NVIDIA works as before.
+- **The settings survive a hard reset.** After a freeze the settings file could come back empty, and the program started with its defaults.
 
 New in 2.1.1 — nothing about the stream itself changes; this adds what is needed to get to the bottom of a PC that freezes:
 
@@ -58,7 +72,7 @@ New in 2.1.1 — nothing about the stream itself changes; this adds what is need
 
 New in 2.1:
 
-- **A Windows installer.** One file sets up everything, including the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver): Windows gets one more monitor, extending the desktop, in the Deck's native 1280×800 (60 and 90 Hz), and DeckDisplay shows that monitor on the Deck. Uninstalling DeckDisplay removes the driver again.
+- **A Windows installer.** One file sets up everything, including the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver): Windows gets one more monitor, extending the desktop, in the Deck's native 1280×800 (60 Hz since 2.1.2), and DeckDisplay shows that monitor on the Deck. Uninstalling DeckDisplay removes the driver again.
 - **A choice of connection.** The "Connection" switch in the window on the PC: "Automatic" (the USB cable when plugged in, otherwise the network), "USB cable" (the cable only) and "Wi‑Fi / network" (the network only). Changing it moves a running stream.
 - **You can see how the two are connected** — on the PC in the status line and in "Connection: USB cable (10.77.77.2)", on the Deck in a note shown with the first picture and in the statistics.
 - **The USB link on the Deck.** `usb-gadget.sh status` run without `sudo` used to say "DHCP is not running" even when it was; it now tells the real state, who took the address and where the PC talks from. The Deck also has a spare address on the cable, `169.254.77.2`, so a PC that did not take an address from the Deck still finds it. Updating keeps the USB service in step with the program.
