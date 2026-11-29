@@ -105,7 +105,8 @@ class StreamSession:
 
         self._generation = 0
         self._pipeline: Optional[Pipeline] = None
-        self._restart: Optional[str] = None     # "config" | "keyframe" | "bitrate"
+        self._restart: Optional[str] = None     # "config" | "keyframe" | "bitrate" | "memory"
+        self.encoder_pid: Optional[int] = None  # the ffmpeg process that is running right now
         self._encoder_started = 0.0
         self._bitrate = config.bitrate
         self._frame_index = 0
@@ -137,6 +138,11 @@ class StreamSession:
     def refresh_display(self) -> None:
         """The display selection changed: re-evaluate what to capture."""
         self._restart = "config"
+        self._wake.set()
+
+    def restart_encoder(self) -> None:
+        """Replaces the running ffmpeg with a fresh one (it has grown beyond what is normal)."""
+        self._restart = self._restart or "memory"
         self._wake.set()
 
     def run(self) -> str:
@@ -436,6 +442,7 @@ class StreamSession:
                                 plan.fail(pipeline, str(exc))
                                 encoder = None
 
+                self.encoder_pid = encoder.pid if encoder is not None else None
                 if encoder is not None:
                     pipeline = encoder.pipeline
                     if not got_frame and encoder.frames > 0:
@@ -483,7 +490,7 @@ class StreamSession:
                         encoder.stop()
                         encoder = None
                         self._generation += 1
-                        if reason != "keyframe":
+                        if reason not in ("keyframe", "memory"):
                             plan = None
                         next_start = now
                         self._status("starting", "restarting")
@@ -528,6 +535,7 @@ class StreamSession:
                 self._wake.clear()
         finally:
             self._generation += 1
+            self.encoder_pid = None
             if encoder is not None:
                 encoder.stop()
 

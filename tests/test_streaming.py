@@ -478,3 +478,32 @@ def test_an_address_typed_by_the_user_overrides_the_link_mode(ffmpeg_info, tmp_p
         finally:
             cable.close()
             service.shutdown()
+
+
+def test_an_encoder_that_keeps_growing_is_replaced_and_the_stream_goes_on(ffmpeg_info, tmp_path, monkeypatch):
+    """The guard of the flight recorder: an ffmpeg far beyond its normal size is restarted, not left to eat the machine."""
+    monkeypatch.setenv("DECKDISPLAY_RESOURCE_INTERVAL", "0.5")
+    events = Events()
+    with FakeClient() as client:
+        service = _service(tmp_path, events, manual_address="127.0.0.1:%d" % client.udp_port)
+        service.start()
+        try:
+            assert client.wait_frames(10, 40), "no stream: %s" % events.names()
+            assert service.monitor.last.get("encoder", {}).get("memory", 0) > 1024 * 1024, \
+                "the recorder measures the ffmpeg that is running"
+            assert not [d for name, d in events.items if name == "log" and "restarted" in d["text"]]
+            pid, before = service.session.encoder_pid, len(client.configs)
+
+            service.monitor.encoder_memory_limit = 1024 * 1024       # pretend one megabyte were already too much
+            assert client.wait_for(lambda: len(client.configs) > before, 20), "the encoder was not replaced"
+            service.monitor.encoder_memory_limit = 2 ** 40
+            first = client.configs[-1]["first_frame"]
+            assert client.wait_for(lambda: len(client.frames) > first + 10, 20), "the stream did not go on"
+            assert client.frames[first][0], "the new encoder starts with a keyframe"
+            assert service.session.encoder_pid not in (None, pid), "a new ffmpeg process took over"
+            warnings = [d["text"] for name, d in events.items if name == "log" and d["level"] == "warn"]
+            assert any("restarted" in text and "of memory" in text for text in warnings), warnings
+            assert client.connections == 1, "the connection to the client stays up through the restart"
+        finally:
+            service.shutdown()
+        assert service.monitor._thread is not None and not service.monitor._thread.is_alive()

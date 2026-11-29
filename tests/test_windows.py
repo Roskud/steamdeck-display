@@ -237,3 +237,88 @@ def test_real_screen_streams_to_a_client_and_input_comes_back(ffmpeg_info, tmp_p
         print("decoded %d frames of %dx%d" % (frames, width, height))
         assert (width, height) == (streaming["width"], streaming["height"])
         assert frames >= 60
+
+
+# ---- the flight recorder (resources.py): what Windows itself is asked ------------------------------------
+def test_resource_snapshot_reads_what_task_manager_shows():
+    import os
+    from deckdisplay_host import resources
+    own = resources.process_usage()
+    assert own["memory"] > 5 * resources.MB and own["handles"] > 10 and own["threads"] >= 1
+    objects = resources.gui_objects()
+    assert set(objects) == {"gdi", "user"} and objects["gdi"] >= 0
+    system = resources.system_usage()
+    assert system["commit_limit"] >= system["commit_used"] > 100 * resources.MB
+    monitor = resources.ResourceMonitor(lambda: os.getpid(), lambda: "", lambda reason: None, lambda text: None)
+    line = resources.describe(monitor.measure())
+    print(line)
+    assert "handles" in line and "GDI" in line and "commit" in line and "processor" in line
+
+
+def test_graphics_memory_counters_are_read_without_leaking():
+    """Read through the performance counters. They may be missing (no graphics adapter with
+    such counters on a server), which must simply mean "no numbers" - and asking again and
+    again, as the recorder does for hours, must not cost anything."""
+    import os
+    from deckdisplay_host import resources
+    gpu = resources.GpuMemory()
+    first = gpu.read([os.getpid()])
+    print("graphics memory counters:", first or "not available on this machine")
+    assert isinstance(first, dict) and all(isinstance(v, int) and v >= 0 for v in first.values())
+    if first:
+        assert "dedicated" in first or "shared" in first
+    before = resources.process_usage()
+    for _ in range(150):                    # two and a half hours' worth of snapshots
+        again = gpu.read([os.getpid()])
+        assert set(again) == set(first)
+    after = resources.process_usage()
+    print("150 more readings: memory %+d kB, handles %+d" % ((after["memory"] - before["memory"]) // 1024,
+                                                           after["handles"] - before["handles"]))
+    assert after["handles"] - before["handles"] < 40, "reading the counters leaks handles"
+    assert after["memory"] - before["memory"] < 30 * resources.MB, "reading the counters leaks memory"
+
+
+def test_windows_tells_the_program_about_sleep_and_screens():
+    """The registration that puts "Windows is going to sleep" into the log. Windows answers a
+    new subscriber at once with the current state of the screens."""
+    from deckdisplay_host import resources
+    seen = []
+    events = resources.PowerEvents(seen.append)
+    assert events.start(), "the power notifications could not be registered"
+    try:
+        assert _wait(lambda: bool(seen), 5.0), "Windows did not report the state of the screens"
+        assert seen[0] in ("display_on", "display_off", "display_dimmed"), seen
+    finally:
+        events.stop()
+    events.stop()                           # a second stop is harmless
+
+
+def test_keeping_the_pc_awake_is_a_request_windows_knows_about():
+    """`powercfg /requests` lists who keeps the screens on or the system awake (asks for administrator rights)."""
+    from deckdisplay_host import resources
+
+    def requests():
+        done = subprocess.run(["powercfg", "/requests"], capture_output=True, text=True)
+        if done.returncode != 0:
+            return None
+        sections, current = {}, ""
+        for line in done.stdout.splitlines():
+            if line.endswith(":") and line[:-1].isupper():
+                current = line[:-1]
+            elif line.strip():
+                sections.setdefault(current, []).append(line.strip().lower())
+        return sections
+
+    assert resources.keep_awake(True)
+    try:
+        listed = requests()
+        if listed is None:
+            pytest.skip("powercfg /requests needs administrator rights here")
+        print({key: listed.get(key, []) for key in ("DISPLAY", "SYSTEM")})
+        assert any("python" in line for line in listed.get("DISPLAY", [])), "no request to keep the screens on"
+        assert any("python" in line for line in listed.get("SYSTEM", [])), "no request to keep the system awake"
+    finally:
+        assert resources.keep_awake(False)
+    listed = requests()
+    assert not any("python" in line for key in ("DISPLAY", "SYSTEM") for line in listed.get(key, [])), \
+        "the request must be gone once the stream has ended"

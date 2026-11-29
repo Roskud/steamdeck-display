@@ -69,7 +69,7 @@ jobs:
         run: python host/build_windows.py --installer
       - name: Smoke-test the packaged program (diagnostics, streaming, window)
         run: python tests/exe_smoke.py host/dist/DeckDisplay/DeckDisplay.exe host/dist/window.png
-      - name: Test the installer (silent install, virtual display driver, streaming from it, uninstall)
+      - name: Test the installer (silent install, virtual display driver, minutes of measured streaming from it, uninstall)
         run: python tests/installer_smoke.py host/dist/DeckDisplay-Setup-x64.exe
       - name: Upload the build
         uses: actions/upload-artifact@v4

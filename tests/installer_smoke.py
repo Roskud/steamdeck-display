@@ -6,12 +6,18 @@ It installs DeckDisplay silently, the way a person does with the default choices
 checks what matters afterwards: the program is in place with its shortcuts, the virtual
 display driver is installed without any prompt, Windows shows one more monitor in the
 Steam Deck's 1280x800, the installed program recognises it as virtual and streams it to a
-client. Installing a second time must be harmless. Then it uninstalls and checks that
+client. Then the program runs the way a person runs it - window, tray icon, search - and
+streams the virtual display for a few minutes while the picture on it keeps changing: its
+own log must show that neither it, nor its ffmpeg, nor the driver's host process keeps
+growing, and that Windows is told to stay awake meanwhile. Installing a second time must
+be harmless. Then it uninstalls and checks that
 everything it added - the driver included - is gone again. Finally the copy of the program
 that is not installed (the one in the release archive) installs and removes the virtual
 display by itself, the way its button in the window does.
 """
+import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -118,6 +124,117 @@ def stream_virtual_display(exe, work, device):
     check("Traceback" not in read(log), "no Python errors while streaming")
 
 
+SOAK_WARMUP, SOAK_SECONDS = 40, 150
+RESOURCES = re.compile(r"resources: program (\d+) MB, (\d+) handles, (\d+) threads, GDI (\d+), USER (\d+)"
+                       r"(?: \| ffmpeg (\d+) MB)?")
+
+
+def processes_memory(*names):
+    """Megabytes held by all processes with these names (the driver's host, the desktop compositor)."""
+    import psutil
+    total = 0
+    for proc in psutil.process_iter(["name", "memory_info"]):
+        if (proc.info["name"] or "").lower() in names and proc.info["memory_info"]:
+            total += getattr(proc.info["memory_info"], "private", 0) or proc.info["memory_info"].rss
+    return total // (1024 * 1024)
+
+
+def power_requests():
+    """Who asks Windows to keep the screens on / the system awake right now."""
+    done = subprocess.run(["powercfg", "/requests"], capture_output=True, text=True)
+    sections, current = {}, ""
+    for line in done.stdout.splitlines():
+        if line.endswith(":") and line[:-1].isupper():
+            current = line[:-1]
+        elif line.strip():
+            sections.setdefault(current, []).append(line.strip().lower())
+    return sections
+
+
+def soak(exe, work):
+    """A few minutes of the real thing, measured by the program's own flight recorder."""
+    import tkinter
+    from deckdisplay_host import winapi
+    from deckdisplay_host.displays import list_displays
+    winapi.enable_dpi_awareness()
+    screen = next(d for d in list_displays() if d.virtual)
+    config = os.path.join(work, "soak")
+    os.makedirs(config)
+    log = os.path.join(config, "deckdisplay.log")
+    env = dict(os.environ, DECKDISPLAY_CONFIG_DIR=config, DECKDISPLAY_RESOURCE_INTERVAL="10")
+
+    # Something that keeps changing on the virtual screen, so that Windows really composes
+    # frames for the driver and the capture has work to do the whole time.
+    root = tkinter.Tk()
+    root.overrideredirect(True)
+    root.geometry("%dx%d+%d+%d" % (screen.width, screen.height, screen.x, screen.y))
+    root.attributes("-topmost", True)
+    canvas = tkinter.Canvas(root, width=screen.width, height=screen.height, highlightthickness=0, bg="black")
+    canvas.pack()
+
+    def paint():
+        canvas.delete("all")
+        for _ in range(100):
+            x, y = random.randrange(screen.width), random.randrange(screen.height)
+            canvas.create_rectangle(x, y, x + random.randrange(30, 320), y + random.randrange(30, 220),
+                                    fill="#%06x" % random.randrange(1 << 24), outline="")
+        root.after(70, paint)
+
+    paint()
+
+    def run_for(seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            root.update()
+            time.sleep(0.01)
+
+    def samples():
+        return [tuple(int(v) if v else 0 for v in m.groups()) for m in RESOURCES.finditer(read(log))]
+
+    with FakeClient(width=1280, height=800, refresh=60) as client:
+        with open(os.path.join(config, "settings.json"), "w", encoding="utf-8") as fh:
+            json.dump({"manual_address": "127.0.0.1:%d" % client.udp_port, "bitrate_mbps": 12, "fps": 30}, fh)
+        proc = subprocess.Popen([exe, "--lang", "en"], env=env)
+        try:
+            deadline = time.monotonic() + 120
+            while time.monotonic() < deadline and len(client.frames) < 30:
+                run_for(0.5)
+            check(len(client.frames) >= 30, "the program in its window finds the client by itself and streams")
+            run_for(SOAK_WARMUP)
+            first, frames_then = samples()[-1], len(client.frames)
+            others_then = {name: processes_memory(name) for name in ("wudfhost.exe", "dwm.exe")}
+            awake = power_requests()
+            run_for(SOAK_SECONDS)
+            last, frames_now = samples()[-1], len(client.frames)
+            others_now = {name: processes_memory(name) for name in ("wudfhost.exe", "dwm.exe")}
+        finally:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+            root.destroy()
+        megabits = sum(frame[-1] for frame in client.frames[frames_then:frames_now]) * 8 / 1e6 / SOAK_SECONDS
+
+    text = read(log)
+    print("\n".join(line for line in text.splitlines() if "resources:" in line or "power:" in line or "WARNING" in line))
+    names = ("program MB", "handles", "threads", "GDI", "USER", "ffmpeg MB")
+    print("      after %d s: %s" % (SOAK_WARMUP, dict(zip(names, first))))
+    print("      after %d s: %s" % (SOAK_WARMUP + SOAK_SECONDS, dict(zip(names, last))))
+    print("      driver host and compositor, MB: %s -> %s" % (others_then, others_now))
+    fps = (frames_now - frames_then) / SOAK_SECONDS
+    check(fps > 20, "the stream ran the whole time: %.0f frames a second, %.1f Mbit/s of changing picture" % (fps, megabits))
+    check(len(samples()) >= (SOAK_WARMUP + SOAK_SECONDS) // 10 - 3, "the recorder wrote a line every ten seconds")
+    check("Traceback" not in text and "did not work" not in text and "Screen capture stopped" not in text,
+          "nothing failed or had to be restarted meanwhile")
+    grown = [b - a for a, b in zip(first, last)]
+    check(grown[0] < 30 and grown[5] < 100, "memory is steady: the program %+d MB, its ffmpeg %+d MB" % (grown[0], grown[5]))
+    check(grown[1] < 40 and grown[2] < 4, "so are handles (%+d) and threads (%+d)" % (grown[1], grown[2]))
+    check(grown[3] < 20 and grown[4] < 20, "and the window's GDI (%+d) and USER (%+d) objects" % (grown[3], grown[4]))
+    check(all(others_now[name] - others_then[name] < 150 for name in others_now),
+          "the driver's host and the desktop compositor do not grow either")
+    check("kept awake" in text, "the program asks Windows to stay awake while it streams")
+    check(any("deckdisplay" in line for line in awake.get("DISPLAY", []))
+          and any("deckdisplay" in line for line in awake.get("SYSTEM", [])),
+          "and Windows lists that request (powercfg /requests): %s" % {k: awake.get(k) for k in ("DISPLAY", "SYSTEM")})
+
+
 def main():
     setup = os.path.abspath(sys.argv[1])
     version = read(os.path.join(ROOT, "VERSION")).strip()
@@ -167,6 +284,7 @@ def main():
               "Windows offers 1280x800 at 60 and at 90 Hz on it (the LCD and the OLED Steam Deck)")
 
         stream_virtual_display(exe, work, device)
+        soak(exe, work)
 
         # ---- installing again (an update) must not disturb anything --------------------------------
         done = subprocess.run([setup, *SILENT, "/LOG=" + os.path.join(work, "setup2.log")], timeout=900)

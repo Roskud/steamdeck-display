@@ -442,6 +442,10 @@ class EncoderProcess:
         return self._proc.poll() if self._proc else None
 
     @property
+    def pid(self) -> Optional[int]:
+        return self._proc.pid if self._proc is not None else None
+
+    @property
     def stderr_tail(self) -> str:
         return "\n".join(self._tail)
 

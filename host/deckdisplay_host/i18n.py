@@ -42,6 +42,8 @@ _STRINGS: Dict[str, Tuple[str, str]] = {
     "log_capture_restart": ("Screen capture stopped (%s) - restarting", "Захват экрана прервался (%s) — перезапуск"),
     "log_no_capture": ("No capture method works right now (is the screen locked?). Retrying…",
                        "Сейчас не работает ни один способ захвата (экран заблокирован?). Повтор…"),
+    "log_encoder_outgrew": ("The encoder was restarted: %s, far more than it should need",
+                            "Кодировщик перезапущен: %s — это намного больше, чем ему нужно"),
     "log_bitrate_reduced": ("The network cannot keep up - bitrate lowered to %.0f Mbit/s",
                             "Сеть не успевает — битрейт снижен до %.0f Мбит/с"),
     "end_stopped": ("Streaming stopped", "Трансляция остановлена"),

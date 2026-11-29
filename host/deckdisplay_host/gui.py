@@ -135,6 +135,8 @@ i18n.register({
     "autostart": ("Start together with Windows", "Запускать вместе с Windows"),
     "minimize_to_tray": ("Closing the window keeps the program running in the notification area",
                          "При закрытии окна оставаться в области уведомлений"),
+    "keep_awake": ("While streaming, do not let the PC sleep or turn its screens off",
+                   "Во время трансляции не давать ПК засыпать и гасить экраны"),
     "start_minimized": ("Start minimised", "Запускаться свёрнутой"),
     "language": ("Language", "Язык"),
     "language_note": ("The language changes after a restart.", "Язык изменится после перезапуска программы."),
@@ -487,6 +489,7 @@ class MainWindow(ctk.CTk):
         autostart_switch = self._switch(app, tr("autostart"), autostart.is_enabled(), self._set_autostart)
         if not autostart.supported():
             autostart_switch.configure(state="disabled")
+        self._switch(app, tr("keep_awake"), s["keep_awake"], lambda v: self._set("keep_awake", v, restart=False))
         self._switch(app, tr("minimize_to_tray"), s["minimize_to_tray"], lambda v: self._set("minimize_to_tray", v, restart=False))
         self._switch(app, tr("start_minimized"), s["start_minimized"], lambda v: self._set("start_minimized", v, restart=False))
         row = self._row(app, tr("language"))

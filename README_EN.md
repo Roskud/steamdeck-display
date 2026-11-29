@@ -158,6 +158,7 @@ Client log: `~/.local/state/deckdisplay/client.log`.
 | Video encoder | "Automatic" picks the graphics card the monitor is connected to and falls back to the CPU |
 | Capture method | Desktop Duplication → Windows Graphics Capture → GDI, one after another until one works |
 | Touch screen | "Windows touch" (multi-touch), "Acts as mouse" or "Off" |
+| Do not let the PC sleep | While a stream runs, Windows neither goes to sleep nor turns the screens off: a screen that is shown on the Deck is in use even when nobody touches the PC's own mouse and keyboard |
 
 The **"Run diagnostics"** button in the settings checks FFmpeg, the monitors, capture and encoding and writes a report to the log.
 
@@ -217,6 +218,19 @@ DeckDisplay.exe --minimized                             # start minimised to the
 </details>
 
 <details>
+<summary><b>The PC freezes or becomes very slow</b></summary>
+
+- The program keeps a log on disk: `%APPDATA%\DeckDisplay\deckdisplay.log` (the "Open the log folder" button in the settings). Once a minute it records how much memory the program and its encoder hold, how much graphics memory and system memory is in use, how busy the processor is, and the moments Windows goes to sleep or turns the screens off. The file is written to the disk at once, so it survives a freeze: after the restart, attach it (and `deckdisplay.log.1` if there is one) to a [bug report](https://github.com/Roskud/steamdeck-display/issues) — the last lines usually show what was going on.
+- Find out which part is involved, one step at a time, until it freezes:
+  1. DeckDisplay closed (notification-area icon → "Quit"), the Deck's cable unplugged. If it still freezes, it is the virtual display driver, or not the program at all. Remove the virtual display ("Virtual display…" → "Remove the virtual display") and check again.
+  2. Streaming over Wi‑Fi with the cable unplugged. A freeze points to screen capture or encoding.
+  3. A freeze only with the cable points to the USB network adapter.
+- In the settings choose the "Processor (x264)" encoder and the "GDI" capture method: the graphics card then takes no part in capturing and encoding. If the freezes stop, update the graphics driver.
+- In the Windows Event Viewer → Windows Logs → System, look at the entries *before* the freeze: sources `Display`, `nvlddmkm`, `amdkmdag`, `WHEA-Logger`, `Kernel-Power`.
+- An encoder that has taken far more memory than it needs is restarted by the program itself — the log then says so.
+</details>
+
+<details>
 <summary><b>Touches land in the wrong place or do nothing</b></summary>
 
 - Touches are tied to the monitor being streamed; check that the right one is selected in the program.
@@ -233,7 +247,7 @@ DeckDisplay.exe --minimized                             # start minimised to the
 - If hardware decoding does not work, start it with `--decoder software`.
 </details>
 
-When you ask for help, attach the log from the PC ("Log" tab → "Copy") and `client.log` from the Deck.
+When you ask for help, attach the log from the PC ("Log" tab → "Copy", or better the file `%APPDATA%\DeckDisplay\deckdisplay.log`) and `client.log` from the Deck.
 
 ## What has been verified, and what has not
 

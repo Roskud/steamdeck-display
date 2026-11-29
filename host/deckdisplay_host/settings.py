@@ -27,6 +27,7 @@ DEFAULTS: Dict[str, Any] = {
     "draw_cursor": True,
     "touch_mode": "touch",       # touch | mouse | off
     "allow_input": True,
+    "keep_awake": True,          # while streaming, Windows neither sleeps nor turns the screens off
     "minimize_to_tray": True,
     "start_minimized": False,
     "ffmpeg_path": "",

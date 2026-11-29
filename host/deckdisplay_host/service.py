@@ -27,6 +27,7 @@ from .displays import Display, choose_display, gpu_vendors, list_displays, test_
 from .encoder import FFmpegInfo, find_ffmpeg, probe_ffmpeg
 from .i18n import tr
 from .inputs import InputInjector, create_injector
+from .resources import ResourceMonitor
 from .session import SessionConfig, StreamSession
 from .settings import Settings
 
@@ -62,6 +63,10 @@ class HostService:
         self._retry_at = 0.0
         self._displays: List[Display] = []
         self._displays_at = 0.0
+        self._stream_stats: Dict[str, float] = {}           # the newest "stats" of the running stream
+        self._stream_label = ""
+        self.monitor = ResourceMonitor(self._encoder_pid, self._stream_text, self._encoder_outgrew,
+                                       lambda text: self._log(text, "warn"), self._wants_awake)
 
     # ---- lifecycle -------------------------------------------------------------------------
     def start(self) -> None:
@@ -69,6 +74,7 @@ class HostService:
         self._scanner.start()
         self._thread = threading.Thread(target=self._run, name="host-service", daemon=True)
         self._thread.start()
+        self.monitor.start()
 
     def shutdown(self) -> None:
         self._shutdown.set()
@@ -79,6 +85,7 @@ class HostService:
         self._scanner.stop()
         if self._thread is not None:
             self._thread.join(timeout=8)
+        self.monitor.stop()
 
     # ---- commands (any thread) ---------------------------------------------------------------
     def request_start(self, address: str = "") -> None:
@@ -159,6 +166,31 @@ class HostService:
             self._on_event(event, data)
         except Exception:  # noqa: BLE001
             log.exception("event listener failed for %s", event)
+
+    # ---- for the resource monitor ---------------------------------------------------------------
+    def _encoder_pid(self) -> Optional[int]:
+        session = self.session
+        return session.encoder_pid if session is not None else None
+
+    def _stream_text(self) -> str:
+        session, stats = self.session, self._stream_stats
+        if session is None or not stats or self.state != "streaming":
+            return ""
+        client = stats.get("client") or {}
+        return "stream: %.0f fps and %.1f Mbit/s sent over %s, shown at %s fps (%s)" % (
+            stats.get("fps", 0), stats.get("mbit", 0), self.link_of_session() or "?", client.get("fps", "?"),
+            self._stream_label)
+
+    def _wants_awake(self) -> bool:
+        # A screen shown on the Deck is in use even when nobody touches the PC itself.
+        session = self.session
+        return session is not None and session.client is not None and bool(self.settings["keep_awake"])
+
+    def _encoder_outgrew(self, reason: str) -> None:
+        session = self.session
+        if session is not None:
+            self._log(tr("log_encoder_outgrew") % reason, "warn")
+            session.restart_encoder()
 
     def _log(self, text: str, level: str = "info") -> None:
         getattr(log, {"warn": "warning"}.get(level, level))(text)
@@ -296,6 +328,8 @@ class HostService:
             self._set_state("connecting", address=address)
             reason = session.run()
             self.session = None
+            self._stream_stats = {}
+            self.monitor.snapshot_now()
             self._manual_session = False
             self._scanner.interval = 1.5
             self._after_session(reason, address, instance or (session.client.instance if session.client else ""))
@@ -328,8 +362,10 @@ class HostService:
             self._set_state("starting", pipeline=data["pipeline"])
         elif event == "streaming":
             self.settings.set("preferred_pipeline", data["pipeline_key"])
+            self._stream_label = data["pipeline"]
             self._set_state("streaming", link=self.link_of_session(),
                             address=self.session.address if self.session else "", **data)
+            self.monitor.snapshot_now()
             self._log(tr("log_streaming") % (data["width"], data["height"], data["fps"],
                                              data["bitrate"] / 1e6, data["pipeline"]))
         elif event == "pipeline_failed":
@@ -342,6 +378,8 @@ class HostService:
             self._log(tr("log_bitrate_reduced") % (data["bitrate"] / 1e6), "warn")
         elif event == "ffmpeg":
             self._log("ffmpeg: " + data["line"], "warn")
+        elif event == "stats":
+            self._stream_stats = data
         elif event == "ended":
             reason, detail = data["reason"], data.get("detail") or ""
             text = tr("end_" + reason)

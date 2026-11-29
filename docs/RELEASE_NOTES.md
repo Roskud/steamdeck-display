@@ -1,4 +1,4 @@
-## DeckDisplay 2.1 — установщик с виртуальным дисплеем и выбор подключения
+## DeckDisplay 2.1.1 — Steam Deck как второй монитор для ПК
 
 ### Что скачать
 
@@ -15,9 +15,18 @@
 curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/install.sh | bash -s -- --usb
 ```
 
-**Обновление с 2.0.** На Deck выполните ту же команду ещё раз — она обновит и программу, и службу USB‑связи (спросит пароль `sudo`). На ПК запустите установщик; папку от версии из архива можно просто удалить. Версии 2.0 и 2.1 совместимы между собой; чтобы способ подключения был виден и на ПК, и на Deck, обновите обе стороны.
+**Обновление.** На ПК запустите новый установщик поверх старой версии. С 2.1.0 на Deck ничего обновлять не нужно; с 2.0 выполните на Deck ту же команду ещё раз — она обновит и программу, и службу USB‑связи (спросит пароль `sudo`). Версии 2.0 и 2.1 совместимы между собой; чтобы способ подключения был виден и на ПК, и на Deck, обновите обе стороны.
 
-### Что нового
+### Что нового в 2.1.1
+
+В самой трансляции ничего не изменилось. Добавлено то, что нужно, чтобы разобраться, если ПК зависает:
+
+- **Журнал, который переживает зависание.** В файл `%APPDATA%\DeckDisplay\deckdisplay.log` раз в минуту записывается, сколько памяти занимают программа и её кодировщик (ffmpeg), сколько занято видеопамяти и памяти системы, насколько загружен процессор, какая идёт трансляция, — а также моменты, когда Windows уходит в сон или гасит экраны. Запись сразу сбрасывается на диск: после зависания и перезагрузки по последним строкам видно, что происходило.
+- **Кодировщик под присмотром.** Если ffmpeg занял намного больше памяти или видеопамяти, чем ему нужно, программа перезапускает его (трансляция продолжается) и пишет об этом в журнал.
+- **ПК не засыпает во время трансляции.** Пока картинка идёт на Deck, Windows не уходит в сон и не гасит экраны, даже если мышь и клавиатуру ПК никто не трогает. Отключается в настройках.
+- В README появился раздел «ПК зависает или сильно тормозит» с порядком проверки.
+
+### Что нового в 2.1
 
 - **Установщик для Windows.** Один файл ставит всё: программу, FFmpeg и [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver). После установки в Windows появляется ещё один монитор — сразу в режиме «расширить» и в родном разрешении Deck 1280×800 (60 и 90 Гц), и DeckDisplay показывает на Deck именно его. Удаление DeckDisplay убирает и драйвер. В версии из архива то же делает кнопка «Установить виртуальный дисплей».
 - **Выбор подключения.** В окне на ПК появился переключатель «Подключение»: «Авто» (кабель USB, если он подключён, иначе сеть), «Кабель USB» (только кабель) и «Wi‑Fi / сеть» (только сеть). Смена режима переносит идущую трансляцию на нужную связь.
@@ -33,14 +42,21 @@ curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/
 
 ---
 
-## DeckDisplay 2.1 — an installer with the virtual display, and a choice of connection
+## DeckDisplay 2.1.1 — your Steam Deck as a second monitor for a PC
 
 - **Windows 10/11:** run **`DeckDisplay-Setup-x64.exe`**. It installs the program, FFmpeg and the virtual display driver — nothing else to download. (`DeckDisplay-Windows-x64.zip` is the same without installing; the virtual display is then set up with a button in the program.)
 - **Steam Deck:** in Desktop Mode open Konsole and run
   `curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/install.sh | bash -s -- --usb`
-  (or unpack `DeckDisplay-SteamDeck.tar.gz` and run `./install.sh`). Run the same command to update from 2.0: it updates the USB link service too.
+  (or unpack `DeckDisplay-SteamDeck.tar.gz` and run `./install.sh`). Coming from 2.1.0 the Deck needs no update; from 2.0, run the same command again: it updates the USB link service too.
 
-What is new:
+New in 2.1.1 — nothing about the stream itself changes; this adds what is needed to get to the bottom of a PC that freezes:
+
+- **A flight recorder.** Once a minute `%APPDATA%\DeckDisplay\deckdisplay.log` records the memory of the program and of its encoder (ffmpeg), graphics and system memory in use, processor load and the state of the stream, and it notes when Windows goes to sleep or turns the screens off. Every entry is written through to the disk, so after a freeze and a restart the last lines show what was going on.
+- **The encoder is watched.** An ffmpeg that has taken far more memory or graphics memory than it needs is restarted (the stream goes on) and the log says so.
+- **The PC stays awake while streaming.** While a picture goes to the Deck, Windows neither sleeps nor turns the screens off, even when nobody touches the PC's own mouse and keyboard. There is a switch for it in the settings.
+- The README has a new section, "The PC freezes or becomes very slow", with the order in which to check things.
+
+New in 2.1:
 
 - **A Windows installer.** One file sets up everything, including the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver): Windows gets one more monitor, extending the desktop, in the Deck's native 1280×800 (60 and 90 Hz), and DeckDisplay shows that monitor on the Deck. Uninstalling DeckDisplay removes the driver again.
 - **A choice of connection.** The "Connection" switch in the window on the PC: "Automatic" (the USB cable when plugged in, otherwise the network), "USB cable" (the cable only) and "Wi‑Fi / network" (the network only). Changing it moves a running stream.

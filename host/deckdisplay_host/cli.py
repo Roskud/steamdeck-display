@@ -36,6 +36,13 @@ def _fix_std_streams() -> None:
             pass
 
 
+def _system_name() -> str:
+    if sys.platform == "win32":
+        version = sys.getwindowsversion()
+        return "Windows %d.%d build %d" % (version.major, version.minor, version.build)
+    return sys.platform
+
+
 def setup_logging(log_file: str = "", verbose: bool = False, console: bool = True) -> None:
     root = logging.getLogger("deckdisplay")
     root.setLevel(logging.DEBUG if verbose else logging.INFO)
@@ -47,8 +54,9 @@ def setup_logging(log_file: str = "", verbose: bool = False, console: bool = Tru
     if log_file:
         handler = logging.FileHandler(log_file, mode="w", encoding="utf-8")
     else:
+        # The log that is always kept (see resources.py): enough room for several days of use.
         handler = logging.handlers.RotatingFileHandler(os.path.join(config_dir(), "deckdisplay.log"),
-                                                       maxBytes=1_000_000, backupCount=1, encoding="utf-8")
+                                                       maxBytes=2_000_000, backupCount=2, encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
     root.addHandler(handler)
 
@@ -258,6 +266,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     cli_mode = (args.headless or args.list_displays or args.discover or args.selftest or bool(args.connect)
                 or driver_job)
     setup_logging(args.log_file, args.verbose, console=cli_mode)
+    log.info("DeckDisplay %s starting on %s (%s)", __version__, _system_name(),
+             "packaged" if getattr(sys, "frozen", False) else "from source")
     settings = Settings()
     i18n.set_language(args.lang or (settings["language"] if settings["language"] != "auto" else i18n.detect_language()))
 
