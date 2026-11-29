@@ -39,7 +39,9 @@ EXIT_CODES = {"installed": 0, "present": 0, "removed": 0, "absent": 0, "not_ours
               "no_files": 10, "not_admin": 11, "failed": 12}
 
 # What the driver offers. The first resolution is the mode Windows starts with; its refresh
-# rate is the starting one, the global list is offered for every resolution.
+# rate is the starting one, the global list is offered for every resolution. Kept to what
+# is least likely to upset a graphics driver: 60 Hz only, and the cursor drawn into the
+# picture rather than as a hardware cursor.
 DEFAULT_SETTINGS = """<?xml version='1.0' encoding='utf-8'?>
 <vdd_settings>
     <monitors>
@@ -50,8 +52,6 @@ DEFAULT_SETTINGS = """<?xml version='1.0' encoding='utf-8'?>
     </gpu>
     <global>
         <g_refresh_rate>60</g_refresh_rate>
-        <g_refresh_rate>90</g_refresh_rate>
-        <g_refresh_rate>120</g_refresh_rate>
     </global>
     <resolutions>
         <resolution>
@@ -84,7 +84,7 @@ DEFAULT_SETTINGS = """<?xml version='1.0' encoding='utf-8'?>
         <CustomEdid>false</CustomEdid>
         <PreventSpoof>false</PreventSpoof>
         <EdidCeaOverride>false</EdidCeaOverride>
-        <HardwareCursor>true</HardwareCursor>
+        <HardwareCursor>false</HardwareCursor>
         <SDR10bit>false</SDR10bit>
         <HDRPlus>false</HDRPlus>
         <logging>false</logging>
@@ -159,6 +159,54 @@ def ensure_resolution(width: int = 1280, height: int = 800, path: str = VDD_CONF
     except OSError:
         return "denied"
     return "added"
+
+
+def tune_settings(xml_text: str) -> str:
+    """The settings with the cautious choices of DEFAULT_SETTINGS applied: no refresh rate but
+    60 Hz, and no hardware cursor. Everything else is left as it is."""
+    text = xml_text
+    if re.search(r"<g_refresh_rate>\s*60\s*</g_refresh_rate>", text):
+        text = re.sub(r"^[ \t]*<g_refresh_rate>\s*(?!60\s*<)\d+\s*</g_refresh_rate>[ \t]*\r?\n", "", text,
+                      flags=re.MULTILINE)
+    return re.sub(r"<HardwareCursor>\s*true\s*</HardwareCursor>", "<HardwareCursor>false</HardwareCursor>", text,
+                  flags=re.IGNORECASE)
+
+
+def apply_safe_settings(path: str = VDD_CONFIG) -> str:
+    """Rewrites the driver's settings file with tune_settings().
+
+    Returns "missing", "present" (nothing to change), "changed" (written; the first original
+    is kept as a backup; the driver reads it when it next starts), "denied" or "invalid".
+    """
+    try:
+        with open(path, "rb") as fh:
+            raw = fh.read()
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "denied"
+    bom = b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""
+    try:
+        text = raw[len(bom):].decode("utf-8")
+    except UnicodeDecodeError:
+        return "invalid"
+    if "<vdd_settings>" not in text:
+        return "invalid"
+    updated = tune_settings(text)
+    if updated == text:
+        return "present"
+    try:
+        if not os.path.exists(path + ".deckdisplay-backup"):
+            shutil.copyfile(path, path + ".deckdisplay-backup")
+        tmp = path + ".tmp"
+        with open(tmp, "wb") as fh:
+            fh.write(bom + updated.encode("utf-8"))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        return "denied"
+    return "changed"
 
 
 # ---- the certificates of the driver's signature ----------------------------------------------------
@@ -357,6 +405,8 @@ def install(log: Log = lambda _text: None) -> str:
         state = ensure_resolution(1280, 800)
         if state == "added":
             log("added 1280x800 to %s (the old file is kept as a backup)" % VDD_CONFIG)
+        if installed_by_us() and apply_safe_settings() == "changed":
+            log("updated %s: 60 Hz only, no hardware cursor; restart Windows to apply" % VDD_CONFIG)
         return "present"
     folder = bundled_driver_dir()
     if folder is None:

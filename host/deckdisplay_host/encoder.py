@@ -323,9 +323,10 @@ def build_pipelines(display: Display, params: StreamParams, info: FFmpegInfo, ve
     for capture in capture_methods(display, info, params.capture):
         for enc in encoders:
             variants = [False]
-            # ddagrab frames can go straight from the GPU into NVENC/AMF when no scaling is
-            # needed and the encoder belongs to the GPU that owns the display.
-            if (capture == "ddagrab" and same_size and enc in ("h264_nvenc", "h264_amf")
+            # ddagrab frames can go straight from the GPU into NVENC when no scaling is
+            # needed and the encoder belongs to the GPU that owns the display. Not into AMF:
+            # there that path failed (SubmitInput error 18) on PCs that later froze whole.
+            if (capture == "ddagrab" and same_size and enc == "h264_nvenc"
                     and _VENDOR_ENCODER.get(display.vendor_id) == enc):
                 variants = [True, False]
             for zero_copy in variants:

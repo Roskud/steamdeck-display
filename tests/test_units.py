@@ -196,7 +196,8 @@ def test_forced_encoder_and_capture():
     assert pipes[0].key == "gdigrab/libx264/cpu"
     assert {p.encoder for p in pipes} == {"libx264"}
     amf = build_pipelines(_windows_display(vendor=VENDOR_AMD), StreamParams(), info, [VENDOR_AMD])
-    assert amf[0].key == "ddagrab/h264_amf/gpu" and "-usage ultralowlatency" in " ".join(amf[0].args)
+    assert amf[0].key == "ddagrab/h264_amf/cpu" and "-usage ultralowlatency" in " ".join(amf[0].args)
+    assert not any(p.zero_copy for p in amf), "AMF always gets frames through the processor"
 
 
 def test_display_without_dxgi_mapping_skips_ddagrab():
@@ -527,9 +528,35 @@ def test_the_virtual_display_starts_in_the_decks_own_mode():
     values = {name: first.getElementsByTagName(name)[0].firstChild.data for name in ("width", "height", "refresh_rate")}
     assert values == {"width": "1280", "height": "800", "refresh_rate": "60"}, "the first mode is the one Windows starts with"
     rates = [node.firstChild.data for node in document.getElementsByTagName("g_refresh_rate")]
-    assert "60" in rates and "90" in rates, "60 Hz for the LCD model, 90 Hz for the OLED one"
+    assert rates == ["60"], "60 Hz only: fewer modes for the graphics driver to switch between"
+    assert document.getElementsByTagName("HardwareCursor")[0].firstChild.data == "false"
+    assert vdisplay.tune_settings(vdisplay.DEFAULT_SETTINGS) == vdisplay.DEFAULT_SETTINGS
     assert document.getElementsByTagName("count")[0].firstChild.data == "1"
     assert vdisplay.has_resolution(vdisplay.DEFAULT_SETTINGS, 1280, 800)
     assert vdisplay.add_resolution(vdisplay.DEFAULT_SETTINGS, 1280, 800) == vdisplay.DEFAULT_SETTINGS
     assert set(vdisplay.EXIT_CODES) >= {"installed", "present", "removed", "no_files", "not_admin", "failed"}
     assert vdisplay.EXIT_CODES["installed"] == 0 and vdisplay.EXIT_CODES["failed"] != 0
+
+
+def test_tune_settings_of_an_installed_virtual_display(tmp_path):
+    from deckdisplay_host import vdisplay
+    old = vdisplay.DEFAULT_SETTINGS.replace(
+        "<g_refresh_rate>60</g_refresh_rate>\n",
+        "<g_refresh_rate>60</g_refresh_rate>\n        <g_refresh_rate>90</g_refresh_rate>\n"
+        "        <g_refresh_rate>120</g_refresh_rate>\n").replace(
+        "<HardwareCursor>false</HardwareCursor>", "<HardwareCursor>true</HardwareCursor>")
+    assert old != vdisplay.DEFAULT_SETTINGS
+    assert vdisplay.tune_settings(old) == vdisplay.DEFAULT_SETTINGS
+    assert vdisplay.tune_settings(old.replace("\n", "\r\n")) == vdisplay.DEFAULT_SETTINGS.replace("\n", "\r\n")
+    # without a 60 Hz entry the rates are left alone: the driver must keep offering something
+    only_high = "<vdd_settings><global>\n<g_refresh_rate>90</g_refresh_rate>\n</global></vdd_settings>"
+    assert vdisplay.tune_settings(only_high) == only_high
+    path = tmp_path / "vdd_settings.xml"
+    assert vdisplay.apply_safe_settings(str(path)) == "missing"
+    path.write_bytes(b"\xef\xbb\xbf" + old.encode("utf-8"))
+    assert vdisplay.apply_safe_settings(str(path)) == "changed"
+    assert path.read_bytes() == b"\xef\xbb\xbf" + vdisplay.DEFAULT_SETTINGS.encode("utf-8")
+    assert (tmp_path / "vdd_settings.xml.deckdisplay-backup").read_bytes().endswith(old.encode("utf-8"))
+    assert vdisplay.apply_safe_settings(str(path)) == "present"
+    path.write_text("not the driver's settings")
+    assert vdisplay.apply_safe_settings(str(path)) == "invalid"
