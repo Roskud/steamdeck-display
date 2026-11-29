@@ -49,10 +49,13 @@ need_root() {
     [ -n "$ROOT" ] || [ "$(id -u)" = "0" ] || die "this needs root: sudo $SELF $*"
 }
 
-# A kernel attribute as text (some kernels append a NUL byte, which the shell would complain about).
+# The first line of a file. Done with the shell's own "read": the service loop asks many
+# such questions every second and should not start a program for each. (It also drops the
+# NUL byte some kernels append to an attribute.)
 attribute() {
-    [ -r "$1" ] || return 0
-    tr -d '\0' < "$1" 2>/dev/null | head -n 1
+    local line=""
+    [ -r "$1" ] && IFS= read -r line < "$1" 2>/dev/null
+    printf '%s\n' "$line"
 }
 
 # ---- what state is the port in --------------------------------------------------------
@@ -60,7 +63,7 @@ attribute() {
 first_udc() {
     local entry
     for entry in "$UDC_CLASS"/*; do
-        [ -e "$entry" ] && { basename "$entry"; return 0; }
+        [ -e "$entry" ] && { echo "${entry##*/}"; return 0; }
     done
     return 1
 }
@@ -117,9 +120,10 @@ gadget_attached() { # controller
 }
 
 udc_state() {
-    local udc
+    local udc state
     udc="$(first_udc)" || return 1
-    cat "$UDC_CLASS/$udc/state" 2>/dev/null || echo unknown
+    state="$(attribute "$UDC_CLASS/$udc/state")"
+    echo "${state:-unknown}"
 }
 
 # ---- role of the USB-C port --------------------------------------------------------------
@@ -293,18 +297,22 @@ discard_gadget() {
 network_up() {
     local ifname
     ifname="$(interface_name)" || return 1
-    if ! ip -4 addr show dev "$ifname" 2>/dev/null | grep -q "inet $DECK_IP/"; then
-        if command -v nmcli >/dev/null 2>&1; then
-            nmcli device set "$ifname" managed no >/dev/null 2>&1   # keep NetworkManager off this link
-        fi
-        # The link carries IPv4 only. Without this the Deck would start talking IPv6 to
-        # itself the moment a cable is plugged in, while the PC is still setting the adapter up.
-        if [ -w "$IPV6_CONF/$ifname/disable_ipv6" ]; then
-            echo 1 > "$IPV6_CONF/$ifname/disable_ipv6"
-        fi
-        ip link set "$ifname" up || return 1
-        ip addr replace "$DECK_IP/$PREFIX_LEN" dev "$ifname" || return 1
-    fi
+    case "$(ip -4 addr show dev "$ifname" 2>/dev/null)" in
+        *"inet $DECK_IP/"*) ;;
+        *)
+            if command -v nmcli >/dev/null 2>&1; then
+                # keep NetworkManager off this link (it leaves USB gadget interfaces alone by default)
+                timeout 5 nmcli device set "$ifname" managed no >/dev/null 2>&1
+            fi
+            # The link carries IPv4 only. Without this the Deck would start talking IPv6 to
+            # itself the moment a cable is plugged in, while the PC is still setting the adapter up.
+            if [ -w "$IPV6_CONF/$ifname/disable_ipv6" ]; then
+                echo 1 > "$IPV6_CONF/$ifname/disable_ipv6"
+            fi
+            ip link set "$ifname" up || return 1
+            ip addr replace "$DECK_IP/$PREFIX_LEN" dev "$ifname" || return 1
+            ;;
+    esac
     start_dhcp "$ifname"
 }
 
@@ -312,21 +320,28 @@ network_up() {
 # anew each time the port becomes a USB device again; a DHCP server started for the
 # previous one keeps running but hears nothing, so it has to be replaced.
 interface_id() {
-    echo "$1 $(cat "$NET_CLASS/$1/ifindex" 2>/dev/null)"
+    echo "$1 $(attribute "$NET_CLASS/$1/ifindex")"
 }
 
 # Running, and not merely a dead process nobody has collected yet.
 process_alive() { # pid
-    kill -0 "$1" 2>/dev/null && ! grep -qs '^State:[[:space:]]*Z' "/proc/$1/status"
+    local key value
+    [ -n "$1" ] && kill -0 "$1" 2>/dev/null || return 1
+    while read -r key value; do
+        if [ "$key" = "State:" ]; then
+            case "$value" in Z*) return 1 ;; *) return 0 ;; esac
+        fi
+    done 2>/dev/null < "/proc/$1/status"
+    return 0
 }
 
 dhcp_alive() { # [interface]: is a DHCP server running (and serving this very interface)?
     local pidfile
-    if [ -n "${1:-}" ] && [ "$(cat "$RUN/dhcp.interface" 2>/dev/null)" != "$(interface_id "$1")" ]; then
+    if [ -n "${1:-}" ] && [ "$(attribute "$RUN/dhcp.interface")" != "$(interface_id "$1")" ]; then
         return 1
     fi
     for pidfile in "$RUN/dnsmasq.pid" "$RUN/dhcp.pid"; do
-        [ -r "$pidfile" ] && process_alive "$(cat "$pidfile")" && return 0
+        [ -r "$pidfile" ] && process_alive "$(attribute "$pidfile")" && return 0
     done
     return 1
 }
@@ -364,7 +379,7 @@ stop_dhcp() {
     local pidfile
     for pidfile in "$RUN/dnsmasq.pid" "$RUN/dhcp.pid"; do
         if [ -r "$pidfile" ]; then
-            kill "$(cat "$pidfile")" 2>/dev/null
+            kill "$(attribute "$pidfile")" 2>/dev/null
             rm -f "$pidfile"
         fi
     done

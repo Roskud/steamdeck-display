@@ -195,3 +195,30 @@ def test_waiting_screen_and_menu_render(client_screen, tmp_path):
     assert sum(background) < 60, "the area outside the menu should be dimmed, got %s" % (background,)
     assert sum(panel) > sum(background), "the menu panel should stand out from the dimmed background"
     assert button[2] > 150 and button[2] > button[0] + 60, "the selected menu item should be highlighted blue, got %s" % (button,)
+
+
+def test_usb_link_state_reaches_the_waiting_screen(client_screen, tmp_path):
+    """The Deck's USB service publishes its state in a file; the client shows it and logs every change."""
+    state = tmp_path / "usb-state"
+    log = open(tmp_path / "client.log", "w")
+    env = dict(os.environ, DISPLAY=client_screen.display, DECKDISPLAY_LANG="en", DECKDISPLAY_USB_STATE_FILE=str(state))
+    proc = subprocess.Popen([CLIENT, "--windowed=1280x800", "--port", str(PORT), "--no-discovery", "--test-timeout", "60"],
+                            env=env, stdout=subprocess.DEVNULL, stderr=log)
+
+    def logged(text, timeout=10.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if text in (tmp_path / "client.log").read_text():
+                return True
+            time.sleep(0.2)
+        return False
+
+    try:
+        assert logged("USB cable link: not set up"), "no state file: the service is not installed"
+        for written, shown in (("ready", "ready"), ("connected", "connected to a PC"), ("host", "port is a USB host"),
+                               ("failed", "the kernel did not start it"), ("no-controller", "no device-capable controller")):
+            state.write_text("state=%s\naddress=10.77.77.2\n" % written)
+            assert logged("USB cable link: " + shown), "state %r was not picked up" % written
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)

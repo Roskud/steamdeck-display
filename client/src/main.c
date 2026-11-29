@@ -596,8 +596,14 @@ static void draw_waiting(uint64_t now) {
     }
 
     if (now - U.addresses_at > 2000000ull || U.addresses_at == 0) {
+        static const char *const usb_names[] = {"not set up", "no device-capable controller", "port is a USB host",
+                                                "ready", "connected to a PC", "the kernel did not start it"};
+        int usb = util_usb_link_state();
+        if (usb != U.usb_state || U.addresses_at == 0) {
+            LOGI("USB cable link: %s", usb_names[usb]); /* the history is worth having in the log */
+        }
         U.address_count = util_local_addresses(U.addresses, sizeof(U.addresses));
-        U.usb_state = util_usb_link_state();
+        U.usb_state = usb;
         U.addresses_at = now;
     }
     if (U.address_count > 0) {
