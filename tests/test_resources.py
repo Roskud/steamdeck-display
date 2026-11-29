@@ -51,6 +51,8 @@ def test_an_encoder_that_outgrew_its_limit_is_restarted():
 
 
 def test_the_program_and_the_system_running_out_of_memory_are_reported_not_repeated(monkeypatch):
+    # also in the first minutes after the computer was switched on, when its clock still shows little
+    monkeypatch.setattr(resources.time, "monotonic", lambda: 42.0)
     monitor, calls = make_monitor(None)
     snapshot = {"own": {"memory": 2000 * MB}, "encoder": {}, "gpu": {}, "system": {"memory_percent": 97.0}}
     monitor.check(snapshot)

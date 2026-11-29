@@ -416,7 +416,7 @@ class ResourceMonitor:
         self._kick = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._warned_own = False
-        self._warned_system = 0.0
+        self._warned_system = float("-inf")   # not 0: the clock starts at boot, and the first minutes count too
         self.encoder_memory_limit = ENCODER_MEMORY_LIMIT
         self.encoder_gpu_limit = ENCODER_GPU_LIMIT
         self.last: Dict[str, dict] = {}
