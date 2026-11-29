@@ -15,6 +15,9 @@ instead. Before that, once: set "USB Dual-Role Device" to DRD in the BIOS
 (power off, hold Volume+ and press Power > Setup Utility > Advanced > USB
 Configuration) and give your user a password with "passwd".
 
+Updating: run ./install.sh from the new version again. If the USB cable link
+is set up, its service is updated too (sudo asks for your password).
+
 While it runs: Start + Select (or a three-finger tap) opens the menu.
 
 Full instructions and troubleshooting:
@@ -39,6 +42,9 @@ USB-кабель (Deck напрямую к ПК): запустите "./install.
 один раз включите в BIOS режим "USB Dual-Role Device" = DRD (выключить Deck,
 зажать «Громкость +» и нажать питание > Setup Utility > Advanced > USB
 Configuration) и задайте пароль пользователя командой "passwd".
+
+Обновление: запустите ./install.sh из новой версии ещё раз. Если подключение
+по USB-кабелю настроено, его служба тоже обновится (sudo спросит пароль).
 
 Во время работы: Start + Select (или касание тремя пальцами) открывает меню.
 

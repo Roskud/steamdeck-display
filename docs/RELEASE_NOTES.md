@@ -1,49 +1,52 @@
-## DeckDisplay 2.0 — Steam Deck как второй монитор для ПК
-
-Версия 2.0 — программа, написанная заново: старый прототип заменён рабочей связкой «программа для Windows + клиент для Steam Deck».
+## DeckDisplay 2.1 — установщик с виртуальным дисплеем и выбор подключения
 
 ### Что скачать
 
 | Файл | Куда |
 |---|---|
-| `DeckDisplay-Windows-x64.zip` | ПК с Windows 10/11: распакуйте и запустите `DeckDisplay.exe` (ffmpeg уже внутри) |
+| **`DeckDisplay-Setup-x64.exe`** | ПК с Windows 10/11: установщик. Ставит программу, FFmpeg и драйвер виртуального дисплея — отдельно ничего скачивать не нужно |
+| `DeckDisplay-Windows-x64.zip` | то же без установки: распакуйте и запустите `DeckDisplay.exe`; виртуальный дисплей ставится кнопкой в самой программе |
 | `DeckDisplay-SteamDeck.tar.gz` | Steam Deck: распакуйте и запустите `./install.sh` |
 | `install.sh` | то же самое одной командой в Konsole на Deck (см. ниже) |
 
-Быстрая установка на Steam Deck (режим рабочего стола → Konsole):
+Установка и обновление на Steam Deck (режим рабочего стола → Konsole):
 
 ```bash
 curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/install.sh | bash -s -- --usb
 ```
 
-Дальше: запустите DeckDisplay на Deck (он появится в библиотеке Steam в разделе «Сторонние») и `DeckDisplay.exe` на ПК, соедините их кабелем USB‑C или оставьте в одной сети — программы сами найдут друг друга, и картинка появится на экране Deck.
+**Обновление с 2.0.** На Deck выполните ту же команду ещё раз — она обновит и программу, и службу USB‑связи (спросит пароль `sudo`). На ПК запустите установщик; папку от версии из архива можно просто удалить. Версии 2.0 и 2.1 совместимы между собой; чтобы способ подключения был виден и на ПК, и на Deck, обновите обе стороны.
+
+### Что нового
+
+- **Установщик для Windows.** Один файл ставит всё: программу, FFmpeg и [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver). После установки в Windows появляется ещё один монитор — сразу в режиме «расширить» и в родном разрешении Deck 1280×800 (60 и 90 Гц), и DeckDisplay показывает на Deck именно его. Удаление DeckDisplay убирает и драйвер. В версии из архива то же делает кнопка «Установить виртуальный дисплей».
+- **Выбор подключения.** В окне на ПК появился переключатель «Подключение»: «Авто» (кабель USB, если он подключён, иначе сеть), «Кабель USB» (только кабель) и «Wi‑Fi / сеть» (только сеть). Смена режима переносит идущую трансляцию на нужную связь.
+- **Видно, как подключено.** На ПК — в строке состояния («Идёт трансляция на steamdeck · кабель USB») и в строке «Подключение: кабель USB (10.77.77.2)»; на Deck — в подсказке при появлении картинки и в статистике. В списке устройств Deck помечен «кабель USB», «сеть» или «кабель USB + сеть».
+- **USB‑связь на Deck.**
+  - Команда `usb-gadget.sh status`, запущенная без `sudo`, писала «DHCP is not running», даже когда раздача адреса работала. Теперь она показывает настоящее состояние, а также кто получил адрес и с какого адреса ПК обращается к Deck.
+  - У Deck на кабеле появился запасной адрес `169.254.77.2`: если Windows не взяла адрес у Deck и назначила адаптеру свой (`169.254.x.x`), программа всё равно находит Deck по кабелю.
+  - Установщик на Deck при обновлении сам обновляет службу USB‑связи и сохраняет выбранный тип адаптера (RNDIS или NCM).
 
 **Для подключения кабелем** один раз включите в BIOS Deck режим *USB Dual‑Role Device = DRD* (выключить Deck → «Громкость +» и питание → *Setup Utility* → *Advanced* → *USB Configuration*) и задайте пароль командой `passwd` — он нужен установщику для ключа `--usb`. Подробности — в [README](https://github.com/Roskud/steamdeck-display#подключение-кабелем-usbc). По Wi‑Fi и Ethernet всё работает без этих шагов.
 
-### Возможности
-
-- Трансляция любого монитора Windows (в том числе виртуального — тогда Deck становится настоящим вторым экраном) по кабелю USB‑C, Wi‑Fi или LAN.
-- По кабелю Deck виден компьютеру как сетевая карта USB (RNDIS, драйвер есть в любой Windows): адрес выдаётся сам, связь восстанавливается сама.
-- Аппаратное кодирование NVENC / AMF / QuickSync с автоматическим откатом на процессор; аппаратное декодирование VA‑API на Deck.
-- Сенсорный экран Deck работает как мультитач Windows; мышь и клавиатура с Deck тоже передаются на ПК.
-- Автопоиск устройства, автоподключение и автопереподключение; значок в области уведомлений, запуск вместе с Windows.
-- Интерфейс на русском и английском.
-
-Подробная инструкция и решение проблем — в [README](https://github.com/Roskud/steamdeck-display#readme).
+Подробная инструкция, решение проблем и список того, что проверено, а что нет, — в [README](https://github.com/Roskud/steamdeck-display#readme).
 
 ---
 
-## DeckDisplay 2.0 — your Steam Deck as a second monitor for a PC
+## DeckDisplay 2.1 — an installer with the virtual display, and a choice of connection
 
-Version 2.0 is a rewrite: the old prototype is replaced by a working pair — a Windows program and a Steam Deck client.
-
-- **Windows 10/11:** unpack `DeckDisplay-Windows-x64.zip` and run `DeckDisplay.exe` (ffmpeg is included).
+- **Windows 10/11:** run **`DeckDisplay-Setup-x64.exe`**. It installs the program, FFmpeg and the virtual display driver — nothing else to download. (`DeckDisplay-Windows-x64.zip` is the same without installing; the virtual display is then set up with a button in the program.)
 - **Steam Deck:** in Desktop Mode open Konsole and run
   `curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/install.sh | bash -s -- --usb`
-  (or unpack `DeckDisplay-SteamDeck.tar.gz` and run `./install.sh`).
+  (or unpack `DeckDisplay-SteamDeck.tar.gz` and run `./install.sh`). Run the same command to update from 2.0: it updates the USB link service too.
 
-Start DeckDisplay on the Deck (it is added to your Steam library under Non‑Steam) and `DeckDisplay.exe` on the PC, connect the two with a USB‑C cable or leave them on the same network: they find each other and the picture appears on the Deck.
+What is new:
+
+- **A Windows installer.** One file sets up everything, including the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver): Windows gets one more monitor, extending the desktop, in the Deck's native 1280×800 (60 and 90 Hz), and DeckDisplay shows that monitor on the Deck. Uninstalling DeckDisplay removes the driver again.
+- **A choice of connection.** The "Connection" switch in the window on the PC: "Automatic" (the USB cable when plugged in, otherwise the network), "USB cable" (the cable only) and "Wi‑Fi / network" (the network only). Changing it moves a running stream.
+- **You can see how the two are connected** — on the PC in the status line and in "Connection: USB cable (10.77.77.2)", on the Deck in a note shown with the first picture and in the statistics.
+- **The USB link on the Deck.** `usb-gadget.sh status` run without `sudo` used to say "DHCP is not running" even when it was; it now tells the real state, who took the address and where the PC talks from. The Deck also has a spare address on the cable, `169.254.77.2`, so a PC that did not take an address from the Deck still finds it. Updating keeps the USB service in step with the program.
 
 **For the cable** set *USB Dual‑Role Device = DRD* in the Deck's BIOS once (power off → Volume + and Power → *Setup Utility* → *Advanced* → *USB Configuration*) and set a password with `passwd` — the installer needs it for `--usb`. Wi‑Fi and Ethernet work without these steps.
 
-See the [README](https://github.com/Roskud/steamdeck-display/blob/main/README_EN.md) for full instructions and troubleshooting.
+See the [README](https://github.com/Roskud/steamdeck-display/blob/main/README_EN.md) for full instructions, troubleshooting and what has and has not been verified.
