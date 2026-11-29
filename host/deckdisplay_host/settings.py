@@ -111,6 +111,10 @@ class Settings:
         try:
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump(snapshot, fh, indent=2, ensure_ascii=False)
+                # On the disk before the rename: after a hard reset NTFS can otherwise keep the
+                # rename but not the data, and the settings file comes back empty.
+                fh.flush()
+                os.fsync(fh.fileno())
             os.replace(tmp, self.path)
         except OSError as exc:
             log.warning("cannot save settings to %s: %s", self.path, exc)
