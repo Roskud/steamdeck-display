@@ -378,8 +378,12 @@ class MainWindow(ctk.CTk):
         self._ffmpeg_ok = True
 
         self.title(APP_NAME)
-        self.geometry("1000x800")
-        self.minsize(900, 660)
+        # 1000 x 800 where it fits; on a smaller screen as large as the screen allows.
+        screen_w, screen_h = self.winfo_screenwidth(), self.winfo_screenheight()
+        width, height = min(1000, max(760, screen_w - 40)), min(800, max(600, screen_h - 90))
+        self.geometry("%dx%d" % (width, height))
+        self._roomy = height >= 780          # the main tab fits without scrolling
+        self.minsize(min(900, width), min(660, height))
         self._set_icon()
 
         self.service = HostService(settings, lambda name, data: self._events.put((name, data)))
@@ -452,7 +456,13 @@ class MainWindow(ctk.CTk):
             button.pack(side="left", padx=8)
             self._tab_buttons.append(button)
             self._tab_frames.append(ctk.CTkFrame(body, fg_color="transparent"))
-        self._build_main(self._tab_frames[0])
+        if self._roomy:
+            self._build_main(self._tab_frames[0])
+        else:
+            main = ctk.CTkScrollableFrame(self._tab_frames[0], fg_color="transparent", scrollbar_button_color=FIELD,
+                                          scrollbar_button_hover_color=FIELD_HOVER)
+            main.pack(fill="both", expand=True)
+            self._build_main(main)
         self._build_settings(self._tab_frames[1])
         self._build_log(self._tab_frames[2])
         self._select_tab(0)

@@ -81,12 +81,17 @@ static uint8_t g_keys_down[32]; /* bitset over USB HID usages 0..255 */
 static SDL_GameController *g_pad;
 static bool g_pad_start, g_pad_back, g_pad_chord_fired;
 
-static const SDL_Color COL_BG_TOP = {9, 14, 24, 255}, COL_BG_BOTTOM = {18, 30, 50, 255};
-static const SDL_Color COL_TEXT = {236, 241, 248, 255}, COL_DIM = {150, 167, 189, 255};
-static const SDL_Color COL_FAINT = {104, 120, 143, 255}, COL_ACCENT = {76, 194, 255, 255};
-static const SDL_Color COL_TRACK = {34, 48, 72, 255}, COL_PANEL = {22, 32, 50, 250};
-static const SDL_Color COL_BUTTON = {40, 55, 82, 255}, COL_BUTTON_SEL = {30, 136, 220, 255};
-static const SDL_Color COL_WARN = {255, 200, 96, 255}, COL_ERROR = {255, 118, 118, 255};
+/* The palette of the PC window (host/deckdisplay_host/theme.py). */
+static const SDL_Color COL_BG_TOP = {15, 17, 32, 255}, COL_BG_BOTTOM = {20, 23, 42, 255};
+static const SDL_Color COL_TEXT = {238, 240, 250, 255}, COL_DIM = {166, 171, 198, 255};
+static const SDL_Color COL_FAINT = {111, 116, 148, 255}, COL_ACCENT = {93, 85, 230, 255};
+static const SDL_Color COL_ACCENT_ICON = {154, 140, 255, 255}, COL_ACCENT_SOFT = {44, 47, 110, 255};
+static const SDL_Color COL_CARD = {22, 26, 43, 255}, COL_CARD_BORDER = {37, 42, 65, 255};
+static const SDL_Color COL_FIELD = {29, 33, 53, 255}, COL_FIELD_BORDER = {46, 51, 82, 255};
+static const SDL_Color COL_SEPARATOR = {42, 47, 74, 255}, COL_GREEN = {61, 220, 132, 255};
+static const SDL_Color COL_GREEN_SOFT = {19, 39, 31, 255}, COL_GREEN_BORDER = {31, 74, 53, 255};
+static const SDL_Color COL_OVERLAY = {15, 17, 32, 225};
+static const SDL_Color COL_WARN = {255, 183, 77, 255}, COL_ERROR = {255, 107, 107, 255};
 
 void app_wake(App *app) {
     if (SDL_AtomicCAS(&g_wake_pending, 0, 1)) {
@@ -551,57 +556,122 @@ static void handle_event(const SDL_Event *e) {
 }
 
 /* ---- drawing ---------------------------------------------------------------------------- */
+/* Draws `text` in at most two lines of `width`, breaking at spaces; returns the lines used. */
+static int draw_wrapped(int face, float x, float y, float width, SDL_Color c, const char *text) {
+    Gfx *g = &g_gfx;
+    if (gfx_text_width(face, text) <= width) {
+        gfx_text(g, face, x, y, c, text);
+        return 1;
+    }
+    char first[512], fitted[512];
+    size_t best = 0;
+    for (size_t i = 0; text[i] && i < sizeof(first) - 1; i++) {
+        if (text[i] == ' ') {
+            memcpy(first, text, i);
+            first[i] = 0;
+            if (gfx_text_width(face, first) > width) {
+                break;
+            }
+            best = i;
+        }
+    }
+    if (best == 0) {
+        gfx_fit_text(face, text, width, fitted, sizeof(fitted));
+        gfx_text(g, face, x, y, c, fitted);
+        return 1;
+    }
+    memcpy(first, text, best);
+    first[best] = 0;
+    gfx_text(g, face, x, y, c, first);
+    gfx_fit_text(face, text + best + 1, width, fitted, sizeof(fitted));
+    gfx_text(g, face, x, y + gfx_line_height(face) + 4, c, fitted);
+    return 2;
+}
+
+/* A card's title: an icon in the accent colour, then the title. */
+static void card_title(float x, float y, const char *icon, const char *title) {
+    Gfx *g = &g_gfx;
+    float pen = gfx_text(g, FONT_LABEL, x, y, COL_ACCENT_ICON, icon);
+    gfx_text(g, FONT_LABEL, pen + 10, y, COL_TEXT, title);
+}
+
+/* A rounded pill with a coloured dot and text, its right edge at `right`. */
+static void status_pill(float right, float y, const char *text, SDL_Color dot) {
+    Gfx *g = &g_gfx;
+    float h = 52, w = gfx_text_width(FONT_SMALL, text) + 74;
+    gfx_card(g, right - w, y, w, h, h / 2.0f, COL_CARD, COL_CARD_BORDER);
+    gfx_round_rect(g, right - w + 24, y + h / 2.0f - 6, 12, 12, 6, dot);
+    gfx_text(g, FONT_SMALL, right - w + 48, y + (h - gfx_line_height(FONT_SMALL)) / 2.0f, COL_TEXT, text);
+}
+
 static void draw_waiting(uint64_t now) {
     Gfx *g = &g_gfx;
     char line[512], fitted[512];
+    const float left = 64, right = UI_W - 64, inner = left + 32;
     gfx_gradient(g, COL_BG_TOP, COL_BG_BOTTOM);
 
-    gfx_text_centered(g, FONT_TITLE, UI_W / 2.0f, 128, COL_TEXT, "DeckDisplay");
-    gfx_text_centered(g, FONT_BODY, UI_W / 2.0f, 214, COL_ACCENT, tr(STR_SUBTITLE));
+    /* ---- the title, as on the PC: an accent bar, the name and what it is ---- */
+    gfx_round_rect(g, left, 46, 6, 74, 3, COL_ACCENT);
+    gfx_text(g, FONT_TITLE, left + 28, 34, COL_TEXT, "DeckDisplay");
+    gfx_text(g, FONT_SMALL, left + 30, 102, COL_DIM, tr(STR_SUBTITLE));
+    bool connected = S.conn_state != CONN_WAITING && !U.fatal;
+    if (connected) {
+        snprintf(line, sizeof(line), "%s  ·  %s", tr(STR_PILL_CONNECTED), link_label());
+        status_pill(right, 56, line, COL_GREEN);
+    } else {
+        status_pill(right, 56, tr(STR_PILL_WAITING), U.fatal ? COL_ERROR : COL_WARN);
+    }
+    gfx_rect(g, left, 152, right - left, 2, COL_SEPARATOR);
 
-    /* indeterminate progress bar */
-    const float track_x = 380, track_w = 520, bar_w = 170, track_y = 290;
-    gfx_round_rect(g, track_x, track_y, track_w, 6, 3, COL_TRACK);
+    /* ---- what is going on, and what to do ---- */
+    const float card_y = 178, card_h = 296;
+    gfx_card(g, left, card_y, right - left, card_h, 18, COL_CARD, COL_CARD_BORDER);
+    card_title(inner, card_y + 24, ICON_DECK, tr(STR_CARD_CONNECT));
+    float y = card_y + 78;
+    if (U.fatal) {
+        draw_wrapped(FONT_BODY, inner, y, right - inner - 32, COL_ERROR, U.fatal);
+    } else if (S.conn_state == CONN_WAITING) {
+        gfx_text(g, FONT_BODY, inner, y, COL_TEXT, tr(S.had_connection ? STR_LOST : STR_WAITING));
+    } else {
+        snprintf(line, sizeof(line), tr(STR_CONNECTED_TO), S.host_name[0] ? S.host_name : "PC");
+        size_t used = strlen(line);
+        snprintf(line + used, sizeof(line) - used, "  ·  %s", link_label());
+        gfx_fit_text(FONT_BODY, line, right - inner - 32, fitted, sizeof(fitted));
+        gfx_text(g, FONT_BODY, inner, y, COL_TEXT, fitted);
+    }
+
+    /* an indeterminate progress bar */
+    const float track_x = inner, track_w = right - inner - 32, bar_w = 220, track_y = card_y + 132;
+    gfx_round_rect(g, track_x, track_y, track_w, 6, 3, COL_FIELD_BORDER);
     if (!U.fatal) {
-        double phase = fmod((double)now / 1e6 * 0.55, 1.0);
+        double phase = fmod((double)now / 1e6 * 0.45, 1.0);
         float x0 = track_x - bar_w + (float)phase * (track_w + bar_w), x1 = x0 + bar_w;
-        if (x0 < track_x) {
-            x0 = track_x;
-        }
-        if (x1 > track_x + track_w) {
-            x1 = track_x + track_w;
-        }
+        x0 = fmaxf(x0, track_x);
+        x1 = fminf(x1, track_x + track_w);
         if (x1 > x0) {
             gfx_round_rect(g, x0, track_y, x1 - x0, 6, 3, COL_ACCENT);
         }
     }
 
-    float y = 330;
-    if (U.fatal) {
-        gfx_text_centered(g, FONT_BODY, UI_W / 2.0f, y, COL_ERROR, U.fatal);
-    } else if (S.conn_state == CONN_WAITING) {
-        gfx_text_centered(g, FONT_BODY, UI_W / 2.0f, y, COL_TEXT, tr(S.had_connection ? STR_LOST : STR_WAITING));
+    float steps_y = card_y + 168;
+    if (!U.fatal && S.conn_state == CONN_WAITING) {
         const int hints[] = {STR_HINT1, STR_HINT2, STR_HINT3};
-        float widest = 0;
         for (size_t i = 0; i < SDL_arraysize(hints); i++) {
-            widest = fmaxf(widest, gfx_text_width(FONT_SMALL, tr(hints[i])));
+            float row = steps_y + (float)i * 38;
+            char number[4];
+            snprintf(number, sizeof(number), "%d", (int)i + 1);
+            gfx_round_rect(g, inner, row, 30, 30, 15, COL_ACCENT_SOFT);
+            gfx_text_centered(g, FONT_SMALL, inner + 15, row + (30 - gfx_line_height(FONT_SMALL)) / 2.0f, COL_TEXT, number);
+            gfx_fit_text(FONT_SMALL, tr(hints[i]), right - inner - 100, fitted, sizeof(fitted));
+            gfx_text(g, FONT_SMALL, inner + 46, row + (30 - gfx_line_height(FONT_SMALL)) / 2.0f, COL_DIM, fitted);
         }
-        for (size_t i = 0; i < SDL_arraysize(hints); i++) {
-            gfx_text(g, FONT_SMALL, (UI_W - widest) / 2.0f, 432 + (float)i * 40, COL_DIM, tr(hints[i]));
-        }
-    } else {
-        size_t used;
-        snprintf(line, sizeof(line), tr(STR_CONNECTED_TO), S.host_name[0] ? S.host_name : "PC");
-        used = strlen(line);
-        snprintf(line + used, sizeof(line) - used, "  ·  %s", link_label());
-        gfx_fit_text(FONT_BODY, line, UI_W - 160, fitted, sizeof(fitted));
-        gfx_text_centered(g, FONT_BODY, UI_W / 2.0f, y, COL_TEXT, fitted);
+    } else if (!U.fatal) {
         const char *second = S.format_error ? tr(STR_UNSUPPORTED) : (S.status_text[0] ? S.status_text : tr(STR_STARTING));
         bool warn = S.format_error || strcmp(S.status_state, "error") == 0 || strcmp(S.status_state, "paused") == 0;
-        gfx_fit_text(FONT_BODY, second, UI_W - 160, fitted, sizeof(fitted));
-        gfx_text_centered(g, FONT_BODY, UI_W / 2.0f, y + 52, warn ? COL_WARN : COL_ACCENT, fitted);
+        draw_wrapped(FONT_BODY, inner, steps_y, right - inner - 32, warn ? COL_WARN : COL_ACCENT_ICON, second);
     }
 
+    /* ---- how this device can be reached: network and cable ---- */
     if (now - U.addresses_at > 2000000ull || U.addresses_at == 0) {
         static const char *const usb_names[] = {"not set up", "no device-capable controller", "port is a USB host",
                                                 "ready", "connected to a PC", "the kernel did not start it"};
@@ -613,27 +683,33 @@ static void draw_waiting(uint64_t now) {
         U.usb_state = usb;
         U.addresses_at = now;
     }
+    const float half = (right - left - 20) / 2.0f, small_y = card_y + card_h + 20, small_h = 178;
+    gfx_card(g, left, small_y, half, small_h, 18, COL_CARD, COL_CARD_BORDER);
+    card_title(inner, small_y + 22, ICON_WIFI, tr(STR_CARD_NETWORK));
     if (U.address_count > 0) {
-        snprintf(line, sizeof(line), "%s  %s  ·  %s %d", tr(STR_ADDRESS), U.addresses, tr(STR_PORT), g_app.port);
+        draw_wrapped(FONT_SMALL, inner, small_y + 70, half - 64, COL_TEXT, U.addresses);
+        snprintf(line, sizeof(line), "%s %d", tr(STR_PORT), g_app.port);
+        gfx_text(g, FONT_SMALL, inner, small_y + 124, COL_DIM, line);
     } else {
-        snprintf(line, sizeof(line), "%s  %s", tr(STR_ADDRESS), tr(STR_NO_NETWORK));
+        gfx_text(g, FONT_SMALL, inner, small_y + 70, COL_WARN, tr(STR_NO_NETWORK));
     }
-    gfx_fit_text(FONT_SMALL, line, UI_W - 120, fitted, sizeof(fitted));
-    gfx_text_centered(g, FONT_SMALL, UI_W / 2.0f, 592, U.address_count > 0 ? COL_TEXT : COL_WARN, fitted);
 
     static const int usb_text[] = {STR_USB_NOT_SET_UP, STR_USB_NO_CONTROLLER, STR_USB_HOST,
                                    STR_USB_READY,      STR_USB_CONNECTED,     STR_USB_FAILED};
-    SDL_Color usb_colour = COL_FAINT;
-    if (U.usb_state == USB_READY || U.usb_state == USB_CONNECTED) {
-        usb_colour = COL_ACCENT;
-    } else if (U.usb_state == USB_NO_CONTROLLER || U.usb_state == USB_FAILED) {
-        usb_colour = COL_WARN;
-    }
-    gfx_text_centered(g, FONT_SMALL, UI_W / 2.0f, 632, usb_colour, tr(usb_text[U.usb_state]));
-    gfx_text_centered(g, FONT_SMALL, UI_W / 2.0f, 690, COL_FAINT, tr(STR_MENU_HINT));
+    const float usb_x = left + half + 20;
+    bool usb_good = U.usb_state == USB_READY || U.usb_state == USB_CONNECTED;
+    bool usb_bad = U.usb_state == USB_NO_CONTROLLER || U.usb_state == USB_FAILED;
+    gfx_card(g, usb_x, small_y, half, small_h, 18, U.usb_state == USB_CONNECTED ? COL_GREEN_SOFT : COL_CARD,
+             U.usb_state == USB_CONNECTED ? COL_GREEN_BORDER : COL_CARD_BORDER);
+    card_title(usb_x + 32, small_y + 22, ICON_USB, tr(STR_CARD_USB));
+    SDL_Color usb_colour = U.usb_state == USB_CONNECTED ? COL_GREEN : usb_good ? COL_TEXT : usb_bad ? COL_WARN : COL_DIM;
+    draw_wrapped(FONT_SMALL, usb_x + 32, small_y + 70, half - 64, usb_colour, tr(usb_text[U.usb_state]));
 
-    snprintf(line, sizeof(line), "v%s", DD_VERSION);
-    gfx_text(g, FONT_SMALL, UI_W - 28 - gfx_text_width(FONT_SMALL, line), UI_H - 44, COL_FAINT, line);
+    /* ---- footer ---- */
+    float pen = gfx_text(g, FONT_SMALL, left, UI_H - 52, COL_FAINT, ICON_INFO);
+    gfx_text(g, FONT_SMALL, pen + 10, UI_H - 52, COL_FAINT, tr(STR_MENU_HINT));
+    snprintf(line, sizeof(line), "DeckDisplay %s", DD_VERSION);
+    gfx_text(g, FONT_SMALL, right - gfx_text_width(FONT_SMALL, line), UI_H - 52, COL_FAINT, line);
 }
 
 /* The link the PC is connected over, in the interface language. */
@@ -650,11 +726,19 @@ static const char *link_label(void) {
     return tr(STR_LINK_OTHER);
 }
 
+/* Draws an icon in the accent colour and text after it; returns the pen position after both. */
+static float icon_text(int face, float x, float y, const char *icon, SDL_Color text_colour, const char *text) {
+    Gfx *g = &g_gfx;
+    float pen = gfx_text(g, face, x, y, COL_ACCENT_ICON, icon);
+    return gfx_text(g, face, pen + 8, y, text_colour, text);
+}
+
 static void draw_stats(void) {
     Gfx *g = &g_gfx;
-    char l1[256], l2[256];
-    snprintf(l1, sizeof(l1), "%.0f %s  ·  %.1f %s  ·  %d×%d  ·  %s → %s", U.fps, tr(STR_FPS), U.mbit, tr(STR_MBIT),
-             S.video_w, S.video_h, S.encoder[0] ? S.encoder : "?", S.decoder[0] ? S.decoder : "?");
+    char fps[48], size[48], codec[96], l2[256];
+    snprintf(fps, sizeof(fps), "%.0f %s  ·  %.1f %s", U.fps, tr(STR_FPS), U.mbit, tr(STR_MBIT));
+    snprintf(size, sizeof(size), "%d × %d", S.video_w, S.video_h);
+    snprintf(codec, sizeof(codec), "%s → %s", S.encoder[0] ? S.encoder : "?", S.decoder[0] ? S.decoder : "?");
     if (S.clock_valid) {
         snprintf(l2, sizeof(l2), "%s  ·  %s %.0f %s  ·  %s %.1f %s  ·  %s %.1f %s", link_label(), tr(STR_LATENCY),
                  U.latency_ms, tr(STR_MS), tr(STR_NETWORK), S.rtt_us / 1000.0, tr(STR_MS), tr(STR_DECODE), U.decode_ms,
@@ -668,47 +752,62 @@ static void draw_stats(void) {
         size_t used = strlen(l2);
         snprintf(l2 + used, sizeof(l2) - used, "  ·  %s %d", tr(STR_BUFFER), S.decoder_queue);
     }
-    float w = fmaxf(gfx_text_width(FONT_SMALL, l1), gfx_text_width(FONT_SMALL, l2)) + 28;
-    float lh = (float)gfx_line_height(FONT_SMALL);
-    gfx_round_rect(g, 14, 14, w, lh * 2 + 22, 10, (SDL_Color){0, 0, 0, 170});
-    gfx_text(g, FONT_SMALL, 28, 23, COL_TEXT, l1);
-    gfx_text(g, FONT_SMALL, 28, 23 + lh + 2, COL_DIM, l2);
+    const char *link_icon = strcmp(S.link, "usb") == 0 ? ICON_USB : strcmp(S.link, "wifi") == 0 ? ICON_WIFI : ICON_NETWORK;
+    float icon_w = gfx_text_width(FONT_SMALL, ICON_GAUGE) + 8, gap = 28;
+    float row1 = 3 * icon_w + gfx_text_width(FONT_SMALL, fps) + gfx_text_width(FONT_SMALL, size) +
+                 gfx_text_width(FONT_SMALL, codec) + 2 * gap;
+    float row2 = icon_w + gfx_text_width(FONT_SMALL, l2);
+    float lh = (float)gfx_line_height(FONT_SMALL), w = fmaxf(row1, row2) + 44;
+    gfx_card(g, 16, 16, w, lh * 2 + 40, 16, COL_OVERLAY, COL_CARD_BORDER);
+    float pen = icon_text(FONT_SMALL, 38, 30, ICON_GAUGE, COL_TEXT, fps);
+    pen = icon_text(FONT_SMALL, pen + gap, 30, ICON_MONITOR, COL_TEXT, size);
+    icon_text(FONT_SMALL, pen + gap, 30, ICON_LAYERS, COL_TEXT, codec);
+    icon_text(FONT_SMALL, 38, 30 + lh + 10, link_icon, COL_DIM, l2);
 }
 
 static void draw_badge(const char *text, SDL_Color color) {
     Gfx *g = &g_gfx;
-    float w = gfx_text_width(FONT_SMALL, text) + 44, lh = (float)gfx_line_height(FONT_SMALL);
-    gfx_round_rect(g, (UI_W - w) / 2.0f, 18, w, lh + 18, (lh + 18) / 2.0f, (SDL_Color){0, 0, 0, 190});
-    gfx_text_centered(g, FONT_SMALL, UI_W / 2.0f, 27, color, text);
+    float lh = (float)gfx_line_height(FONT_SMALL), h = lh + 26, w = gfx_text_width(FONT_SMALL, text) + 74;
+    gfx_card(g, (UI_W - w) / 2.0f, 18, w, h, h / 2.0f, COL_OVERLAY, COL_CARD_BORDER);
+    gfx_round_rect(g, (UI_W - w) / 2.0f + 24, 18 + h / 2.0f - 6, 12, 12, 6, color);
+    gfx_text(g, FONT_SMALL, (UI_W - w) / 2.0f + 48, 18 + 13, COL_TEXT, text);
 }
 
 static void draw_menu(void) {
     Gfx *g = &g_gfx;
-    SDL_SetRenderDrawColor(g->ren, 0, 0, 0, 150);
+    SDL_SetRenderDrawColor(g->ren, 8, 9, 18, 170);
     SDL_RenderFillRect(g->ren, NULL);
 
     float h = menu_height(), px = (UI_W - MENU_W) / 2.0f, py = (UI_H - h) / 2.0f;
-    gfx_round_rect(g, px, py, MENU_W, h, 22, COL_PANEL);
-    gfx_text_centered(g, FONT_TITLE, UI_W / 2.0f, py + MENU_PAD - 8, COL_TEXT, tr(STR_MENU_TITLE));
+    gfx_card(g, px, py, MENU_W, h, 24, COL_CARD, COL_CARD_BORDER);
+    gfx_round_rect(g, px + MENU_PAD, py + MENU_PAD + 6, 6, 44, 3, COL_ACCENT);
+    gfx_text(g, FONT_TITLE, px + MENU_PAD + 24, py + MENU_PAD - 14, COL_TEXT, tr(STR_MENU_TITLE));
     for (int i = 0; i < U.menu_count; i++) {
         SDL_FRect r = menu_item_rect(i);
-        const char *label = "";
+        const char *label = "", *icon = "";
         switch (U.menu_items[i]) {
         case MI_RESUME:
             label = tr(STR_MENU_RESUME);
+            icon = ICON_PLAY;
             break;
         case MI_STATS:
             label = tr(U.show_stats ? STR_MENU_STATS_ON : STR_MENU_STATS_OFF);
+            icon = ICON_PULSE;
             break;
         case MI_DISCONNECT:
             label = tr(STR_MENU_DISCONNECT);
+            icon = ICON_STOP;
             break;
         case MI_QUIT:
             label = tr(STR_MENU_QUIT);
+            icon = ICON_CLOSE;
             break;
         }
-        gfx_round_rect(g, r.x, r.y, r.w, r.h, 14, i == U.menu_sel ? COL_BUTTON_SEL : COL_BUTTON);
-        gfx_text_centered(g, FONT_BODY, UI_W / 2.0f, r.y + (r.h - gfx_line_height(FONT_BODY)) / 2.0f, COL_TEXT, label);
+        bool sel = i == U.menu_sel;
+        gfx_card(g, r.x, r.y, r.w, r.h, 16, sel ? COL_ACCENT : COL_FIELD, sel ? COL_ACCENT : COL_FIELD_BORDER);
+        float ty = r.y + (r.h - gfx_line_height(FONT_LABEL)) / 2.0f;
+        float pen = gfx_text(g, FONT_LABEL, r.x + 30, ty, sel ? COL_TEXT : COL_ACCENT_ICON, icon);
+        gfx_text(g, FONT_LABEL, pen + 16, ty, COL_TEXT, label);
     }
 }
 
@@ -725,7 +824,7 @@ static void draw(uint64_t now) {
             /* For a few seconds after the picture appears: which PC, and over which link. */
             char note[160];
             snprintf(note, sizeof(note), "%s  ·  %s", S.host_name[0] ? S.host_name : "PC", link_label());
-            draw_badge(note, COL_ACCENT);
+            draw_badge(note, COL_GREEN);
         }
     } else {
         draw_waiting(now);

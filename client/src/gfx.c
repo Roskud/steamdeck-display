@@ -219,24 +219,48 @@ void gfx_rect(Gfx *g, float x, float y, float w, float h, SDL_Color c) {
 
 void gfx_round_rect(Gfx *g, float x, float y, float w, float h, float radius, SDL_Color c) {
     SDL_FRect r = to_pixels(g, x, y, w, h);
-    int rad = (int)roundf(radius * g->ui_scale);
-    if (rad * 2 > (int)r.h) {
-        rad = (int)r.h / 2;
+    /* Whole pixels, so that the anti-aliased corners line up with the straight edges. */
+    int x0 = (int)roundf(r.x), y0 = (int)roundf(r.y), x1 = (int)roundf(r.x + r.w), y1 = (int)roundf(r.y + r.h);
+    int pw = x1 - x0, ph = y1 - y0;
+    if (pw <= 0 || ph <= 0) {
+        return;
     }
-    if (rad * 2 > (int)r.w) {
-        rad = (int)r.w / 2;
+    int rad = (int)roundf(radius * g->ui_scale);
+    if (rad * 2 > ph) {
+        rad = ph / 2;
+    }
+    if (rad * 2 > pw) {
+        rad = pw / 2;
     }
     SDL_SetRenderDrawColor(g->ren, c.r, c.g, c.b, c.a);
-    SDL_FRect mid = {r.x, r.y + rad, r.w, r.h - 2 * rad};
-    SDL_RenderFillRectF(g->ren, &mid);
-    for (int i = 0; i < rad; i++) {
-        float dy = rad - i - 0.5f;
-        float inset = rad - sqrtf((float)rad * rad - dy * dy);
-        SDL_FRect top = {r.x + inset, r.y + i, r.w - 2 * inset, 1};
-        SDL_FRect bottom = {r.x + inset, r.y + r.h - 1 - i, r.w - 2 * inset, 1};
-        SDL_RenderFillRectF(g->ren, &top);
-        SDL_RenderFillRectF(g->ren, &bottom);
+    SDL_Rect mid = {x0, y0 + rad, pw, ph - 2 * rad};
+    SDL_RenderFillRect(g->ren, &mid);
+    SDL_Rect band_top = {x0 + rad, y0, pw - 2 * rad, rad}, band_bottom = {x0 + rad, y1 - rad, pw - 2 * rad, rad};
+    SDL_RenderFillRect(g->ren, &band_top);
+    SDL_RenderFillRect(g->ren, &band_bottom);
+    /* The four corners, pixel by pixel: each one as opaque as the share of it inside the circle. */
+    for (int j = 0; j < rad; j++) {
+        for (int i = 0; i < rad; i++) {
+            float dx = rad - i - 0.5f, dy = rad - j - 0.5f;
+            float cover = (float)rad - sqrtf(dx * dx + dy * dy) + 0.5f;
+            if (cover <= 0.0f) {
+                continue;
+            }
+            if (cover > 1.0f) {
+                cover = 1.0f;
+            }
+            SDL_SetRenderDrawColor(g->ren, c.r, c.g, c.b, (Uint8)(c.a * cover));
+            SDL_Rect p[4] = {{x0 + i, y0 + j, 1, 1}, {x1 - 1 - i, y0 + j, 1, 1},
+                             {x0 + i, y1 - 1 - j, 1, 1}, {x1 - 1 - i, y1 - 1 - j, 1, 1}};
+            SDL_RenderFillRects(g->ren, p, 4);
+        }
     }
+}
+
+void gfx_card(Gfx *g, float x, float y, float w, float h, float radius, SDL_Color fill, SDL_Color border) {
+    float edge = 1.0f / (g->ui_scale > 0 ? g->ui_scale : 1.0f); /* one physical pixel */
+    gfx_round_rect(g, x, y, w, h, radius, border);
+    gfx_round_rect(g, x + edge, y + edge, w - 2 * edge, h - 2 * edge, radius - edge, fill);
 }
 
 /* ---- text -------------------------------------------------------------------------- */

@@ -188,6 +188,9 @@ def _draw(name: str, pen: _Pen) -> None:
     elif name == "folder":
         pen.line((2.5, 6), (2.5, 18.5), (4, 20), (20, 20), (21.5, 18.5), (21.5, 8.5), (20, 7), (11.5, 7), (9.5, 4.5),
                  (4, 4.5), (2.5, 6))
+    elif name == "close":
+        pen.line((6, 6), (18, 18))
+        pen.line((18, 6), (6, 18))
     elif name == "check":
         pen.line((4.5, 12.5), (9.5, 17.5), (19.5, 6.5))
     else:
@@ -195,7 +198,7 @@ def _draw(name: str, pen: _Pen) -> None:
 
 
 ICONS = ("home", "settings", "log", "deck", "monitor", "pulse", "wifi", "usb", "layers", "gauge", "info", "stop",
-         "play", "refresh", "network", "auto", "copy", "trash", "folder", "check")
+         "play", "refresh", "network", "auto", "copy", "trash", "folder", "check", "close")
 
 
 @lru_cache(maxsize=None)

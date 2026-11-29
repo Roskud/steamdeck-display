@@ -70,7 +70,7 @@ Download `DeckDisplay-Windows-x64.zip`, unpack it anywhere and run `DeckDisplay.
 2. Connect the Deck to the PC with a USB‑C cable (or simply leave both on the same Wi‑Fi network).
 3. The program on the PC finds the Deck and starts streaming.
 
-The Deck's waiting screen shows the state of the cable ("USB cable: ready — plug it into the PC") and the Deck's addresses. If the Deck is not found automatically, type one of those addresses into the window on the PC and click "Connect".
+The Deck's waiting screen shows the state of the cable (the "USB cable" card: "Ready — plug the cable into the PC") and the Deck's addresses (the "Network" card). If the Deck is not found automatically, type one of those addresses into the window on the PC and click "Connect".
 
 **How the two are connected** is shown in three places: in the window on the PC at the top ("Streaming to steamdeck · USB cable") and in the line "Connection: USB cable (10.77.77.2)", and on the Deck in a note that appears for a few seconds together with the picture, and in its statistics. **To choose the way**, use the "Connection" switch in the window on the PC:
 
@@ -103,7 +103,7 @@ The service starts at every boot and attaches whenever the port is free. Now con
 | Question | Answer |
 |---|---|
 | Which cable? | Any USB‑C cable that carries data (not "charge only"). The surest is **USB‑A (PC) → USB‑C (Deck)**: with two USB‑C ports the devices may agree on the opposite roles, and the Deck starts hosting the PC. If nothing shows up over C‑to‑C, take an A‑to‑C cable or another port |
-| How do I check the state? | The "USB cable: …" line on the Deck's waiting screen, or `~/.local/share/deckdisplay/usb-gadget.sh status`: it tells the state of the port, whether the address hand-out is running, who took the address and which address the PC talks to the Deck from |
+| How do I check the state? | The "USB cable" card on the Deck's waiting screen, or `~/.local/share/deckdisplay/usb-gadget.sh status`: it tells the state of the port, whether the address hand-out is running, who took the address and which address the PC talks to the Deck from |
 | The adapter shows up with an exclamation mark or under "Other devices" | Device Manager → the device → Update driver → Browse my computer → Let me pick → Network adapters → Microsoft → *Remote NDIS Compatible Device* |
 | Can I have NCM instead of RNDIS? | Yes: `sudo ~/.local/share/deckdisplay/usb-gadget.sh install --ncm`. It is the newer protocol, known to Windows 11 and to Windows 10 from version 2004; the adapter is then called *UsbNcm Host Device*. The same command without the option brings RNDIS back |
 | The Deck loses charge | A PC port supplies little current, so the Deck slowly discharges under load. Lower the brightness or start with more charge |

@@ -195,7 +195,9 @@ def test_waiting_screen_and_menu_render(client_screen, tmp_path):
     background, panel, button = pixel(40, 40), pixel(360, 400), pixel(640, 322)
     assert sum(background) < 60, "the area outside the menu should be dimmed, got %s" % (background,)
     assert sum(panel) > sum(background), "the menu panel should stand out from the dimmed background"
-    assert button[2] > 150 and button[2] > button[0] + 60, "the selected menu item should be highlighted blue, got %s" % (button,)
+    # the accent of the interface: purple (93, 85, 230), much bluer than red or green
+    assert button[2] > 150 and button[2] > button[0] + 60 and button[2] > button[1] + 60, \
+        "the selected menu item should be highlighted in the accent colour, got %s" % (button,)
 
 
 def test_usb_link_state_reaches_the_waiting_screen(client_screen, tmp_path):

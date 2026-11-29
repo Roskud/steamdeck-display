@@ -110,6 +110,11 @@ def window(exe, work, env, screenshot):
         user32.ClientToScreen(hwnd, ctypes.byref(origin))
         width, height = rect.right - rect.left, rect.bottom - rect.top
         check(width >= 700 and height >= 500, "the window has a sensible size (%dx%d)" % (width, height))
+        user32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        screen_w, screen_h = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+        check(origin.x + width <= screen_w and origin.y + height <= screen_h,
+              "the window fits on the %dx%d screen (client area %dx%d at %d, %d)" % (screen_w, screen_h, width, height,
+                                                                                   origin.x, origin.y))
 
         ffmpeg = os.path.join(os.path.dirname(exe), "ffmpeg.exe")
         grab = [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "gdigrab", "-framerate", "1", "-draw_mouse", "0",

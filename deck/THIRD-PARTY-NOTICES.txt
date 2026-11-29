@@ -20,7 +20,10 @@ SDL2 (Simple DirectMedia Layer) - statically linked
     software. Permission is granted to anyone to use this software for any purpose,
     including commercial applications, and to alter it and redistribute it freely.
 
-DejaVu Sans - glyphs embedded as a bitmap atlas for the on-screen interface
+Inter - glyphs embedded as a bitmap atlas for the on-screen interface
+    Copyright 2016-2023 The Inter Project Authors. SIL Open Font License 1.1, follows.
+
+DejaVu Sans - a few symbols Inter lacks, embedded the same way
     License follows.
 
 --------------------------------------------------------------------------------------

@@ -15,6 +15,23 @@
 #define UI_W 1280
 #define UI_H 800
 
+/* Line icons, stored in the font atlas as private-use characters (client/tools/gen_font.py,
+ * ICONS): put one in a string and it is drawn like a letter, in the text's colour. */
+#define ICON_WIFI "\xEE\x80\x80"    /* U+E000 */
+#define ICON_USB "\xEE\x80\x81"
+#define ICON_MONITOR "\xEE\x80\x82"
+#define ICON_PULSE "\xEE\x80\x83"
+#define ICON_DECK "\xEE\x80\x84"
+#define ICON_GAUGE "\xEE\x80\x85"
+#define ICON_LAYERS "\xEE\x80\x86"
+#define ICON_INFO "\xEE\x80\x87"
+#define ICON_PLAY "\xEE\x80\x88"
+#define ICON_STOP "\xEE\x80\x89"
+#define ICON_CLOSE "\xEE\x80\x8A"
+#define ICON_NETWORK "\xEE\x80\x8B"
+#define ICON_CHECK "\xEE\x80\x8C"
+#define ICON_LOG "\xEE\x80\x8D"
+
 typedef struct Gfx {
     SDL_Window *win;
     SDL_Renderer *ren;
@@ -45,6 +62,8 @@ void gfx_clear(Gfx *g, SDL_Color c);
 void gfx_gradient(Gfx *g, SDL_Color top, SDL_Color bottom);
 void gfx_rect(Gfx *g, float x, float y, float w, float h, SDL_Color c);
 void gfx_round_rect(Gfx *g, float x, float y, float w, float h, float radius, SDL_Color c);
+/* A rounded rectangle with a one-pixel border in another colour. */
+void gfx_card(Gfx *g, float x, float y, float w, float h, float radius, SDL_Color fill, SDL_Color border);
 float gfx_text_width(int face, const char *utf8);
 /* Draws one line; (x, y) is the top-left corner of the line box. Returns the pen x after it. */
 float gfx_text(Gfx *g, int face, float x, float y, SDL_Color c, const char *utf8);

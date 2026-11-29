@@ -23,6 +23,8 @@ install -m 0755 "$HERE/deckdisplay.sh" "$HERE/install.sh" "$HERE/uninstall.sh" "
 install -m 0644 "$HERE/dhcp-mini.py" "$HERE/THIRD-PARTY-NOTICES.txt" "$HERE/README.txt" "$PKG/"
 install -m 0644 "$ROOT/VERSION" "$ROOT/LICENSE" "$PKG/"
 install -m 0644 "$ROOT/host/deckdisplay_host/assets/icon.png" "$PKG/icon.png"
+cat "$ROOT/client/third_party/Inter-LICENSE.txt" >> "$PKG/THIRD-PARTY-NOTICES.txt"
+printf '\n--------------------------------------------------------------------------------------\n\n' >> "$PKG/THIRD-PARTY-NOTICES.txt"
 cat "$ROOT/client/third_party/DejaVu-LICENSE.txt" >> "$PKG/THIRD-PARTY-NOTICES.txt"
 
 # Reproducible, root-owned archive whatever user builds it.
