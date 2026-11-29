@@ -36,7 +36,7 @@ from fake_client import FakeClient  # noqa: E402
 APP_ID = "{6B1F3C52-7B0A-4E0B-9D5C-DECCD15B1A20}_is1"
 UNINSTALL_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall" + "\\" + APP_ID
 SILENT = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"]
-PREVIOUS = "https://github.com/Roskud/steamdeck-display/releases/download/v2.1.2/DeckDisplay-Setup-x64.exe"
+PREVIOUS = "https://github.com/Roskud/steamdeck-display/releases/download/v2.1.3/DeckDisplay-Setup-x64.exe"
 
 
 def check(condition, message):
