@@ -688,6 +688,7 @@ def test_service_plugs_the_virtual_display_for_a_stream_and_lets_it_go(tmp_path,
 
     svc._plug_virtual_display()
     assert svc.virtual_display_plugged()
+    assert Settings(s.path)["virtual_session_open"]
     assert modes == [("\\\\.\\DISPLAY9", 1280, 800, 60)], "switched to the Deck's own 1280x800 at 60 Hz"
     assert any(e == "log" and "DISPLAY9, 1280x800 @ 60" in d["text"] for e, d in events)
     svc._plug_virtual_display()                   # the next connection keeps the same display
@@ -700,6 +701,7 @@ def test_service_plugs_the_virtual_display_for_a_stream_and_lets_it_go(tmp_path,
     svc._vd_idle_since -= service_module.VD_LINGER + 1
     svc._linger_virtual_display()
     assert not svc.virtual_display_plugged() and driver.closed == 1
+    assert not Settings(s.path)["virtual_session_open"]
     # Stop unplugs it at once
     svc._plug_virtual_display()
     svc._want_stream = False
@@ -713,6 +715,18 @@ def test_service_plugs_the_virtual_display_for_a_stream_and_lets_it_go(tmp_path,
     svc.virtual_display_available = lambda: False
     svc._plug_virtual_display()
     assert not svc.virtual_display_plugged()
+
+
+def test_after_virtual_display_crash_no_automatic_reconnect_or_mirroring(tmp_path):
+    from deckdisplay_host.service import HostService
+    s = Settings(str(tmp_path / "s.json"))
+    s.set("start_minimized", True)
+    s.set("virtual_session_open", True)
+    service = HostService(Settings(s.path), lambda e, d: None)
+    assert service.recovered and not service.wants_stream
+    saved = Settings(s.path)
+    assert not any(saved[k] for k in ("auto_connect", "start_minimized", "virtual_display", "virtual_session_open"))
+    assert not HostService(saved, lambda e, d: None).recovered
 
 
 def test_a_failed_plug_is_not_retried_at_once(tmp_path, monkeypatch):
@@ -731,3 +745,31 @@ def test_a_failed_plug_is_not_retried_at_once(tmp_path, monkeypatch):
     svc._plug_virtual_display()
     svc._plug_virtual_display()
     assert len(tries) == 1 and not svc.virtual_display_plugged()
+
+
+def test_blocked_gui_releases_virtual_display_without_waiting_for_ui(tmp_path, monkeypatch):
+    import time
+    from deckdisplay_host import parsecvdd as pv
+    from deckdisplay_host.service import HostService
+
+    events = []
+    s = Settings(str(tmp_path / "s.json"))
+    svc = HostService(s, lambda e, d: events.append(e))
+    driver = _FakeDriver()
+    released = threading.Event()
+    vd = pv.VirtualDisplay(driver.open, driver.ioctl, lambda handle: released.set())
+    svc.make_virtual_display = lambda: vd
+    svc.virtual_display_available = lambda: True
+    screen = _windows_display(virtual=True)
+    monkeypatch.setattr(svc, "displays", lambda refresh=False: [screen] if vd.plugged else [])
+    svc.ui_heartbeat = time.monotonic()
+    try:
+        svc._plug_virtual_display()
+        assert vd.plugged and svc.wants_stream
+        svc.ui_heartbeat -= 11
+        assert released.wait(3)
+        assert not svc.wants_stream and not Settings(s.path)["auto_connect"]
+        assert "ui_stalled" in events
+        assert (pv.IOCTL_REMOVE, b"\x00\x03") in driver.calls
+    finally:
+        svc._unplug_virtual_display()

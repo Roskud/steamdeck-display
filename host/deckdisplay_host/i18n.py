@@ -18,6 +18,8 @@ _STRINGS: Dict[str, Tuple[str, str]] = {
                               "Экран ПК сейчас недоступен для захвата (заблокирован?)"),
 
     # ---- log ----------------------------------------------------------------------------
+    "ui_stalled": ("Window stopped responding. Stream stopped and auto-connect disabled.",
+                   "Окно перестало отвечать. Трансляция остановлена, автоподключение отключено."),
     "log_ffmpeg_missing": ("FFmpeg was not found. It ships with DeckDisplay - re-download the program, or set the "
                            "path to ffmpeg.exe in the settings.",
                            "FFmpeg не найден. Он входит в комплект DeckDisplay — скачайте программу заново или "

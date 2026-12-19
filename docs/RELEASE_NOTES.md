@@ -19,6 +19,9 @@ curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/
 
 ### Что нового в 2.4.0
 
+- Если окно ПК не отвечает 10 секунд, фоновый поток останавливает трансляцию и запрашивает отключение виртуального монитора. После аварийного завершения с активным виртуальным дисплеем при следующем запуске отключаются автоподключение и создание этого дисплея.
+- **Известная проблема.** На Radeon RX 9070 XT с Windows 11 (сборка 28000) зависание графического интерфейса наблюдалось и при GDI + x264 с виртуальным экраном Parsec. Если это затронуло ваш ПК, не включайте виртуальный экран до выяснения причины. Защита приложения не гарантирует восстановление зависшего драйвера.
+
 - Новый интерфейс и значок. Ручной ввод адреса открывается кнопкой «По IP». Статистика появляется во время трансляции.
 - Для виртуального экрана на ПК с AMD автоматический режим выбирает GDI + x264. Так программа обходит сочетание захвата Windows Graphics Capture и AMF, которое использовалось перед зависаниями. Если GDI перестал выдавать кадры, хост перезапускает FFmpeg.
 - Deck отправляет ввод сразу, даже пока декодирует видео. Экран ожидания больше не перерисовывается непрерывно.
@@ -85,6 +88,8 @@ curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/
 - **Steam Deck:** in Desktop Mode open Konsole and run
   `curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/install.sh | bash -s -- --usb`
   (or unpack `DeckDisplay-SteamDeck.tar.gz` and run `./install.sh`). Run the same command again to update: it brings the new screen and updates the USB link service too, if it is set up.
+
+**Known issue.** A Windows desktop freeze was observed with a Radeon RX 9070 XT, Windows build 28000 and a Parsec virtual display even with GDI + x264. Keep virtual display creation off on affected PCs. The host now requests display removal when its GUI stops responding and disables automatic connection after an unclean virtual session. These measures cannot guarantee driver recovery.
 
 New in 2.4.0 — redesigned windows and icons, immediate input dispatch, fewer idle redraws and GDI + x264 by default on AMD virtual displays. Stalled GDI capture restarts automatically.
 

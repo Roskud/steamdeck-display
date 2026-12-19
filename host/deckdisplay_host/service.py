@@ -27,7 +27,7 @@ from .displays import Display, choose_display, gpu_vendors, list_displays, test_
 from .encoder import FFmpegInfo, find_ffmpeg, probe_ffmpeg
 from .i18n import tr
 from .inputs import InputInjector, create_injector
-from .resources import ResourceMonitor
+from .resources import ResourceMonitor, flush_logs
 from .session import SessionConfig, StreamSession
 from .settings import Settings
 from . import parsecvdd
@@ -44,6 +44,15 @@ class HostService:
     def __init__(self, settings: Settings, on_event: Callable[[str, dict], None],
                  make_injector: Callable[[str, bool], InputInjector] = create_injector) -> None:
         self.settings = settings
+        self.ui_heartbeat: Optional[float] = None  # headless sessions have no GUI
+        # A hard reset can leave no crash report. Avoid restarting the driver
+        # or silently mirroring the primary screen on the next GUI launch.
+        self.recovered = settings["virtual_session_open"] and not settings.readonly
+        if self.recovered:
+            for key in ("auto_connect", "start_minimized", "virtual_display"):
+                settings.set(key, False, save=False)
+            settings.set("virtual_session_open", False)
+            log.warning("Unclean exit with virtual display active; automatic connection disabled")
         self._on_event = on_event
         self._make_injector = make_injector
         self._scanner = Scanner(self._devices_changed)
@@ -332,6 +341,9 @@ class HostService:
 
             address, port, instance = target
             self._plug_virtual_display()
+            if not self._want_stream or self._shutdown.is_set():
+                self._unplug_virtual_display()
+                continue
             session = StreamSession(address, port, self._session_config(), self.ffmpeg, self.current_display,
                                     self.vendors, self._make_injector, self._session_event,
                                     status_text=lambda key: tr("status_" + key))
@@ -349,6 +361,19 @@ class HostService:
             self._scanner.scan_now()
 
     # ---- the virtual display -----------------------------------------------------------------------
+    def _keep_display(self) -> bool:
+        tick = self.ui_heartbeat
+        if tick is None or time.monotonic() - tick < 10:
+            return True
+        self.request_stop()
+        log.error("GUI unresponsive for 10 s; releasing virtual display. Pipeline %s, stats %s",
+                  self._stream_label, self._stream_stats)
+        flush_logs()
+        if not self.settings.readonly:
+            self.settings.set("auto_connect", False)
+        self._emit("ui_stalled")
+        return False
+
     def _plug_virtual_display(self) -> None:
         """Plugs a Parsec virtual display in before a Deck is connected, when it is wanted and possible."""
         self._vd_idle_since = None
@@ -359,9 +384,14 @@ class HostService:
             return
         before = {d.device for d in self.displays(refresh=True)}
         vd = self.make_virtual_display()
+        vd.keep_display = self._keep_display
+        if not self.settings.readonly:
+            self.settings.set("virtual_session_open", True)
         try:
             vd.plug()
         except OSError as exc:
+            if not self.settings.readonly:
+                self.settings.set("virtual_session_open", False)
             self._vd_next_try = time.monotonic() + VD_RETRY
             self._log(tr("log_vd_failed") % exc, "warn")
             return
@@ -404,6 +434,8 @@ class HostService:
         self._vd_idle_since = None
         if vd is not None:
             vd.close()
+            if not self.settings.readonly:
+                self.settings.set("virtual_session_open", False)
             self.display_changed()
             self._log(tr("log_vd_unplugged"))
 

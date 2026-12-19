@@ -88,6 +88,9 @@ i18n.register({
     "subtitle": ("Second monitor on your Steam Deck", "Второй монитор на Steam Deck"),
     "auto_update": ("Install updates on exit", "Устанавливать обновления при выходе"),
     "update_ready": ("Version %s is ready. Quit to install.", "Версия %s готова. Выйдите из программы для установки."),
+    "vd_recovered": ("Unclean shutdown. Auto-connect and virtual display are off. Select a screen before connecting.",
+                     "После сбоя автоподключение и виртуальный экран отключены. Выберите экран перед подключением."),
+    "mirror_hint": ("The Deck will mirror the selected screen.", "Deck будет показывать копию выбранного экрана."),
     "tab_main": ("Main", "Главная"),
     "tab_settings": ("Settings", "Настройки"),
     "tab_log": ("Log", "Журнал"),
@@ -401,12 +404,13 @@ class MainWindow(ctk.CTk):
         self._update_link_hint()
         self._update_state()
         self._update_package = None
+        self.service.ui_heartbeat = time.monotonic()
         self.service.start()
         threading.Thread(target=update.check_windows, args=(__version__, settings, self._update_ready),
                          name="update-check", daemon=True).start()
         self.after(350 if self.state() == "withdrawn" else 100, self._poll)
         self.after(3000, self._periodic)
-        if (start_minimized or settings["start_minimized"]) and self.tray.available:
+        if not self.service.recovered and (start_minimized or settings["start_minimized"]) and self.tray.available:
             self.withdraw()
 
     # ---- construction ----------------------------------------------------------------------
@@ -609,7 +613,8 @@ class MainWindow(ctk.CTk):
         if sys.platform == "win32" and getattr(sys, "frozen", False) and os.path.isfile(
                 os.path.join(os.path.dirname(sys.executable), "unins000.exe")):
             self._switch(app, tr("auto_update"), s["auto_update"], lambda v: self.settings.set("auto_update", v))
-        self._switch(app, tr("auto_connect"), s["auto_connect"], lambda v: self._set("auto_connect", v, restart=False))
+        self.auto_switch = self._switch(app, tr("auto_connect"), s["auto_connect"],
+                                        lambda v: self._set("auto_connect", v, restart=False))
         autostart_switch = self._switch(app, tr("autostart"), autostart.is_enabled(), self._set_autostart)
         if not autostart.supported():
             autostart_switch.configure(state="disabled")
@@ -643,6 +648,9 @@ class MainWindow(ctk.CTk):
     # ---- settings ---------------------------------------------------------------------------
     def _set(self, key: str, value, restart: bool = True) -> None:
         self.settings.set(key, value)
+        if key in ("virtual_display", "auto_connect"):
+            self.service.recovered = False
+            self._update_vdd_button()
         self.service.settings_changed(restart_stream=restart)
         if key == "auto_connect" and value:
             self.service.request_start()
@@ -764,6 +772,11 @@ class MainWindow(ctk.CTk):
         else:
             self.display_hint.configure(text=tr("display_hint"), text_color=DIM)
             self.vdd_button.configure(text=tr("display_help"), fg_color=ACCENT, hover_color=ACCENT_HOVER)
+
+        if self.service.recovered:
+            self.display_hint.configure(text=tr("vd_recovered"), text_color=AMBER)
+        elif not self.settings["virtual_display"]:
+            self.display_hint.configure(text=tr("mirror_hint"), text_color=DIM)
 
     def _vdd_button_pressed(self) -> None:
         if self._can_install_vdd() and not any(d.virtual for d in self._displays) and not self._vdd_present():
@@ -921,6 +934,7 @@ class MainWindow(ctk.CTk):
         self._events.put(("update_ready", {"package": package}))
 
     def _poll(self) -> None:
+        self.service.ui_heartbeat = time.monotonic()
         try:
             for _ in range(200):
                 name, data = self._events.get_nowait()
@@ -944,7 +958,11 @@ class MainWindow(ctk.CTk):
         self.after(3000, self._periodic)
 
     def _handle(self, name: str, data: dict) -> None:
-        if name == "update_ready":
+        if name == "ui_stalled":
+            self.auto_switch.deselect()
+            self._append_log(tr("ui_stalled"), "warn")
+            self._update_state()
+        elif name == "update_ready":
             self._update_package = data["package"]
             if self.settings["auto_update"]:
                 self.update_note.configure(text=tr("update_ready") % self._update_package[1])

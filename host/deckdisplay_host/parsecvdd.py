@@ -224,6 +224,7 @@ class VirtualDisplay:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.failures = 0
+        self.keep_display: Optional[Callable[[], bool]] = None
 
     @property
     def plugged(self) -> bool:
@@ -255,6 +256,11 @@ class VirtualDisplay:
 
     def _keep_alive(self) -> None:
         while not self._stop.wait(PING_INTERVAL):
+            # The GUI can be blocked inside Windows while this thread still runs.
+            # Do not keep feeding the driver's watchdog on behalf of a hung GUI.
+            if self.keep_display is not None and not self.keep_display():
+                self.close()
+                return
             with self._lock:
                 if self._handle is None:
                     return
