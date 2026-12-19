@@ -507,3 +507,30 @@ def test_an_encoder_that_keeps_growing_is_replaced_and_the_stream_goes_on(ffmpeg
         finally:
             service.shutdown()
         assert service.monitor._thread is not None and not service.monitor._thread.is_alive()
+
+
+def test_stalled_gdi_restarts_without_reconnecting(ffmpeg_info, monkeypatch):
+    from deckdisplay_host import session as module
+    from deckdisplay_host.encoder import EncoderProcess
+
+    class StuckOnce(EncoderProcess):
+        starts = 0
+
+        def start(self):
+            type(self).starts += 1
+            if self.starts == 1:
+                self.pipeline.capture = "gdigrab"
+                self.frames = 1
+            else:
+                super().start()
+
+        @property
+        def alive(self):
+            return self.starts == 1 or super().alive
+
+    monkeypatch.setattr(module, "EncoderProcess", StuckOnce)
+    monkeypatch.setattr(module, "GDI_STALL_TIMEOUT", 0.3)
+    with FakeClient() as client, SessionRunner(client, ffmpeg_info) as run:
+        assert client.wait_frames(5, 15), run.events.names()
+        assert run.events.names().count("capture_restart") == 1
+        assert run.events.names().count("connected") == 1

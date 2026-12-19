@@ -80,7 +80,7 @@ say "$(t "Installing into" "Устанавливаю в") $PREFIX"
 # Stop a running copy so its executable can be replaced.
 pkill -f '^(.*/)?deckdisplay-client( |$)' 2>/dev/null || true
 mkdir -p "$PREFIX" "$APPS"
-for f in deckdisplay-client deckdisplay.sh uninstall.sh usb-gadget.sh dhcp-mini.py icon.png VERSION LICENSE THIRD-PARTY-NOTICES.txt; do
+for f in deckdisplay-client deckdisplay.sh update.py uninstall.sh usb-gadget.sh dhcp-mini.py icon.png VERSION LICENSE THIRD-PARTY-NOTICES.txt; do
     [ -f "$SRC/$f" ] && install -m 0644 "$SRC/$f" "$PREFIX/$f"
 done
 chmod 0755 "$PREFIX/deckdisplay-client" "$PREFIX/deckdisplay.sh" "$PREFIX/uninstall.sh" "$PREFIX/usb-gadget.sh"

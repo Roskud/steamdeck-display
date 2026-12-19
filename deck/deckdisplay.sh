@@ -16,6 +16,11 @@ if [ ! -t 2 ]; then
     mkdir -p "$STATE" 2>/dev/null && exec 2>"$STATE/client.log"
 fi
 
+# Do not delay startup or interrupt an active stream. New binaries take effect next launch.
+if [ -f "$DIR/update.py" ] && [ -f "$DIR/VERSION" ] && command -v python3 >/dev/null 2>&1; then
+    python3 -I "$DIR/update.py" </dev/null >/dev/null &
+fi
+
 # Keep the session from being treated as idle while the picture is shown.
 if command -v systemd-inhibit >/dev/null 2>&1; then
     exec systemd-inhibit --what=idle --who=DeckDisplay --why="Showing a PC screen" \

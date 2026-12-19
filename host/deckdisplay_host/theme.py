@@ -12,31 +12,31 @@ from functools import lru_cache
 from typing import Tuple
 
 # ---- colours ------------------------------------------------------------------------------------
-BG = "#0f1120"              # the window
-CARD = "#161a2b"            # cards
-CARD_BORDER = "#252a41"
-FIELD = "#1d2135"           # inputs, menus, inactive buttons
-FIELD_HOVER = "#262b44"
-FIELD_BORDER = "#2e3352"
-SEPARATOR = "#2a2f4a"
-LOG_BG = "#0b0d18"
+BG = "#0c111b"              # the window
+CARD = "#141e2e"            # cards
+CARD_BORDER = "#233449"
+FIELD = "#1b2a40"           # inputs, menus, inactive buttons
+FIELD_HOVER = "#233b58"
+FIELD_BORDER = "#314762"
+SEPARATOR = "#273a50"
+LOG_BG = "#090f19"
 
-TEXT = "#eef0fa"
-DIM = "#a6abc6"
-FAINT = "#6f7494"
+TEXT = "#f5f8ff"
+DIM = "#b5c5da"
+FAINT = "#8ba1bc"
 
-ACCENT = "#5d55e6"          # the purple of the reference design
-ACCENT_HOVER = "#4e46d1"
-ACCENT_SOFT = "#2c2f6e"     # the selected tab
-ACCENT_SOFT_BORDER = "#4448a6"
-ACCENT_ICON = "#9a8cff"     # the icons in card titles
+ACCENT = "#2463dd"          # primary action
+ACCENT_HOVER = "#2155be"
+ACCENT_SOFT = "#183761"     # the selected tab
+ACCENT_SOFT_BORDER = "#305a91"
+ACCENT_ICON = "#73ccff"     # the icons in card titles
 
-GREEN = "#3ddc84"
-GREEN_SOFT = "#13271f"      # the "connected" pill
-GREEN_SOFT_BORDER = "#1f4a35"
-GREEN_BADGE = "#1f7a4d"
-AMBER = "#ffb74d"
-RED = "#ff6b6b"
+GREEN = "#49e7b0"
+GREEN_SOFT = "#102e2b"      # the "connected" pill
+GREEN_SOFT_BORDER = "#22554b"
+GREEN_BADGE = "#11664e"
+AMBER = "#ffc77b"
+RED = "#ff8787"
 
 if sys.platform == "win32":
     FONT_FAMILY = "Segoe UI"

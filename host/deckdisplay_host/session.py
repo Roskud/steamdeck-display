@@ -24,6 +24,7 @@ log = logging.getLogger("deckdisplay.session")
 CONNECT_TIMEOUT = 4.0
 HELLO_TIMEOUT = 5.0
 LINK_TIMEOUT = 8.0          # no data from the client for this long: the link is dead
+GDI_STALL_TIMEOUT = 6.0     # GDI produces frames even when nothing changes
 FIRST_FRAME_TIMEOUT = 12.0  # a pipeline that shows nothing for this long is given up on
 MIN_BITRATE = 2_000_000
 MAX_DIMENSION = 4096
@@ -391,6 +392,7 @@ class StreamSession:
         plan_signature = None
         encoder: Optional[EncoderProcess] = None
         got_frame = False
+        observed_frames, last_progress = 0, 0.0
         runtime_failures = 0
         next_start = 0.0
         next_ping = 0.0
@@ -433,6 +435,7 @@ class StreamSession:
                                                      lambda item, g=generation: self._on_item(g, item),
                                                      on_log=self._on_ffmpeg_log, on_exit=self._wake.set)
                             got_frame = False
+                            observed_frames, last_progress = 0, now
                             self._encoder_started = now
                             self._restart = None
                             self._emit("starting", pipeline=pipeline.label, display=display)
@@ -447,6 +450,8 @@ class StreamSession:
                 self.encoder_pid = encoder.pid if encoder is not None else None
                 if encoder is not None:
                     pipeline = encoder.pipeline
+                    if encoder.frames != observed_frames:
+                        observed_frames, last_progress = encoder.frames, now
                     if not got_frame and encoder.frames > 0:
                         got_frame = True
                         self._config.preferred_pipeline = pipeline.key
@@ -487,6 +492,16 @@ class StreamSession:
                         self._emit("pipeline_failed", pipeline=pipeline.label, cause="timeout",
                                    detail=_last_error_line(tail) or "no picture within %d s" % FIRST_FRAME_TIMEOUT)
                         next_start = now
+                    elif (got_frame and pipeline.capture == "gdigrab" and not self._restart
+                          and now - last_progress > GDI_STALL_TIMEOUT):
+                        # WGC can legitimately go quiet on a static desktop. GDI
+                        # cannot. Keep the connection and restart only FFmpeg.
+                        self._generation += 1
+                        encoder.stop()
+                        encoder = None
+                        self._emit("capture_restart", detail="GDI stopped producing frames")
+                        next_start = now + 0.5
+                        self._status("starting", "restarting")
                     elif self._restart:
                         reason, self._restart = self._restart, None
                         encoder.stop()
@@ -533,7 +548,7 @@ class StreamSession:
                         self._restart = "bitrate"
                         self._emit("bitrate_reduced", bitrate=self._bitrate)
 
-                self._wake.wait(0.05)
+                self._wake.wait(0.2 if encoder is not None and got_frame else 0.05)
                 self._wake.clear()
         finally:
             self._generation += 1
@@ -543,7 +558,8 @@ class StreamSession:
 
     @staticmethod
     def _signature(display: Display, params: StreamParams) -> tuple:
-        return (display.kind, display.device, display.x, display.y, display.width, display.height,
+        return (display.kind, display.device, display.virtual, display.vendor_id,
+                display.x, display.y, display.width, display.height,
                 display.adapter_index, display.output_index, display.hmonitor, params.fps, params.bitrate,
                 params.width, params.height, params.encoder, params.capture, params.x264_preset, params.draw_cursor)
 

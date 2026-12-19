@@ -240,10 +240,10 @@ bool util_kv_get(const char *text, size_t len, const char *key, char *out, size_
 /* ---- translations ---------------------------------------------------------------- */
 static const char *const strings[STR_COUNT][2] = {
     [STR_SUBTITLE] = {"Second monitor for your PC", "Второй монитор для ПК"},
-    [STR_WAITING] = {"Waiting for the computer to connect…", "Ожидание подключения компьютера…"},
-    [STR_HINT1] = {"Run DeckDisplay on your Windows PC.", "Запустите DeckDisplay на компьютере с Windows."},
-    [STR_HINT2] = {"Keep the PC and this device on one network (Wi-Fi, LAN) or join them with a USB cable.",
-                   "ПК и это устройство — в одной сети (Wi-Fi, LAN) или соединены USB-кабелем."},
+    [STR_WAITING] = {"Ready to connect", "Ждём подключения"},
+    [STR_HINT1] = {"Open DeckDisplay on your PC", "Откройте DeckDisplay на ПК"},
+    [STR_HINT2] = {"Use the same network or a USB cable. Your desktop will appear here automatically.",
+                   "Подключите устройства к одной сети или кабелем USB. Рабочий стол появится автоматически."},
     [STR_HINT3] = {"The picture appears here by itself.", "Изображение появится здесь само."},
     [STR_ADDRESS] = {"Address of this device:", "Адрес этого устройства:"},
     [STR_PORT] = {"port", "порт"},
@@ -253,7 +253,7 @@ static const char *const strings[STR_COUNT][2] = {
     [STR_CONNECTED_TO] = {"Connected to %s", "Подключено к %s"},
     [STR_STARTING] = {"Starting the stream…", "Запуск трансляции…"},
     [STR_NO_SIGNAL] = {"No signal from the PC…", "Нет сигнала от ПК…"},
-    [STR_LOST] = {"Connection closed — waiting for the computer…", "Соединение закрыто — ожидание компьютера…"},
+    [STR_LOST] = {"Disconnected", "Связь прервана"},
     [STR_MENU_TITLE] = {"Menu", "Меню"},
     [STR_MENU_RESUME] = {"Continue", "Продолжить"},
     [STR_MENU_STATS_ON] = {"Statistics: on", "Статистика: вкл"},

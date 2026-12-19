@@ -77,7 +77,7 @@ static void wake(Net *n) {
 /* Queues one message for the host. Returns false when there is no connection or the
  * queue is full (input is simply dropped then - a stalled link must not block the UI). */
 static bool tx_append(Net *n, int type, int flags, const void *payload, size_t len) {
-    bool ok = false;
+    bool ok = false, pending = false;
     SDL_LockMutex(n->tx_lock);
     if (n->conn_fd >= 0 && n->tx_len + DD_HEADER_SIZE + len <= TX_LIMIT) {
         size_t need = n->tx_len + DD_HEADER_SIZE + len;
@@ -101,12 +101,25 @@ static bool tx_append(Net *n, int type, int flags, const void *payload, size_t l
             if (len) {
                 memcpy(h + DD_HEADER_SIZE, payload, len);
             }
+            /* The network thread also decodes video. Don't make an input event
+             * wait for that work. One nonblocking send under the same lock as
+             * conn_flush preserves wire order, including short writes. */
+            if (type == DD_MSG_INPUT && n->tx_len == 0) {
+                ssize_t sent = send(n->conn_fd, h, need, MSG_DONTWAIT | MSG_NOSIGNAL);
+                if (sent > 0) {
+                    need -= (size_t)sent;
+                    if (need) {
+                        memmove(h, h + sent, need);
+                    }
+                }
+            }
             n->tx_len = need;
+            pending = need != 0;
             ok = true;
         }
     }
     SDL_UnlockMutex(n->tx_lock);
-    if (ok) {
+    if (pending) {
         wake(n);
     }
     return ok;

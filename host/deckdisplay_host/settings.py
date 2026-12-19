@@ -12,6 +12,7 @@ log = logging.getLogger("deckdisplay.settings")
 
 DEFAULTS: Dict[str, Any] = {
     "language": "auto",          # auto | ru | en
+    "auto_update": True,
     "auto_connect": True,        # start streaming as soon as a Deck shows up
     "manual_address": "",        # optional "ip[:port]" that is always probed
     "link_mode": "auto",         # auto (the USB cable when plugged in) | usb (only the cable) | network (only Wi-Fi/LAN)

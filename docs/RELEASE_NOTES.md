@@ -1,4 +1,4 @@
-## DeckDisplay 2.3.0 — Steam Deck как второй монитор для ПК
+## DeckDisplay 2.4.0 — Steam Deck как второй монитор для ПК
 
 ### Что скачать
 
@@ -16,6 +16,13 @@ curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/
 ```
 
 **Обновление.** На ПК запустите новый установщик поверх старой версии с галочкой «Установить виртуальный дисплей». Старый драйвер виртуального дисплея установщик уберёт сам. На Deck выполните ту же команду установки ещё раз — она обновит и программу (новый экран), и службу USB‑связи, если та настроена (спросит пароль `sudo`). Версии 2.0 и 2.1 совместимы между собой; чтобы способ подключения был виден и на ПК, и на Deck, обновите обе стороны.
+
+### Что нового в 2.4.0
+
+- Новый интерфейс и значок. Ручной ввод адреса открывается кнопкой «По IP». Статистика появляется во время трансляции.
+- Для виртуального экрана на ПК с AMD автоматический режим выбирает GDI + x264. Так программа обходит сочетание захвата Windows Graphics Capture и AMF, которое использовалось перед зависаниями. Если GDI перестал выдавать кадры, хост перезапускает FFmpeg.
+- Deck отправляет ввод сразу, даже пока декодирует видео. Экран ожидания больше не перерисовывается непрерывно.
+- **Один раз обновите обе стороны вручную.** Начиная с 2.4.0 установленные приложения проверяют стабильные выпуски GitHub и SHA-256 файлов. На Windows полностью выйдите из программы через значок в трее и подтвердите запрос Windows. У портативной ZIP-версии обновление ручное. На Deck новая версия запускается при следующем открытии. USB-служба отдельно обновляется командой установки с `--usb`.
 
 ### Что нового в 2.3.0
 
@@ -72,12 +79,16 @@ curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/
 
 ---
 
-## DeckDisplay 2.3.0 — your Steam Deck as a second monitor for a PC
+## DeckDisplay 2.4.0 — your Steam Deck as a second monitor for a PC
 
 - **Windows 10/11:** run **`DeckDisplay-Setup-x64.exe`**. It installs the program, FFmpeg and Parsec's virtual display driver — nothing else to download, no internet needed. (`DeckDisplay-Windows-x64.zip` is the same without installing; the virtual display is then set up with a button in the program.)
 - **Steam Deck:** in Desktop Mode open Konsole and run
   `curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/install.sh | bash -s -- --usb`
   (or unpack `DeckDisplay-SteamDeck.tar.gz` and run `./install.sh`). Run the same command again to update: it brings the new screen and updates the USB link service too, if it is set up.
+
+New in 2.4.0 — redesigned windows and icons, immediate input dispatch, fewer idle redraws and GDI + x264 by default on AMD virtual displays. Stalled GDI capture restarts automatically.
+
+Update both apps manually once. Future stable releases are downloaded and checked against GitHub release SHA-256 digests. Quit the installed Windows app from the tray and approve the Windows prompt. Portable ZIP copies stay manual. On Steam Deck, restart to use the new client. Update the optional USB service separately with `--usb`.
 
 New in 2.3.0 — a new look, on the PC and on the Steam Deck alike. **Update both sides:** the new installer on the PC, the same install command in Konsole on the Deck.
 

@@ -147,7 +147,7 @@ def window(exe, work, env, screenshot):
         check(near(header, rgb(theme.BG)), "the window is painted in the interface's own dark colour")
         check(near(body, rgb(theme.BG)), "all the way down")
         accent = [pixel(x, y) for y in range(0, min(height, 140), 2) for x in range(0, min(w, 60), 2)]
-        check(any(near(p, rgb(theme.ACCENT), 24) for p in accent), "the purple accent bar of the title is there")
+        check(any(near(p, rgb(theme.ACCENT), 24) for p in accent), "the blue application icon is in the header")
     finally:
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
     text = read(os.path.join(env["DECKDISPLAY_CONFIG_DIR"], "deckdisplay.log"))

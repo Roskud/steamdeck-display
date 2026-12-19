@@ -15,7 +15,7 @@ from typing import Dict, List, Optional
 
 import customtkinter as ctk
 
-from . import APP_NAME, __version__, autostart, i18n
+from . import APP_NAME, __version__, autostart, i18n, update
 from .discovery import Device
 from .displays import Display
 from .i18n import tr
@@ -86,13 +86,15 @@ class Segmented:
 
 i18n.register({
     "subtitle": ("Second monitor on your Steam Deck", "Второй монитор на Steam Deck"),
+    "auto_update": ("Install updates on exit", "Устанавливать обновления при выходе"),
+    "update_ready": ("Version %s is ready. Quit to install.", "Версия %s готова. Выйдите из программы для установки."),
     "tab_main": ("Main", "Главная"),
     "tab_settings": ("Settings", "Настройки"),
     "tab_log": ("Log", "Журнал"),
-    "start": ("Start", "Старт"),
-    "stop": ("Stop", "Стоп"),
-    "state_idle": ("Stopped", "Остановлено"),
-    "state_searching": ("Looking for a Steam Deck (USB cable or network)…", "Поиск Steam Deck (кабель USB или сеть)…"),
+    "start": ("Connect", "Подключить"),
+    "stop": ("Stop", "Остановить"),
+    "state_idle": ("Ready to connect", "Готов к подключению"),
+    "state_searching": ("Looking for Steam Deck…", "Поиск Steam Deck…"),
     "state_searching_usb": ("Waiting for a Steam Deck on the USB cable…", "Жду Steam Deck по кабелю USB…"),
     "state_searching_network": ("Looking for a Steam Deck on the network…", "Поиск Steam Deck в сети…"),
     "state_connecting": ("Connecting to %s…", "Подключение к %s…"),
@@ -100,8 +102,8 @@ i18n.register({
     "state_streaming": ("Streaming to %s  ·  %s", "Идёт трансляция на %s  ·  %s"),
     "state_no_ffmpeg": ("FFmpeg not found", "FFmpeg не найден"),
     "card_device": ("Steam Deck", "Steam Deck"),
-    "device_none": ("No device found yet. Start DeckDisplay on the Steam Deck.",
-                    "Устройство пока не найдено. Запустите DeckDisplay на Steam Deck."),
+    "device_none": ("Open DeckDisplay on your Steam Deck",
+                    "Запустите DeckDisplay на Steam Deck"),
     "dev_cable": ("USB cable", "кабель USB"),
     "dev_network": ("network", "сеть"),
     "dev_both": ("USB cable + network", "кабель USB + сеть"),
@@ -121,20 +123,20 @@ i18n.register({
     "link_missing_network": ("The Steam Deck is not reachable over the network right now (only by cable).",
                              "По сети Steam Deck сейчас не виден (только по кабелю)."),
     "device_auto": ("First one found", "Первое найденное"),
-    "manual_label": ("Or enter its address:", "Или введите адрес вручную:"),
+    "manual_label": ("IP address", "По IP"),
     "manual_placeholder": ("for example 192.168.1.50", "например 192.168.1.50"),
     "connect": ("Connect", "Подключить"),
     "card_display": ("Screen to show", "Что показывать"),
-    "display_auto": ("Automatic (virtual, else second, else main screen)",
-                     "Автоматически (виртуальный → второй → основной экран)"),
+    "display_auto": ("Automatic · Prefer virtual display",
+                     "Авто · Сначала виртуальный экран"),
     "display_primary": ("main", "основной"),
     "display_virtual": ("virtual", "виртуальный"),
     "refresh": ("Refresh", "Обновить"),
     "display_hint": ("To use the Deck as an extra monitor (not a copy of the main one), Windows needs a virtual display.",
                      "Чтобы Deck стал дополнительным монитором (а не копией основного), Windows нужен виртуальный дисплей."),
     "display_help": ("How to add one", "Как его добавить"),
-    "display_hint_ok": ("The virtual display is installed: while a Deck is connected, it is a separate screen you can drag windows onto.",
-                        "Виртуальный дисплей установлен: пока Deck подключён, это отдельный экран, на который можно перетаскивать окна."),
+    "display_hint_ok": ("Drag windows to your Deck when connected.",
+                        "После подключения перетащите нужные окна на Deck."),
     "vdd_about": ("Virtual display…", "Виртуальный дисплей…"),
     "vdd_install": ("Install the virtual display", "Установить виртуальный дисплей"),
     "vdd_remove": ("Remove the virtual display", "Удалить виртуальный дисплей"),
@@ -156,7 +158,7 @@ i18n.register({
                           "Установщик драйвера не подписан Parsec (или Windows не доверяет подписи), поэтому он не запущен."),
     "vdd_res_failed": ("That did not work; the details are in the Log tab.",
                        "Не получилось; подробности — на вкладке «Журнал»."),
-    "card_now": ("Right now", "Сейчас"),
+    "card_now": ("Live stream", "Трансляция"),
     "now_idle": ("Nothing is being streamed.", "Трансляция не идёт."),
     "now_active": ("Active", "Активно"),
     "now_fps": ("%.0f fps", "%.0f кадр/с"),
@@ -378,12 +380,12 @@ class MainWindow(ctk.CTk):
         self._ffmpeg_ok = True
 
         self.title(APP_NAME)
-        # 1000 x 800 where it fits; on a smaller screen as large as the screen allows.
+        # Leave room for the Windows taskbar and title bar.
         screen_w, screen_h = self.winfo_screenwidth(), self.winfo_screenheight()
-        width, height = min(1000, max(760, screen_w - 40)), min(800, max(600, screen_h - 90))
+        width, height = min(930, max(760, screen_w - 40)), min(790, max(600, screen_h - 90))
         self.geometry("%dx%d" % (width, height))
-        self._roomy = height >= 780          # the main tab fits without scrolling
-        self.minsize(min(900, width), min(660, height))
+        self._roomy = height >= 780
+        self.minsize(min(860, width), height if self._roomy else min(660, height))
         self._set_icon()
 
         self.service = HostService(settings, lambda name, data: self._events.put((name, data)))
@@ -396,9 +398,13 @@ class MainWindow(ctk.CTk):
         self.tray.start()
 
         self._refresh_displays()
+        self._update_link_hint()
         self._update_state()
+        self._update_package = None
         self.service.start()
-        self.after(100, self._poll)
+        threading.Thread(target=update.check_windows, args=(__version__, settings, self._update_ready),
+                         name="update-check", daemon=True).start()
+        self.after(350 if self.state() == "withdrawn" else 100, self._poll)
         self.after(3000, self._periodic)
         if (start_minimized or settings["start_minimized"]) and self.tray.available:
             self.withdraw()
@@ -416,32 +422,31 @@ class MainWindow(ctk.CTk):
             log.debug("window icon not set", exc_info=True)
 
     def _build(self) -> None:
+        from PIL import Image
         header = ctk.CTkFrame(self, fg_color="transparent")
-        header.pack(fill="x", padx=26, pady=(18, 6))
-        ctk.CTkFrame(header, fg_color=ACCENT, width=5, height=58, corner_radius=3).pack(side="left", padx=(0, 18))
-        titles = ctk.CTkFrame(header, fg_color="transparent")
-        titles.pack(side="left")
-        ctk.CTkLabel(titles, text=APP_NAME, font=font(28, "bold"), text_color=TEXT).pack(anchor="w")
-        ctk.CTkLabel(titles, text=tr("subtitle"), font=font(14), text_color=DIM).pack(anchor="w")
-        self.toggle_button = ctk.CTkButton(header, text=tr("start"), width=150, height=48, corner_radius=14,
-                                           font=font(16, "bold"), compound="left", command=self._toggle)
-        self.toggle_button.pack(side="right")
-        status = ctk.CTkFrame(header, fg_color=CARD, corner_radius=22, border_width=1, border_color=CARD_BORDER, height=46)
-        status.pack(side="right", padx=16)
+        header.pack(fill="x", padx=26, pady=(20, 16))
+        with Image.open(asset("icon.png")) as source:
+            logo = ctk.CTkImage(light_image=source.copy(), size=(42, 42))
+        ctk.CTkLabel(header, text="  " + APP_NAME, image=logo, compound="left",
+                     font=font(24, "bold"), text_color=TEXT).pack(side="left")
+        tabs = ctk.CTkFrame(header, fg_color="transparent")
+        tabs.pack(side="right")
+        status = ctk.CTkFrame(self, fg_color=ACCENT_SOFT, border_color=ACCENT_SOFT_BORDER,
+                              corner_radius=18, border_width=1)
+        status.pack(fill="x", padx=26)
+        self.toggle_button = ctk.CTkButton(status, text=tr("start"), width=164, height=46, corner_radius=12,
+                                           font=font(15, "bold"), compound="left", command=self._toggle)
+        self.toggle_button.pack(side="right", padx=20, pady=20)
         self.status_dot = ctk.CTkLabel(status, text="●", font=font(16), text_color=FAINT)
-        self.status_dot.pack(side="left", padx=(18, 8), pady=8)
-        self.status_text = ctk.CTkLabel(status, text="", font=font(14), text_color=TEXT)
-        self.status_text.pack(side="left", padx=(0, 6))
+        self.status_dot.pack(side="left", padx=(22, 10))
+        self.status_text = ctk.CTkLabel(status, text="", font=font(19, "bold"), text_color=TEXT,
+                                        wraplength=460, justify="left")
+        self.status_text.pack(side="left")
         self.status_icon = ctk.CTkLabel(status, text="", image=None, width=1)
-        self.status_icon.pack(side="left", padx=(4, 18))
-
-        bar = ctk.CTkFrame(self, fg_color="transparent")
-        bar.pack(fill="x", padx=26)
-        tabs = ctk.CTkFrame(bar, fg_color="transparent")
-        tabs.pack(pady=(2, 8))
-        ctk.CTkFrame(self, fg_color=SEPARATOR, height=2, corner_radius=0, border_width=0).pack(fill="x", padx=26)
         footer = ctk.CTkFrame(self, fg_color="transparent")
         footer.pack(side="bottom", fill="x", padx=26, pady=(0, 10))
+        self.update_note = ctk.CTkLabel(footer, text="", font=font(13), text_color=ACCENT_ICON)
+        self.update_note.pack(side="left")
         ctk.CTkLabel(footer, text="  %s %s" % (APP_NAME, __version__), image=icon("info", FAINT, 16), compound="left",
                      font=font(12), text_color=FAINT).pack(side="right")
         self._tab_names = [tr("tab_main"), tr("tab_settings"), tr("tab_log")]
@@ -449,11 +454,11 @@ class MainWindow(ctk.CTk):
         body = ctk.CTkFrame(self, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=26, pady=(14, 0))
         for index, (name, glyph) in enumerate(zip(self._tab_names, ("home", "settings", "log"))):
-            button = ctk.CTkButton(tabs, text=name, image=icon(glyph, TEXT, 20), compound="left", height=44, width=170,
+            button = ctk.CTkButton(tabs, text=name, image=icon(glyph, TEXT, 20), compound="left", height=40, width=132,
                                    corner_radius=12, font=font(15), text_color=TEXT, fg_color="transparent",
                                    hover_color=FIELD, border_width=1, border_color=BG,
                                    command=lambda i=index: self._select_tab(i))
-            button.pack(side="left", padx=8)
+            button.pack(side="left", padx=3)
             self._tab_buttons.append(button)
             self._tab_frames.append(ctk.CTkFrame(body, fg_color="transparent"))
         if self._roomy:
@@ -487,8 +492,12 @@ class MainWindow(ctk.CTk):
 
     def _build_main(self, tab) -> None:
         device = self._card(tab, tr("card_device"), "deck")
-        self.device_menu = option_menu(device, [tr("device_none")], self._device_chosen, width=560)
-        self.device_menu.pack(anchor="w", padx=20, pady=(0, 10))
+        device_row = ctk.CTkFrame(device, fg_color="transparent")
+        device_row.pack(fill="x", padx=20, pady=(0, 12))
+        flat_button(device_row, tr("manual_label"), self._toggle_manual, "network", width=132).pack(
+            side="right", padx=(12, 0))
+        self.device_menu = option_menu(device_row, [tr("device_none")], self._device_chosen, width=300)
+        self.device_menu.pack(side="left", fill="x", expand=True)
         link = ctk.CTkFrame(device, fg_color="transparent")
         link.pack(fill="x", padx=20, pady=(0, 2))
         ctk.CTkLabel(link, text=tr("link_label"), text_color=TEXT, font=font(14)).pack(side="left", padx=(0, 14))
@@ -497,14 +506,13 @@ class MainWindow(ctk.CTk):
                                              ("network", tr("link_network_only"), "wifi")],
                                       self.service.link_mode, self._link_chosen)
         self.link_buttons.frame.pack(side="left")
+        self.link_row = link
         self.link_hint = ctk.CTkLabel(device, text="", text_color=FAINT, font=font(12), wraplength=820, justify="left")
-        self.link_hint.pack(anchor="w", padx=20, pady=(6, 4))
-        manual = ctk.CTkFrame(device, fg_color="transparent")
-        manual.pack(fill="x", padx=20, pady=(0, 16))
-        ctk.CTkLabel(manual, text=tr("manual_label"), text_color=DIM, font=font(13)).pack(side="left")
+        self.link_hint.pack(anchor="w", padx=20, pady=(4, 10))
+        manual = self.manual_row = ctk.CTkFrame(device, fg_color="transparent")
         self.manual_entry = ctk.CTkEntry(manual, width=220, height=36, corner_radius=10, placeholder_text=tr("manual_placeholder"),
                                          fg_color=FIELD, border_color=FIELD_BORDER, text_color=TEXT, font=font(13))
-        self.manual_entry.pack(side="left", padx=10)
+        self.manual_entry.pack(side="left", fill="x", expand=True, padx=(0, 12))
         if self.settings["manual_address"]:
             self.manual_entry.insert(0, self.settings["manual_address"])
         self.manual_entry.bind("<Return>", lambda _e: self._connect_manual())
@@ -513,20 +521,21 @@ class MainWindow(ctk.CTk):
         display = self._card(tab, tr("card_display"), "monitor")
         row = ctk.CTkFrame(display, fg_color="transparent")
         row.pack(fill="x", padx=20, pady=(0, 10))
-        self.display_menu = option_menu(row, [tr("display_auto")], self._display_chosen, width=560)
-        self.display_menu.pack(side="left")
-        flat_button(row, tr("refresh"), lambda: self._refresh_displays(force=True), "refresh", width=130).pack(
-            side="left", padx=10)
+        self.display_menu = option_menu(row, [tr("display_auto")], self._display_chosen, width=300)
+        self.display_menu.pack(side="left", fill="x", expand=True)
+        flat_button(row, tr("refresh"), lambda: self._refresh_displays(force=True), "refresh", width=132).pack(
+            side="right", padx=(12, 0))
         hint = ctk.CTkFrame(display, fg_color="transparent")
         hint.pack(fill="x", padx=20, pady=(0, 16))
-        self.display_hint = ctk.CTkLabel(hint, text=tr("display_hint"), text_color=DIM, font=font(13), wraplength=520,
+        self.display_hint = ctk.CTkLabel(hint, text=tr("display_hint"), text_color=DIM, font=font(13), wraplength=405,
                                          justify="left")
         self.display_hint.pack(side="left")
         self.vdd_button = ctk.CTkButton(hint, text=tr("display_help"), width=240, height=38, corner_radius=10,
                                         font=font(14), command=self._vdd_button_pressed)
         self.vdd_button.pack(side="right")
 
-        now = self._card(tab, tr("card_now"), "pulse")
+        now = self.live_card = self._card(tab, tr("card_now"), "pulse")
+        now.pack_forget()
         row = ctk.CTkFrame(now, fg_color="transparent")
         row.pack(fill="x", padx=20, pady=(0, 16))
         self._now_row = row
@@ -597,6 +606,9 @@ class MainWindow(ctk.CTk):
         ctk.CTkFrame(control, fg_color="transparent", height=6).pack()
 
         app = self._card(scroll, tr("sec_app"), "settings")
+        if sys.platform == "win32" and getattr(sys, "frozen", False) and os.path.isfile(
+                os.path.join(os.path.dirname(sys.executable), "unins000.exe")):
+            self._switch(app, tr("auto_update"), s["auto_update"], lambda v: self.settings.set("auto_update", v))
         self._switch(app, tr("auto_connect"), s["auto_connect"], lambda v: self._set("auto_connect", v, restart=False))
         autostart_switch = self._switch(app, tr("autostart"), autostart.is_enabled(), self._set_autostart)
         if not autostart.supported():
@@ -661,6 +673,13 @@ class MainWindow(ctk.CTk):
         else:
             self.service.request_start()
         self.after(50, self._update_state)
+
+    def _toggle_manual(self) -> None:
+        if self.manual_row.winfo_manager():
+            self.manual_row.pack_forget()
+        else:
+            self.manual_row.pack(fill="x", padx=20, pady=(0, 14), before=self.link_row)
+            self.manual_entry.focus_set()
 
     def _connect_manual(self) -> None:
         address = self.manual_entry.get().strip()
@@ -898,6 +917,9 @@ class MainWindow(ctk.CTk):
         self._log_lines = 0
 
     # ---- events from the service ------------------------------------------------------------------
+    def _update_ready(self, package) -> None:
+        self._events.put(("update_ready", {"package": package}))
+
     def _poll(self) -> None:
         try:
             for _ in range(200):
@@ -909,7 +931,7 @@ class MainWindow(ctk.CTk):
         except queue.Empty:
             pass
         if not self._quitting:
-            self.after(100, self._poll)
+            self.after(350 if self.state() == "withdrawn" else 100, self._poll)
 
     def _periodic(self) -> None:
         if self._quitting:
@@ -922,7 +944,11 @@ class MainWindow(ctk.CTk):
         self.after(3000, self._periodic)
 
     def _handle(self, name: str, data: dict) -> None:
-        if name == "log":
+        if name == "update_ready":
+            self._update_package = data["package"]
+            if self.settings["auto_update"]:
+                self.update_note.configure(text=tr("update_ready") % self._update_package[1])
+        elif name == "log":
             self._append_log(data["text"], data.get("level", "info"))
         elif name == "state":
             self._state, self._state_data = data["state"], data
@@ -963,12 +989,15 @@ class MainWindow(ctk.CTk):
         """The pill in "Right now": how the Deck is connected - by cable or over the network - or that nothing runs."""
         link = self._stream.get("link") if self._stream else ""
         if not link:
+            self.live_card.pack_forget()
             self.now_pill.configure(fg_color=FIELD, border_color=FIELD_BORDER)
             self.now_link.configure(text=tr("now_idle"), text_color=DIM, image=None)
             self.now_badge.pack_forget()
             for part, _pad in self._now_parts:
                 part.pack_forget()
             return
+        if not self.live_card.winfo_manager():
+            self.live_card.pack(fill="x", pady=(0, 12))
         glyph = "usb" if link == "usb" else "wifi" if link == "wifi" else "network"
         address = self._stream.get("address", "")
         self.now_pill.configure(fg_color=GREEN_SOFT, border_color=GREEN_SOFT_BORDER)
@@ -982,8 +1011,8 @@ class MainWindow(ctk.CTk):
         self.now_items[1].configure(text="  " + (self._stream.get("pipeline", "") or "—"))
 
     def _show_stats(self, data: Optional[dict]) -> None:
-        self._show_link()
         if not data or not self._stream:
+            self._show_link()
             self.now_line2.pack_forget()
             self._now_row.pack_configure(pady=(0, 16))
             return
@@ -997,7 +1026,7 @@ class MainWindow(ctk.CTk):
         self.now_line2.configure(text=tr("now_on_deck") % {
             "cfps": client.get("fps", "—"), "lat": latency, "rtt": data["rtt_ms"], "mbit": data["mbit"],
             "dec": client.get("decoder", "—")})
-        if not self.now_line2.winfo_ismapped():
+        if not self.now_line2.winfo_manager():
             self.now_line2.pack(anchor="w", padx=22, pady=(0, 14))
             self._now_row.pack_configure(pady=(0, 6))
 
@@ -1030,7 +1059,7 @@ class MainWindow(ctk.CTk):
             self.status_text.pack_configure(padx=(0, 6))
         if active:
             self.toggle_button.configure(text="  " + tr("stop"), image=icon("stop", TEXT, 18),
-                                         fg_color=ACCENT, hover_color=ACCENT_HOVER)
+                                         fg_color=FIELD, hover_color=FIELD_HOVER)
         else:
             self.toggle_button.configure(text="  " + tr("start"), image=icon("play", TEXT, 18),
                                          fg_color=ACCENT, hover_color=ACCENT_HOVER)
@@ -1083,4 +1112,6 @@ def run_gui(settings: Settings, start_minimized: bool = False) -> int:
     ctk.set_default_color_theme("blue")
     window = MainWindow(settings, start_minimized)
     window.mainloop()
+    if window._quitting and settings["auto_update"] and window._update_package:
+        update.install_windows(window._update_package)
     return 0

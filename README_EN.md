@@ -62,7 +62,7 @@ Download `DeckDisplay-Windows-x64.zip`, unpack it anywhere and run `DeckDisplay.
 
 </details>
 
-**Updating.** On the Deck, run the install command again (it updates the USB link service too); on the PC, run the new installer over the old version.
+**Updating.** Install 2.4.0 manually once on each device. The installed apps check stable GitHub releases in the background and verify the SHA-256 digest. Quit from the Windows tray to install and approve the Windows prompt. Disable this in Settings. Portable ZIP copies stay manual. On Steam Deck, updates take effect on the next launch. Create `~/.local/share/deckdisplay/no-auto-update` to opt out. Only running the installer with `--usb` updates the USB service.
 
 ### 3. Connect
 
@@ -156,7 +156,7 @@ Client log: `~/.local/state/deckdisplay/client.log`.
 | Bitrate | 20 Mbit/s suits Wi‑Fi; over a wire 40–80 gives a perfectly crisp picture |
 | Picture size | "Fit the Deck's screen" scales large monitors down to 1280×800; "As is" sends them unchanged |
 | Video encoder | "Automatic" picks the graphics card the monitor is connected to and falls back to the CPU |
-| Capture method | Desktop Duplication → Windows Graphics Capture → GDI, one after another until one works |
+| Capture method | Auto uses only GDI + x264 for virtual displays on AMD systems. The usual default order is Desktop Duplication → Windows Graphics Capture → GDI. Selecting both GDI and x264 explicitly also keeps retries on that combination. |
 | Touch screen | "Windows touch" (multi-touch), "Acts as mouse" or "Off" |
 | Do not let the PC sleep | While a stream runs, Windows neither goes to sleep nor turns the screens off: a screen that is shown on the Deck is in use even when nobody touches the PC's own mouse and keyboard |
 

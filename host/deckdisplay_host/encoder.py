@@ -319,8 +319,22 @@ def build_pipelines(display: Display, params: StreamParams, info: FFmpegInfo, ve
     out_w, out_h = max(2, out_w & ~1), max(2, out_h & ~1)
     same_size = (out_w, out_h) == (display.width, display.height)
     pipelines: List[Pipeline] = []
-    encoders = encoder_order(display, info, vendors, params.encoder)
-    for capture in capture_methods(display, info, params.capture):
+    # On Radeon systems with a virtual screen, WGC + AMF has stopped delivering
+    # frames just before hard resets. The virtual adapter may have no AMD ID.
+    # Restrict the candidates themselves so neither a cached key nor a retry
+    # can bring the GPU path back. Keep explicit hardware choices available.
+    amd_virtual = display.virtual and (display.vendor_id == VENDOR_AMD or VENDOR_AMD in vendors)
+    software_only = (params.capture == "gdigrab" and params.encoder == "x264") or (
+        amd_virtual and params.capture in ("auto", "gdigrab") and params.encoder in ("auto", "x264")
+    )
+    if display.kind == "windows" and software_only:
+        if "gdigrab" not in info.devices or "libx264" not in info.encoders:
+            return []
+        captures, encoders = ["gdigrab"], ["libx264"]
+    else:
+        captures = capture_methods(display, info, params.capture)
+        encoders = encoder_order(display, info, vendors, params.encoder)
+    for capture in captures:
         for enc in encoders:
             variants = [False]
             # ddagrab frames can go straight from the GPU into NVENC when no scaling is

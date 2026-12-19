@@ -194,10 +194,27 @@ def test_forced_encoder_and_capture():
     info = _windows_ffmpeg()
     pipes = build_pipelines(_windows_display(vendor=VENDOR_AMD), StreamParams(encoder="x264", capture="gdigrab"), info, [VENDOR_AMD])
     assert pipes[0].key == "gdigrab/libx264/cpu"
-    assert {p.encoder for p in pipes} == {"libx264"}
+    assert len(pipes) == 1
     amf = build_pipelines(_windows_display(vendor=VENDOR_AMD), StreamParams(), info, [VENDOR_AMD])
     assert amf[0].key == "ddagrab/h264_amf/cpu" and "-usage ultralowlatency" in " ".join(amf[0].args)
     assert not any(p.zero_copy for p in amf), "AMF always gets frames through the processor"
+
+
+@pytest.mark.parametrize("vendor,vendors", [(0, [VENDOR_AMD]), (VENDOR_AMD, [])])
+def test_virtual_amd_auto_ignores_saved_gpu_pipeline_even_after_failure(vendor, vendors):
+    display = _windows_display(virtual=True, vendor=vendor)
+    pipes = build_pipelines(display, StreamParams(), _windows_ffmpeg(), vendors)
+    plan = PipelinePlan(pipes, "gfxcapture/h264_amf/cpu")
+    assert plan.next().key == "gdigrab/libx264/cpu"
+    plan.fail(plan.next())
+    assert plan.next() is None
+
+
+def test_virtual_amd_allows_explicit_hardware_choice():
+    display = _windows_display(virtual=True, vendor=0)
+    params = StreamParams(encoder="amf", capture="gfxcapture")
+    pipes = build_pipelines(display, params, _windows_ffmpeg(), [VENDOR_AMD])
+    assert pipes[0].key == "gfxcapture/h264_amf/cpu"
 
 
 def test_display_without_dxgi_mapping_skips_ddagrab():
