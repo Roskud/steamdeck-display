@@ -137,3 +137,58 @@ def test_windows_only_parts_stay_quiet_elsewhere():
     events = resources.PowerEvents(lambda event: None)
     assert events.start() is False
     events.stop()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows telemetry structures")
+def test_long_session_snapshot_allocations():
+    """Simulate 400 half-minute samples with four populated Windows GPU counters."""
+    import ctypes
+    from ctypes import wintypes
+    import gc
+    import tracemalloc
+
+    class Value(ctypes.Structure):
+        _fields_ = [("status", wintypes.DWORD), ("large", ctypes.c_longlong)]
+
+    class Item(ctypes.Structure):
+        _fields_ = [("name", wintypes.LPWSTR), ("value", Value)]
+
+    sample = Item("pid_42_example", Value(0, 123456789))
+
+    class Counters:
+        def PdhGetFormattedCounterArrayW(self, counter, fmt, size, count, buffer):
+            size._obj.value = ctypes.sizeof(sample)
+            count._obj.value = 1
+            if buffer is None:
+                return resources.GpuMemory._MORE_DATA
+            ctypes.memmove(buffer, ctypes.byref(sample), ctypes.sizeof(sample))
+            return 0
+
+    gpu = resources.GpuMemory()
+    gpu._pdh = Counters()
+
+    def snapshot():
+        assert system_usage()["commit_limit"] > 0
+        for counter in range(4):
+            assert gpu._values(counter) == {"pid_42_example": 123456789}
+
+    def retained_types():
+        gc.collect()
+        return sum(1 for obj in gc.get_objects()
+                   if isinstance(obj, type) and obj.__module__ == resources.__name__)
+
+    snapshot()
+    before = retained_types()
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    try:
+        initial = tracemalloc.get_traced_memory()[0]
+        for _ in range(400):
+            snapshot()
+        extra = retained_types() - before
+        growth = tracemalloc.get_traced_memory()[0] - initial
+        print("400 recorder samples: %+d retained types, %+.1f KiB traced" % (extra, growth / 1024))
+    finally:
+        if not tracing:
+            tracemalloc.stop()
