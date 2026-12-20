@@ -876,6 +876,121 @@ def test_lost_driver_stops_stream_after_consecutive_failed_pings(tmp_path):
         service._unplug_virtual_display()
 
 
+@pytest.mark.parametrize("stage", ["before", "after", "mode", "active"])
+def test_slow_graphics_call_cannot_resume_capture_or_add_a_second_screen(stage, tmp_path, monkeypatch):
+    from deckdisplay_host import parsecvdd as pv, service
+
+    events, calls = [], []
+    entered, resume, finished = threading.Event(), threading.Event(), threading.Event()
+    s = Settings(str(tmp_path / "s.json"))
+    svc = service.HostService(s, lambda name, data: events.append(name))
+    svc.vendors = [VENDOR_AMD]
+    driver = _FakeDriver()
+    vd = pv.VirtualDisplay(driver.open, driver.ioctl, driver.close)
+    svc.virtual_display_available = lambda: True
+    svc.make_virtual_display = lambda: vd
+    screen = _windows_display(virtual=True, width=1920, height=1080)
+    main = Display("main", "Main", 0, 0, 1920, 1080, primary=True)
+
+    def stall():
+        entered.set()
+        resume.wait(8)
+        finished.set()
+
+    def screens(*, include_dxgi=True):
+        calls.append(include_dxgi)
+        if ((stage == "before" and not vd.plugged) or (stage == "after" and vd.plugged)
+                or (stage == "active" and svc.state == "streaming")):
+            stall()
+        return [main, screen] if vd.plugged else [main]
+
+    def mode(*args):
+        if stage == "mode":
+            stall()
+        return 0
+
+    monkeypatch.setattr(service, "DISPLAY_TIMEOUT", 0.3)
+    monkeypatch.setattr(service, "list_displays", screens)
+    monkeypatch.setattr(svc, "_set_mode", mode)
+    try:
+        svc._plug_virtual_display()
+        if stage == "active":
+            assert svc.current_display() == screen
+            svc.state = "streaming"
+            svc._displays_at = 0
+            assert svc.current_display() is None
+        assert entered.is_set() and not finished.is_set()
+        assert "display_stalled" in events
+        assert not svc.wants_stream and not Settings(s.path)["auto_connect"]
+        svc._linger_virtual_display()
+        assert not vd.plugged and driver.closed == driver.opened
+        assert not any(calls), "the automatic Radeon path should avoid DXGI even before ADD"
+        count = len(calls)
+        svc.request_start()
+        assert not svc.wants_stream and svc.current_display() is None
+        assert len(calls) == count
+        resume.set()
+        assert finished.wait(2)
+        assert svc.current_display() is None and len(calls) == count
+        assert driver.opened == (0 if stage == "before" else 1)
+    finally:
+        resume.set()
+        svc.shutdown()
+
+
+def test_graphics_probe_timeout_prevents_connection(tmp_path, monkeypatch):
+    from deckdisplay_host import service
+    resume = threading.Event()
+    events = []
+    svc = service.HostService(Settings(str(tmp_path / "s.json")), lambda name, data: events.append(name))
+    monkeypatch.setattr(service, "find_ffmpeg", lambda path: "ffmpeg")
+    monkeypatch.setattr(service, "probe_ffmpeg", lambda path: _windows_ffmpeg())
+    monkeypatch.setattr(service, "gpu_vendors", lambda: resume.wait(6))
+    monkeypatch.setattr(service, "DISPLAY_TIMEOUT", 0.3)
+    try:
+        svc._init_ffmpeg()
+        assert svc.display_failed and not svc.wants_stream and svc.ffmpeg is None
+        assert "display_stalled" in events
+        svc.settings.set("auto_connect", True)
+        svc.request_start("127.0.0.1")
+        assert not svc.wants_stream and not Settings(svc.settings.path)["auto_connect"]
+    finally:
+        resume.set()
+        svc.shutdown()
+
+
+def test_gui_refresh_uses_cached_screens_while_enumeration_is_blocked(tmp_path, monkeypatch):
+    from deckdisplay_host import service
+    started, resume, refreshed = threading.Event(), threading.Event(), threading.Event()
+    svc = service.HostService(Settings(str(tmp_path / "s.json")),
+                              lambda name, data: refreshed.set() if name == "displays" else None)
+    screen = _windows_display()
+    calls = []
+
+    def screens(*, include_dxgi=True):
+        calls.append((threading.get_ident(), include_dxgi))
+        started.set()
+        resume.wait(6)
+        return [screen]
+
+    monkeypatch.setattr(service, "list_displays", screens)
+    monkeypatch.setattr(svc, "_init_ffmpeg", lambda: None)
+    svc._scanner.paused = True
+    svc.start()
+    try:
+        assert svc.display_snapshot(force=True) == []
+        assert started.wait(2)
+        for _ in range(50):
+            assert svc.display_snapshot(force=True) == []
+        assert len(calls) == 1 and calls[0][0] != threading.get_ident() and not calls[0][1]
+        resume.set()
+        assert refreshed.wait(2)
+        assert svc.display_snapshot() == [screen]
+    finally:
+        resume.set()
+        svc.shutdown()
+
+
 def test_gdi_enumeration_does_not_open_dxgi(tmp_path, monkeypatch):
     from deckdisplay_host import service
     calls = []

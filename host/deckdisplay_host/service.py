@@ -15,10 +15,13 @@ plus everything StreamSession emits (connected, starting, streaming, ended, ...)
 from __future__ import annotations
 
 from collections import deque
+from concurrent.futures import Future, TimeoutError as FutureTimeout
 import logging
+from queue import SimpleQueue
 import socket
 import threading
 import time
+import weakref
 from typing import Callable, Dict, List, Optional, Tuple
 
 from . import discovery
@@ -35,10 +38,31 @@ from . import parsecvdd
 
 log = logging.getLogger("deckdisplay.service")
 
+DISPLAY_TIMEOUT = 5.0          # shorter than the capture supervisor watchdog
 RETRY_DELAY = 2.0
 VD_MODE = (1280, 800, 60)       # the Steam Deck's own screen
 VD_LINGER = 20.0                # keep the virtual display this long after a stream ends (short drops move no windows)
 VD_RETRY = 60.0                 # after a failure to plug it in, try again at most this often
+
+
+class _DisplayUnavailable(Exception):
+    """The host cannot safely start or continue capture in this process."""
+
+
+def _display_worker(tasks: SimpleQueue) -> None:
+    # One daemon handles Windows queries in order. Never let a late call
+    # change the host's screen cache or start another capture.
+    while True:
+        task = tasks.get()
+        if task is None:
+            return
+        future, operation = task
+        try:
+            future.set_result(operation())
+        except Exception as exc:
+            future.set_exception(exc)
+        finally:
+            del future, operation, task
 
 
 class HostService:
@@ -77,6 +101,11 @@ class HostService:
         self._retry_at = 0.0
         self._displays: List[Display] = []
         self._displays_at = 0.0
+        self._snapshot_only = False
+        self._refresh_requested = threading.Event()
+        self._display_tasks: Optional[SimpleQueue] = None
+        self._display_failed = False
+        self._preparing_virtual = False
         self._stream_stats: Dict[str, float] = {}           # the newest "stats" of the running stream
         self._stream_label = ""
         self._history = deque(maxlen=60)
@@ -120,10 +149,17 @@ class HostService:
             self._thread.join(timeout=8)
         self._unplug_virtual_display()
         self.monitor.stop()
+        if self._display_tasks is not None:
+            self._display_cleanup()
 
     # ---- commands (any thread) ---------------------------------------------------------------
     def request_start(self, address: str = "") -> None:
         """Start (or resume) streaming; with an address, connect to exactly that client."""
+        if self._display_failed:
+            if self.settings["auto_connect"] and not self.settings.readonly:
+                self.settings.set("auto_connect", False)
+            self._emit("display_stalled")
+            return
         with self._lock:
             self._want_stream = True
             self._suppressed.clear()
@@ -182,27 +218,72 @@ class HostService:
             return ""
         return session.client.link_kind if session.client else ("usb" if is_usb_address(session.address) else "network")
 
+    @property
+    def display_failed(self) -> bool:
+        return self._display_failed
+
+    def _display_call(self, name, operation):
+        """Only the service thread submits work. The GUI only reads snapshots."""
+        if self._display_failed or self._shutdown.is_set():
+            raise _DisplayUnavailable()
+        if self._display_tasks is None:
+            tasks = self._display_tasks = SimpleQueue()
+            self._display_cleanup = weakref.finalize(self, tasks.put, None)
+            threading.Thread(target=_display_worker, args=(tasks,), name="screen-query", daemon=True).start()
+        reply = Future()
+        self._display_tasks.put((reply, operation))
+        try:
+            result = reply.result(timeout=DISPLAY_TIMEOUT)
+        except FutureTimeout:
+            reason = "timed out"
+        except Exception:
+            log.exception("Windows display operation failed: %s", name)
+            reason = "failed"
+        else:
+            if self._shutdown.is_set():
+                raise _DisplayUnavailable()
+            return result
+        # A native call can still be running. Do not retry it, queue more
+        # operations or fall back to streaming the primary display.
+        if self._shutdown.is_set():
+            raise _DisplayUnavailable()
+        self._display_failed = True
+        self._safety_stop("display operation %s: %s" % (reason, name), "display_stalled")
+        raise _DisplayUnavailable()
+
     def displays(self, refresh: bool = False) -> List[Display]:
         now = time.monotonic()
-        if refresh or now - self._displays_at > 1.5:
+        if refresh or self._snapshot_only or now - self._displays_at > 1.5:
             capture, encoder = self.settings["capture"], self.settings["encoder"]
             software = (capture, encoder) == ("gdigrab", "x264") or (
-                self._vd is not None and not self.settings["display"] and VENDOR_AMD in self.vendors
+                (self._vd is not None or self._preparing_virtual)
+                and not self.settings["display"] and VENDOR_AMD in self.vendors
                 and capture in ("auto", "gdigrab") and encoder in ("auto", "x264"))
-            self._displays = list_displays(include_dxgi=not software)
-            self._displays_at = now
+            self._displays = self._display_call("enumerate screens", lambda: list_displays(include_dxgi=not software))
+            self._snapshot_only = False
+            self._displays_at = time.monotonic()
         return self._displays
 
-    def display_snapshot(self) -> List[Display]:
-        """During streaming only the supervisor polls the graphics stack."""
-        if self.session is None and self._vd is None:
-            return self.displays()
+    def display_snapshot(self, force: bool = False) -> List[Display]:
+        """Never perform a native display query from the window thread."""
+        if force:
+            self._displays_at = 0.0
+        if (not self._display_failed and self.session is None and self._vd is None
+                and (force or time.monotonic() - self._displays_at > 1.5)
+                and not self._refresh_requested.is_set()):
+            self._refresh_requested.set()
+            self._wake.set()
         return self._displays
 
     def current_display(self) -> Optional[Display]:
+        if self._display_failed:
+            return None
         if self.display_override is not None:
             return self.display_override
-        screens = self.displays()
+        try:
+            screens = self.displays()
+        except _DisplayUnavailable:
+            return None
         saved = self.settings["display"]
         vd = self._vd
         if vd is not None:
@@ -314,8 +395,11 @@ class HostService:
             self._emit("ffmpeg_missing")
             self._log(tr("log_ffmpeg_missing"), "error")
             return
+        try:
+            self.vendors = self._display_call("detect graphics adapters", gpu_vendors)
+        except _DisplayUnavailable:
+            return
         self.ffmpeg = info
-        self.vendors = gpu_vendors()
         self._emit("ffmpeg_ready", info=info)
         self._log(tr("log_ffmpeg_found") % (info.version, info.path))
 
@@ -369,6 +453,19 @@ class HostService:
                 if state != self.state:
                     self._set_state(state)
                 self._linger_virtual_display()
+                if self._refresh_requested.is_set() and self._vd is None:
+                    try:
+                        # The picker only needs names and sizes. Avoid DXGI in idle
+                        # refreshes and obtain fresh capture metadata on connection.
+                        self._displays = self._display_call("refresh screen list",
+                                                            lambda: list_displays(include_dxgi=False))
+                        self._snapshot_only = True
+                        self._displays_at = time.monotonic()
+                        self._emit("displays")
+                    except _DisplayUnavailable:
+                        pass  # the operation already reported the failure
+                    finally:
+                        self._refresh_requested.clear()
                 self._wake.wait(0.5)
                 self._wake.clear()
                 continue
@@ -426,7 +523,31 @@ class HostService:
         return False
 
     def _plug_virtual_display(self) -> None:
-        """Plugs a Parsec virtual display in before a Deck is connected, when it is wanted and possible."""
+        """Prepare the monitor only after a Deck accepts the connection."""
+        if self._display_failed:
+            self.request_stop()
+            return
+        self._preparing_virtual = True
+        try:
+            self._prepare_virtual_display()
+        except _DisplayUnavailable:
+            self._unplug_virtual_display()
+        finally:
+            self._preparing_virtual = False
+
+    def _setup_cancelled(self) -> bool:
+        session = self.session
+        return self._shutdown.is_set() or (session is not None and session.stopping)
+
+    def _cancel_setup(self, vd: parsecvdd.VirtualDisplay) -> bool:
+        if not self._setup_cancelled():
+            if not vd.closing:
+                return False
+            self._safety_stop("virtual monitor closed during setup")
+        self._unplug_virtual_display()
+        return True
+
+    def _prepare_virtual_display(self) -> None:
         self._vd_idle_since = None
         if self._vd is not None:
             if self._vd.closing:
@@ -439,6 +560,8 @@ class HostService:
             self._safety_stop("driver cooldown")
             return
         before = {d.device for d in self.displays(refresh=True)}
+        if self._setup_cancelled():
+            return
         vd = self.make_virtual_display()
         vd.keep_display = self._keep_display
         if not self.settings.readonly:
@@ -453,25 +576,33 @@ class HostService:
             self._safety_stop("driver refused virtual monitor")
             return
         display = None
-        for _attempt in range(25):                # Windows takes a moment to bring the monitor up
-            if self._shutdown.is_set() or vd.closing:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:  # Windows takes a moment to bring the monitor up
+            if self._cancel_setup(vd):
                 return
             new = [d for d in self.displays(refresh=True) if d.virtual and d.device not in before]
             if new:
                 display = new[0]
                 break
             time.sleep(0.2)
+        if self._cancel_setup(vd):
+            return
         if display is None:
             self._safety_stop("virtual monitor did not appear")
             return
         self._vd_device = display.device
         width, height, refresh = VD_MODE
         if (display.width, display.height, display.refresh) != VD_MODE:
-            code = self._set_mode(display.device, width, height, refresh)
+            code = self._display_call("set virtual screen mode",
+                                      lambda: self._set_mode(display.device, width, height, refresh))
+            if self._cancel_setup(vd):
+                return
             if code != 0:
                 self._log(tr("log_vd_mode") % ("%dx%d @ %d" % VD_MODE, code), "warn")
         self.display_changed()
         current = next((d for d in self.displays(refresh=True) if d.device == display.device), display)
+        if self._cancel_setup(vd):
+            return
         self._log(tr("log_vd_plugged") % (current.device, "%dx%d @ %d" % (current.width, current.height, current.refresh)))
 
     @staticmethod

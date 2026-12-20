@@ -150,6 +150,10 @@ class StreamSession:
         self._client_stats: Dict[str, str] = {}
 
     # ---- public --------------------------------------------------------------------------
+    @property
+    def stopping(self) -> bool:
+        return self._stop.is_set()
+
     def stop(self, reason: str = "stopped") -> None:
         """Ends the session (callable from any thread)."""
         self._end(reason, "")

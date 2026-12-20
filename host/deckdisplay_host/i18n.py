@@ -18,6 +18,8 @@ _STRINGS: Dict[str, Tuple[str, str]] = {
                               "Экран ПК сейчас недоступен для захвата (заблокирован?)"),
 
     # ---- log ----------------------------------------------------------------------------
+    "display_stalled": ("Windows could not finish a display request. Auto-connect is off. Restart DeckDisplay before reconnecting.",
+                        "Windows не завершила запрос к экрану. Автоподключение выключено. Перед подключением перезапустите DeckDisplay."),
     "capture_stalled": ("Virtual screen unavailable. Stream stopped and auto-connect disabled.",
                         "Виртуальный экран недоступен. Трансляция остановлена, автоподключение отключено."),
     "end_capture_stalled": ("Capture stalled again", "Захват снова перестал выдавать кадры"),

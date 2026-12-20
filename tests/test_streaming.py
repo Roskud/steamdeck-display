@@ -665,3 +665,43 @@ def test_encoder_restart_releases_held_input_before_new_picture(ffmpeg_info):
         client.send_input(held[:1])
         assert client.wait_for(lambda: len(actions) == 5, 5)
         assert actions[-1] == ("key", 0x2C, True)
+
+@pytest.mark.parametrize("when", ["before_add", "before_mode"])
+def test_deck_leaving_during_setup_cancels_monitor_changes(ffmpeg_info, tmp_path, monkeypatch, when):
+    from deckdisplay_host import parsecvdd as pv, service
+    from test_units import _FakeDriver, _windows_display
+
+    events = Events()
+    svc = HostService(Settings(str(tmp_path / "s.json")), events, RecordingInjector)
+    svc._scanner.paused = True
+    driver = _FakeDriver()
+    vd = pv.VirtualDisplay(driver.open, driver.ioctl, driver.close)
+    svc.virtual_display_available = lambda: True
+    svc.make_virtual_display = lambda: vd
+    entered, resume = threading.Event(), threading.Event()
+    changes = []
+
+    def screens(*, include_dxgi=True):
+        if vd.plugged == (when == "before_mode"):
+            entered.set()
+            resume.wait(6)
+        return [_windows_display(virtual=True, width=1920, height=1080)] if vd.plugged else []
+
+    monkeypatch.setattr(service, "list_displays", screens)
+    monkeypatch.setattr(svc, "_init_ffmpeg", lambda: setattr(svc, "ffmpeg", ffmpeg_info))
+    monkeypatch.setattr(svc, "_set_mode", lambda *args: changes.append(args))
+    with FakeClient() as client:
+        svc.start()
+        try:
+            svc.request_start("127.0.0.1:%s" % client.port)
+            assert entered.wait(5)
+            client.bye("disconnect")
+            assert client.wait_for(lambda: svc.session is not None and svc.session.stopping, 2)
+            resume.set()
+            assert events.wait("ended", 3)
+            assert not changes and not client.frames and not vd.plugged
+            assert driver.opened == driver.closed == (1 if when == "before_mode" else 0)
+            assert not Settings(svc.settings.path)["virtual_session_open"]
+        finally:
+            resume.set()
+            svc.shutdown()

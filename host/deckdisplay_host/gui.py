@@ -96,6 +96,7 @@ i18n.register({
     "tab_log": ("Log", "Журнал"),
     "start": ("Connect", "Подключить"),
     "stop": ("Stop", "Остановить"),
+    "state_display_stalled": ("Display error · Restart DeckDisplay", "Сбой экрана · Перезапустите DeckDisplay"),
     "state_idle": ("Ready to connect", "Готов к подключению"),
     "state_searching": ("Looking for Steam Deck…", "Поиск Steam Deck…"),
     "state_searching_usb": ("Waiting for a Steam Deck on the USB cable…", "Жду Steam Deck по кабелю USB…"),
@@ -737,7 +738,7 @@ class MainWindow(ctk.CTk):
         self.service.display_changed()
 
     def _refresh_displays(self, force: bool = False) -> None:
-        displays = self.service.displays(refresh=True) if force else self.service.display_snapshot()
+        displays = self.service.display_snapshot(force=force)
         signature = [(d.key(), d.width, d.height, d.refresh, d.primary) for d in displays]
         if not force and signature == getattr(self, "_display_signature", None):
             return
@@ -749,8 +750,6 @@ class MainWindow(ctk.CTk):
         saved = self.settings["display"]
         chosen = next((i + 1 for i, d in enumerate(displays) if d.key() == saved), 0) if saved else 0
         self.display_menu.set(self._display_labels[chosen])
-        if force:
-            self.service.display_changed()
 
     # ---- the virtual display ---------------------------------------------------------------------
     def _can_install_vdd(self) -> bool:
@@ -964,8 +963,13 @@ class MainWindow(ctk.CTk):
         self.after(3000, self._periodic)
 
     def _handle(self, name: str, data: dict) -> None:
-        if name in ("ui_stalled", "capture_stalled"):
+        if name == "displays":
+            self._refresh_displays()
+        elif name in ("ui_stalled", "capture_stalled", "display_stalled"):
             self.auto_switch.deselect()
+            if name == "display_stalled":
+                self.auto_switch.configure(state="disabled")
+                self.toggle_button.configure(state="disabled")
             self._append_log(tr(name), "warn")
             self._update_state()
         elif name == "update_ready":
@@ -1056,7 +1060,9 @@ class MainWindow(ctk.CTk):
 
     def _update_state(self) -> None:
         state, active = self._state, self.service.wants_stream
-        if not self._ffmpeg_ok:
+        if self.service.display_failed:
+            text, colour, tray_state = tr("state_display_stalled"), RED, "error"
+        elif not self._ffmpeg_ok:
             text, colour, tray_state = tr("state_no_ffmpeg"), RED, "error"
         elif state == "streaming":
             link = tr("link_" + (self._stream.get("link") or "network"))
