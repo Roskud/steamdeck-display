@@ -311,9 +311,32 @@ class HostService:
         if session is None or not stats or self.state != "streaming":
             return ""
         client = stats.get("client") or {}
-        return "stream: %.0f fps and %.1f Mbit/s sent over %s, shown at %s fps (%s)" % (
-            stats.get("fps", 0), stats.get("mbit", 0), self.link_of_session() or "?", client.get("fps", "?"),
+
+        def number(value, decimals=1):
+            # Statistics come from the network. Only log finite, plausible
+            # numbers, never arbitrary client text.
+            try:
+                value = float(value)
+                if 0 <= value <= 1_000_000:
+                    return "%.*f" % (decimals, value)
+            except (TypeError, ValueError, OverflowError):
+                pass
+            return "?"
+
+        text = "stream: %.0f fps and %.1f Mbit/s sent over %s, shown at %s fps (%s)" % (
+            stats.get("fps", 0), stats.get("mbit", 0), self.link_of_session() or "?", number(client.get("fps")),
             self._stream_label)
+        # Video time is measured from the host send timestamp to texture
+        # upload on the Deck. It is not end-to-end input latency.
+        text += " | RTT %s ms, video %s ms, decode %s ms, send busy %s %%" % (
+            number(stats.get("rtt_ms")), number(client.get("latency_ms")), number(client.get("decode_ms"), 2),
+            number(stats.get("blocked", 0) * 100))
+        samples = self._history.copy()
+        if samples:
+            text += " | last %d samples: peak RTT %s ms, peak video %s ms, peak send busy %s %%" % (
+                len(samples), number(max(row[3] for row in samples)), number(max(row[5] for row in samples)),
+                number(max(row[4] for row in samples)))
+        return text
 
     def _wants_awake(self) -> bool:
         # A screen shown on the Deck is in use even when nobody touches the PC itself.
@@ -694,6 +717,8 @@ class HostService:
             self._stream_stats = data
             try:
                 latency = round(float(data["client"].get("latency_ms", -1)), 1)
+                if not 0 <= latency < 5_000:
+                    latency = -1
             except (TypeError, ValueError):
                 latency = -1
             self._history.append((int(time.time()), round(data["fps"], 1), round(data["mbit"], 2),

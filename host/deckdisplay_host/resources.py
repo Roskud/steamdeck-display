@@ -12,12 +12,38 @@ restarted before it can exhaust the machine.
 """
 from __future__ import annotations
 
+from functools import lru_cache
 import logging
 import os
 import sys
 import threading
 import time
 from typing import Callable, Dict, List, Optional
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    # ctypes caches pointer types by class identity. Defining these inside
+    # a polling loop retains a new family of types on every sample.
+    class _MemoryStatus(ctypes.Structure):
+        _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD),
+                    ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+    class _CounterValue(ctypes.Structure):
+        _fields_ = [("status", wintypes.DWORD), ("large", ctypes.c_longlong)]
+
+    class _CounterItem(ctypes.Structure):
+        _fields_ = [("name", wintypes.LPWSTR), ("value", _CounterValue)]
+
+
+@lru_cache(maxsize=4)
+def _windows_library(name: str):
+    return ctypes.WinDLL(name)
+
 
 log = logging.getLogger("deckdisplay.resources")
 
@@ -40,7 +66,29 @@ def _interval_override() -> Optional[float]:
 
 
 # ---- one process ----------------------------------------------------------------------------------
-def process_usage(pid: Optional[int] = None) -> Dict[str, int]:
+class _ProcessCpu:
+    """Interval CPU as a share of the whole machine, with one baseline per role."""
+
+    def __init__(self) -> None:
+        self.previous = None
+        self.cores = max(1, os.cpu_count() or 1)
+
+    def sample(self, proc) -> Optional[float]:
+        identity = (proc.pid, proc.create_time())
+        times = proc.cpu_times()
+        used, now = times.user + times.system, time.monotonic()
+        previous = self.previous
+        if previous is None or previous[0] != identity or used < previous[1] or now < previous[2]:
+            self.previous = identity, used, now
+            return None
+        elapsed = now - previous[2]
+        if elapsed < 1:
+            return None
+        self.previous = identity, used, now
+        return min(100.0, 100.0 * (used - previous[1]) / (elapsed * self.cores))
+
+
+def process_usage(pid: Optional[int] = None, *, cpu: Optional[_ProcessCpu] = None) -> Dict[str, float]:
     """{"memory": bytes this process alone holds, "handles": open handles or files, "threads": n}
     for a process (default: this one); {} when it cannot be asked."""
     try:
@@ -49,6 +97,13 @@ def process_usage(pid: Optional[int] = None) -> Dict[str, int]:
         with proc.oneshot():
             info = proc.memory_info()
             usage = {"memory": int(getattr(info, "private", 0) or info.rss), "threads": proc.num_threads()}
+            if cpu is not None:
+                try:
+                    percent = cpu.sample(proc)
+                    if percent is not None:
+                        usage["cpu_percent"] = percent
+                except Exception:  # CPU counters are optional, even when memory is available
+                    pass
             try:
                 usage["handles"] = proc.num_handles() if sys.platform == "win32" else proc.num_fds()
             except Exception:  # noqa: BLE001 - not every system lets one count them
@@ -65,8 +120,8 @@ def gui_objects() -> Dict[str, int]:
     try:
         import ctypes
         from ctypes import wintypes
-        kernel32 = ctypes.WinDLL("kernel32")
-        user32 = ctypes.WinDLL("user32")
+        kernel32 = _windows_library("kernel32")
+        user32 = _windows_library("user32")
         kernel32.GetCurrentProcess.restype = wintypes.HANDLE
         user32.GetGuiResources.argtypes = [wintypes.HANDLE, wintypes.DWORD]
         user32.GetGuiResources.restype = wintypes.DWORD
@@ -94,17 +149,10 @@ def system_usage() -> Dict[str, float]:
             import ctypes
             from ctypes import wintypes
 
-            class MemoryStatus(ctypes.Structure):
-                _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD),
-                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
-                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
-                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
-                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
-
-            status = MemoryStatus()
+            status = _MemoryStatus()
             status.dwLength = ctypes.sizeof(status)
-            kernel32 = ctypes.WinDLL("kernel32")
-            kernel32.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(MemoryStatus)]
+            kernel32 = _windows_library("kernel32")
+            kernel32.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(_MemoryStatus)]
             if kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
                 # "Page file" here is the commit limit: what Windows can promise to all programs together.
                 usage["commit_limit"] = float(status.ullTotalPageFile)
@@ -142,7 +190,7 @@ class GpuMemory:
         try:
             import ctypes
             from ctypes import wintypes
-            pdh = ctypes.WinDLL("pdh")
+            pdh = _windows_library("pdh")
             pdh.PdhOpenQueryW.argtypes = [wintypes.LPCWSTR, ctypes.c_size_t, ctypes.POINTER(wintypes.HANDLE)]
             pdh.PdhOpenQueryW.restype = wintypes.DWORD
             pdh.PdhAddEnglishCounterW.argtypes = [wintypes.HANDLE, wintypes.LPCWSTR, ctypes.c_size_t,
@@ -178,12 +226,6 @@ class GpuMemory:
         import ctypes
         from ctypes import wintypes
 
-        class Value(ctypes.Structure):
-            _fields_ = [("status", wintypes.DWORD), ("large", ctypes.c_longlong)]
-
-        class Item(ctypes.Structure):
-            _fields_ = [("name", wintypes.LPWSTR), ("value", Value)]
-
         size, count = wintypes.DWORD(0), wintypes.DWORD(0)
         status = self._pdh.PdhGetFormattedCounterArrayW(counter, self._FMT_LARGE, ctypes.byref(size), ctypes.byref(count), None)
         if status != self._MORE_DATA or size.value == 0:
@@ -192,7 +234,11 @@ class GpuMemory:
         if self._pdh.PdhGetFormattedCounterArrayW(counter, self._FMT_LARGE, ctypes.byref(size), ctypes.byref(count),
                                                   buffer) != 0:
             return {}
-        items = ctypes.cast(buffer, ctypes.POINTER(Item))
+        if count.value > ctypes.sizeof(buffer) // ctypes.sizeof(_CounterItem):
+            return {}
+        # buffer owns the memory until the loop ends. Casting its address
+        # avoids creating a reference cycle through the ctypes buffer.
+        items = ctypes.cast(ctypes.addressof(buffer), ctypes.POINTER(_CounterItem))
         values: Dict[str, int] = {}
         for index in range(count.value):
             if items[index].value.status in (0, 1):            # valid data / new data
@@ -249,7 +295,7 @@ def keep_awake(on: bool) -> bool:
         return False
     try:
         import ctypes
-        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32 = _windows_library("kernel32")
         kernel32.SetThreadExecutionState.argtypes = [ctypes.c_uint32]
         kernel32.SetThreadExecutionState.restype = ctypes.c_uint32
         flags = ES_CONTINUOUS | ((ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) if on else 0)
@@ -304,7 +350,7 @@ class PowerEvents:
 
             parameters = Parameters(routine(callback), None)
             self._keep = [parameters, callback]
-            powrprof = ctypes.WinDLL("powrprof")
+            powrprof = _windows_library("powrprof")
             powrprof.PowerRegisterSuspendResumeNotification.argtypes = [wintypes.DWORD, ctypes.c_void_p,
                                                                         ctypes.POINTER(ctypes.c_void_p)]
             powrprof.PowerRegisterSuspendResumeNotification.restype = wintypes.DWORD
@@ -376,6 +422,10 @@ def describe(snapshot: Dict[str, dict]) -> str:
         if "process" in gpu:
             text += ", graphics memory %s" % _mb(gpu["process"])
         parts.append(text)
+    loads = ["%s %.2f %%" % (name, proc["cpu_percent"])
+             for name, proc in (("app", own), ("ffmpeg", encoder)) if "cpu_percent" in proc]
+    if loads:
+        parts.append("interval CPU: " + ", ".join(loads))
     text = "system:"
     if "memory_percent" in system:
         text += " memory %.0f %% in use (%s free)" % (system["memory_percent"], _gb(system.get("memory_free", 0)))
@@ -410,6 +460,8 @@ class ResourceMonitor:
         self._warn = warn
         self._wants_awake = wants_awake
         self._awake = False
+        self._own_cpu = _ProcessCpu()
+        self._encoder_cpu = _ProcessCpu()
         self._gpu = GpuMemory()
         self._power = PowerEvents(self._power_event)
         self._stop = threading.Event()
@@ -432,7 +484,10 @@ class ResourceMonitor:
         self._power.stop()
         if self._thread is not None:
             self._thread.join(timeout=3)
-        self._gpu.close()
+        # A slow PDH query may still be using its handle. Its own finally
+        # block closes it, so do not close it from two threads.
+        if self._thread is None or not self._thread.is_alive():
+            self._gpu.close()
 
     def snapshot_now(self) -> None:
         """Take a snapshot right away (a stream has just started or ended)."""
@@ -441,9 +496,12 @@ class ResourceMonitor:
     # ---- measuring ----------------------------------------------------------------------------------
     def measure(self) -> Dict[str, dict]:
         pid = self._encoder_pid()
-        own = process_usage()
+        own = process_usage(cpu=self._own_cpu)
         own.update(gui_objects())
-        snapshot = {"own": own, "encoder": process_usage(pid) if pid else {}, "system": system_usage(),
+        if not pid:
+            self._encoder_cpu.previous = None
+        snapshot = {"own": own, "encoder": process_usage(pid, cpu=self._encoder_cpu) if pid else {},
+                    "system": system_usage(),
                     "gpu": self._gpu.read([pid] if pid else []), "stream": self._stream_text(), "encoder_pid": pid}
         self.last = snapshot
         return snapshot

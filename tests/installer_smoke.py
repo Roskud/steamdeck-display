@@ -268,6 +268,10 @@ def soak(exe, work):
     fps = (frames_now - frames_then) / SOAK_SECONDS
     check(fps > 20, "the stream ran the whole time: %.0f frames a second, %.1f Mbit/s of changing picture" % (fps, megabits))
     check(len(samples()) >= (SOAK_WARMUP + SOAK_SECONDS) // 10 - 3, "the recorder wrote a line every ten seconds")
+    loads = re.findall(r"interval CPU: app ([0-9.]+) %, ffmpeg ([0-9.]+) %", text)
+    check(len(loads) >= 5 and all(0 <= float(value) <= 100 for pair in loads for value in pair),
+          "the packaged recorder measured separate program and encoder CPU loads")
+    check("peak RTT" in text and "peak send busy" in text, "the recorder includes recent network peaks")
     running = text.split("Streaming ", 1)[1] if "Streaming " in text else ""
     check("Traceback" not in text and running and not any(
         word in running for word in ("Streaming ", "did not work", "Screen capture stopped", "restarted", "lowered")),

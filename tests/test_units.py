@@ -1163,6 +1163,32 @@ sys.exit(p.serve_driver())
         proc.stdout.close()
 
 
+def test_periodic_log_retains_short_latency_spikes_without_client_text(tmp_path):
+    from types import SimpleNamespace
+    from deckdisplay_host.service import HostService
+
+    host = HostService(Settings(str(tmp_path / "s.json")), lambda e, d: None)
+    host.session = SimpleNamespace(client=SimpleNamespace(link_kind="wifi"))
+    host.state = "streaming"
+    host._stream_label = "GDI + x264"
+    host._session_event("stats", dict(fps=60, mbit=40, blocked=0.8, rtt_ms=41,
+                                      client={"latency_ms": "91.2", "fps": "60"}))
+    host._session_event("stats", dict(fps=60, mbit=20, blocked=0.04, rtt_ms=3,
+                                      client={"latency_ms": "7.4", "fps": "59.9", "decode_ms": "1.25"}))
+    line = host._stream_text()
+    assert "shown at 59.9 fps (GDI + x264)" in line
+    assert "RTT 3.0 ms, video 7.4 ms, decode 1.25 ms, send busy 4.0 %" in line
+    assert "last 2 samples: peak RTT 41.0 ms, peak video 91.2 ms, peak send busy 80.0 %" in line
+    for _ in range(60):
+        host._session_event("stats", dict(fps=60, mbit=20, blocked=0.02, rtt_ms=5,
+                                          client={"latency_ms": "NaN", "fps": "PRIVATE", "decode_ms": "inf"}))
+    line = host._stream_text()
+    assert "PRIVATE" not in line and "91.2" not in line
+    assert "video ? ms, decode ? ms" in line and "peak video ? ms" in line
+    host.state = "idle"
+    assert not host._stream_text()
+
+
 def test_driver_history_only_records_numeric_stats_for_last_minute(tmp_path, caplog):
     import logging
     from deckdisplay_host.service import HostService

@@ -192,3 +192,41 @@ def test_long_session_snapshot_allocations():
     finally:
         if not tracing:
             tracemalloc.stop()
+    assert extra == 0, "the monitor retained new ctypes classes for each resource sample"
+
+
+def test_cpu_load_tracks_each_process_across_samples_and_resets_on_pid_reuse(monkeypatch):
+    from types import SimpleNamespace
+    now = [100.0]
+    monkeypatch.setattr(resources.time, "monotonic", lambda: now[0])
+    app, encoder = resources._ProcessCpu(), resources._ProcessCpu()
+    app.cores = encoder.cores = 4
+    started, consumed = [1], [1.0]
+    proc = SimpleNamespace(pid=200, create_time=lambda: started[0],
+                           cpu_times=lambda: SimpleNamespace(user=consumed[0], system=0.25))
+    assert app.sample(proc) is None
+    now[0] += 0.1
+    assert app.sample(proc) is None
+    now[0] = 110
+    consumed[0] += 2
+    assert app.sample(proc) == pytest.approx(5.0)
+    assert encoder.sample(proc) is None
+    now[0] = 120
+    consumed[0] += 6
+    assert encoder.sample(proc) == pytest.approx(15.0)
+    started[0] += 1
+    now[0] = 130
+    assert encoder.sample(proc) is None
+    line = describe({"own": {"cpu_percent": 5}, "encoder": {"cpu_percent": 15}, "system": {"cpu_percent": 70}})
+    assert "interval CPU: app 5.00 %, ffmpeg 15.00 %" in line
+    assert "processor 70 %" in line
+
+
+def test_slow_gpu_counter_is_only_closed_by_its_reader():
+    from types import SimpleNamespace
+    monitor, _ = make_monitor()
+    closed = []
+    monitor._thread = SimpleNamespace(join=lambda timeout: None, is_alive=lambda: True)
+    monitor._gpu = SimpleNamespace(close=lambda: closed.append(True))
+    monitor.stop()
+    assert not closed
