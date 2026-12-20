@@ -404,3 +404,37 @@ def acquire_single_instance(name: str) -> bool:
     """True if this is the only running instance (the mutex lives until the process exits)."""
     handle = kernel32.CreateMutexW(None, False, name)
     return bool(handle) and ctypes.get_last_error() != ERROR_ALREADY_EXISTS
+
+
+def watch_end_session(widget: int, on_end):
+    """Attach to Tk's outer window on the UI thread. Keep the returned callback until destruction."""
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetAncestor.restype = wintypes.HWND
+    hwnd = user32.GetAncestor(widget, 2)  # GA_ROOT
+    controls = ctypes.WinDLL("comctl32", use_last_error=True)
+    args = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    proc_type = ctypes.WINFUNCTYPE(LRESULT, *args, ULONG_PTR, ULONG_PTR)
+    controls.SetWindowSubclass.argtypes = [wintypes.HWND, proc_type, ULONG_PTR, ULONG_PTR]
+    controls.SetWindowSubclass.restype = wintypes.BOOL
+    controls.RemoveWindowSubclass.argtypes = [wintypes.HWND, proc_type, ULONG_PTR]
+    controls.RemoveWindowSubclass.restype = wintypes.BOOL
+    controls.DefSubclassProc.argtypes = args
+    controls.DefSubclassProc.restype = LRESULT
+
+    @proc_type
+    def callback(window, msg, wparam, lparam, subclass_id, _data):
+        if msg == 0x0016:  # WM_ENDSESSION, also sent when logoff was cancelled
+            if wparam:
+                try:
+                    on_end()
+                except Exception:
+                    import logging
+                    logging.getLogger(__name__).exception("Windows session cleanup failed")
+            return 0
+        if msg == 0x0082:  # WM_NCDESTROY
+            controls.RemoveWindowSubclass(window, callback, subclass_id)
+        return controls.DefSubclassProc(window, msg, wparam, lparam)
+
+    if not hwnd or not controls.SetWindowSubclass(hwnd, callback, 1, 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return hwnd, callback

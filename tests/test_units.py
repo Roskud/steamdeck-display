@@ -838,3 +838,106 @@ def test_gdi_enumeration_does_not_open_dxgi(tmp_path, monkeypatch):
     assert h.current_display().virtual and calls == [False]
     h.settings.set("capture", "ddagrab")
     assert h.displays(refresh=True) and calls == [False, True]
+
+
+@pytest.mark.parametrize("operation", ["ping", "remove", "add"])
+def test_blocked_driver_never_traps_host_or_allows_second_monitor(tmp_path, monkeypatch, operation):
+    from deckdisplay_host import parsecvdd as pv
+    from deckdisplay_host.service import HostService
+
+    entered, resume, stopped = threading.Event(), threading.Event(), threading.Event()
+    s = Settings(str(tmp_path / "s.json"))
+    svc = HostService(s, lambda e, d: stopped.set() if e == "capture_stalled" else None)
+    driver = _FakeDriver()
+    monkeypatch.setattr(pv, "PLUG_TIMEOUT", 0.4, raising=False)
+
+    def ioctl(handle, code, payload=b""):
+        if ((operation == "ping" and code == pv.IOCTL_UPDATE and len(driver.calls) >= 2)
+                or (operation == "add" and code == pv.IOCTL_ADD)
+                or (operation == "remove" and code == pv.IOCTL_REMOVE)):
+            entered.set()
+            resume.wait(12)
+        return driver.ioctl(handle, code, payload)
+
+    vd = pv.VirtualDisplay(driver.open, ioctl, driver.close)
+    svc.make_virtual_display = lambda: vd
+    svc.virtual_display_available = lambda: True
+    svc.displays = lambda refresh=False: [_windows_display(virtual=True)] if vd.plugged else []
+    plug = threading.Thread(target=svc._plug_virtual_display, daemon=True)
+    plug.start()
+    try:
+        plug.join(2)
+        assert not plug.is_alive(), "driver add blocked the host"
+        if operation == "ping":
+            assert entered.wait(1)
+            assert stopped.wait(4), "the monitor watchdog stopped with the driver"
+        close = threading.Thread(target=svc._unplug_virtual_display, daemon=True)
+        close.start()
+        assert entered.wait(1)
+        close.join(2)
+        assert not close.is_alive(), "driver cleanup blocked the host"
+        assert not driver.closed and Settings(s.path)["virtual_session_open"]
+        svc.request_start()
+        svc._plug_virtual_display()
+        assert not svc.wants_stream and driver.opened == 1
+    finally:
+        resume.set()
+        plug.join(2)
+        svc._unplug_virtual_display()
+    assert driver.closed == 1 and not Settings(s.path)["virtual_session_open"]
+
+
+def test_confirmed_end_session_stops_capture_without_disabling_preferences(tmp_path):
+    from deckdisplay_host import parsecvdd as pv
+    from deckdisplay_host.service import HostService
+
+    s = Settings(str(tmp_path / "s.json"))
+    svc = HostService(s, lambda e, d: None)
+    driver = _FakeDriver()
+    vd = pv.VirtualDisplay(driver.open, driver.ioctl, driver.close)
+    svc.make_virtual_display = lambda: vd
+    svc.virtual_display_available = lambda: True
+    svc.displays = lambda refresh=False: [_windows_display(virtual=True)] if vd.plugged else []
+    try:
+        svc._plug_virtual_display()
+        assert Settings(s.path)["virtual_session_open"]
+        svc.end_windows_session()
+        assert not svc.wants_stream and not vd.plugged
+        saved = Settings(s.path)
+        assert not saved["virtual_session_open"]
+        assert saved["virtual_display"] and saved["auto_connect"]
+        assert not HostService(saved, lambda e, d: None).recovered
+    finally:
+        svc._unplug_virtual_display()
+
+
+def test_simultaneous_shutdown_and_preferences_save_are_serialized(tmp_path, monkeypatch):
+    from deckdisplay_host import settings as module
+
+    s = Settings(str(tmp_path / "s.json"))
+    s.set("virtual_session_open", True)
+    first, release, overlap = threading.Event(), threading.Event(), threading.Event()
+    real_replace = module.os.replace
+
+    def slow_replace(src, dest):
+        if not first.is_set():
+            first.set()
+            release.wait(5)
+        elif not release.is_set():
+            overlap.set()
+        real_replace(src, dest)
+
+    monkeypatch.setattr(module.os, "replace", slow_replace)
+    save = threading.Thread(target=s.set, args=("bitrate_mbps", 80))
+    save.start()
+    assert first.wait(2)
+    shutdown = threading.Thread(target=s.set, args=("virtual_session_open", False))
+    shutdown.start()
+    try:
+        assert not overlap.wait(0.25), "both writers are replacing the same temp file"
+    finally:
+        release.set()
+        save.join(2)
+        shutdown.join(2)
+    saved = Settings(s.path)
+    assert not saved["virtual_session_open"] and saved["bitrate_mbps"] == 80

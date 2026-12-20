@@ -67,6 +67,7 @@ class Settings:
         self.path = path or os.path.join(config_dir(), "settings.json")
         self.readonly = False  # command-line overrides must not be written back
         self._lock = threading.RLock()
+        self._save_lock = threading.Lock()
         self._data: Dict[str, Any] = dict(DEFAULTS)
         self.load()
 
@@ -108,6 +109,11 @@ class Settings:
     def save(self) -> None:
         if self.readonly:
             return
+        # Serialize the snapshot AND replacement, keeping readers independent of disk I/O.
+        with self._save_lock:
+            self._save_snapshot()
+
+    def _save_snapshot(self) -> None:
         with self._lock:
             snapshot = dict(self._data)
         tmp = self.path + ".tmp"

@@ -83,7 +83,7 @@ class HostService:
         self._vd_next_try = 0.0
         self._vd_device = ""
         self.make_virtual_display: Callable[[], parsecvdd.VirtualDisplay] = parsecvdd.VirtualDisplay
-        self.virtual_display_available: Callable[[], bool] = parsecvdd.available
+        self.virtual_display_available: Callable[[], bool] = parsecvdd.driver_installed
         self.monitor = ResourceMonitor(self._encoder_pid, self._stream_text, self._encoder_outgrew,
                                        lambda text: self._log(text, "warn"), self._wants_awake)
 
@@ -94,6 +94,18 @@ class HostService:
         self._thread = threading.Thread(target=self._run, name="host-service", daemon=True)
         self._thread.start()
         self.monitor.start()
+
+    def end_windows_session(self) -> None:
+        """Windows confirmed logoff. Stop capture without changing the user's startup preferences."""
+        self._shutdown.set()
+        session = self.session
+        self.request_stop()
+        if session is not None:
+            session.abort_capture()
+        # Do not keep Windows waiting on a slow disk or device.
+        cleanup = threading.Thread(target=self._unplug_virtual_display, name="logoff-cleanup", daemon=True)
+        cleanup.start()
+        cleanup.join(timeout=1.5)
 
     def shutdown(self) -> None:
         self._shutdown.set()
@@ -190,9 +202,10 @@ class HostService:
             return self.display_override
         screens = self.displays()
         saved = self.settings["display"]
-        if self._vd is not None:
+        vd = self._vd
+        if vd is not None:
             managed = next((d for d in screens if d.virtual and d.device == self._vd_device), None)
-            if managed is None or not self._vd.plugged:
+            if managed is None or not vd.plugged:
                 self._safety_stop("virtual monitor disappeared")
                 return None
             return next((d for d in screens if saved and d.key() == saved), managed)
@@ -389,6 +402,8 @@ class HostService:
         supervisor = session.supervisor_tick if session else None
         if supervisor is not None and now - supervisor >= 10:
             return self._safety_stop("capture supervisor unresponsive for 10 s")
+        if vd is not None and vd.last_ping and now - vd.last_ping >= parsecvdd.PING_TIMEOUT:
+            return self._safety_stop("virtual display driver stopped responding")
         if vd is not None and vd.failures >= 3:
             return self._safety_stop("driver missed three consecutive pings")
         return True
@@ -408,7 +423,9 @@ class HostService:
     def _plug_virtual_display(self) -> None:
         """Plugs a Parsec virtual display in before a Deck is connected, when it is wanted and possible."""
         self._vd_idle_since = None
-        if self._vd is not None and self._vd.plugged:
+        if self._vd is not None:
+            if self._vd.closing:
+                self._safety_stop("previous virtual display has not closed")
             return
         if (self.display_override is not None or not self.settings["virtual_display"]
                 or not self.virtual_display_available()):
@@ -421,18 +438,19 @@ class HostService:
         vd.keep_display = self._keep_display
         if not self.settings.readonly:
             self.settings.set("virtual_session_open", True)
+        self._vd = vd
         try:
             vd.plug()
         except OSError as exc:
-            if not self.settings.readonly:
-                self.settings.set("virtual_session_open", False)
+            self._unplug_virtual_display()
             self._vd_next_try = time.monotonic() + VD_RETRY
             self._log(tr("log_vd_failed") % exc, "warn")
             self._safety_stop("driver refused virtual monitor")
             return
-        self._vd = vd
         display = None
         for _attempt in range(25):                # Windows takes a moment to bring the monitor up
+            if self._shutdown.is_set() or vd.closing:
+                return
             new = [d for d in self.displays(refresh=True) if d.virtual and d.device not in before]
             if new:
                 display = new[0]
@@ -465,11 +483,15 @@ class HostService:
             self._unplug_virtual_display()
 
     def _unplug_virtual_display(self) -> None:
-        vd, self._vd = self._vd, None
-        self._vd_device = ""
+        vd = self._vd
         self._vd_idle_since = None
         if vd is not None:
-            vd.close()
+            if not vd.close():
+                if self._want_stream:
+                    self._safety_stop("timed out releasing the virtual display")
+                return
+            self._vd = None
+            self._vd_device = ""
             if not self.settings.readonly:
                 self.settings.set("virtual_session_open", False)
             self.display_changed()

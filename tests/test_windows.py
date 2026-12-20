@@ -322,3 +322,49 @@ def test_keeping_the_pc_awake_is_a_request_windows_knows_about():
     listed = requests()
     assert not any("python" in line for key in ("DISPLAY", "SYSTEM") for line in listed.get(key, [])), \
         "the request must be gone once the stream has ended"
+
+
+def test_session_notification_only_for_confirmed_shutdown():
+    import tkinter
+    from ctypes import wintypes
+    from deckdisplay_host import winapi
+
+    root = tkinter.Tk()
+    root.withdraw()
+    root.update_idletasks()
+    calls = []
+    try:
+        handle, callback = winapi.watch_end_session(root.winfo_id(), lambda: calls.append(True))
+        send = winapi.user32.SendMessageW
+        send.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        send.restype = winapi.LRESULT
+        # The test sends only to this private Tk window, never to the desktop.
+        send(handle, 0x0016, 0, 0)
+        assert not calls
+        send(handle, 0x0016, 1, 0)
+        assert calls == [True]
+    finally:
+        root.destroy()
+
+
+def test_device_request_rejected_immediately_does_not_wait_or_report_success(monkeypatch):
+    from deckdisplay_host import parsecvdd as pv
+
+    bindings = list(pv._win())
+
+    class Rejected:
+        def __getattr__(self, name):
+            return getattr(kernel, name)
+
+        def DeviceIoControl(self, *args):
+            ctypes.set_last_error(5)  # ERROR_ACCESS_DENIED, no pending completion
+            return False
+
+        def GetOverlappedResultEx(self, *args):
+            pytest.fail("there is no pending I/O to wait for")
+
+    kernel = bindings[3]
+    bindings[3] = Rejected()
+    monkeypatch.setattr(pv, "_win", lambda: bindings)
+    with pytest.raises(OSError, match="error 5"):
+        pv._ioctl(1234, pv.IOCTL_UPDATE)

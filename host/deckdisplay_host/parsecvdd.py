@@ -48,6 +48,9 @@ IOCTL_VERSION = 0x0022E010
 
 PING_INTERVAL = 0.1        # the driver unplugs its displays after about a second without a ping
 IO_TIMEOUT_MS = 5000
+PLUG_TIMEOUT = 8.0
+CLOSE_TIMEOUT = 1.0
+PING_TIMEOUT = 2.0
 
 Log = Callable[[str], None]
 
@@ -194,7 +197,11 @@ def _ioctl(handle: int, code: int, payload: bytes = b"") -> int:
     if not overlapped.hEvent:
         raise OSError("CreateEvent failed")
     try:
-        kernel32.DeviceIoControl(handle, code, inbuf, 32, ctypes.byref(outbuf), 4, None, ctypes.byref(overlapped))
+        if kernel32.DeviceIoControl(handle, code, inbuf, 32, ctypes.byref(outbuf), 4, None, ctypes.byref(overlapped)):
+            return int(outbuf.value)
+        error = ctypes.get_last_error()
+        if error != 997:  # ERROR_IO_PENDING is the only asynchronous success case
+            raise OSError("the driver rejected request 0x%08X (error %d)" % (code, error))
         if not kernel32.GetOverlappedResultEx(handle, ctypes.byref(overlapped), ctypes.byref(done), IO_TIMEOUT_MS, False):
             error = ctypes.get_last_error()
             # The request must be finished before its buffers go away.
@@ -218,77 +225,99 @@ class VirtualDisplay:
 
     def __init__(self, opener=_open_device, ioctl=_ioctl, closer=_close) -> None:
         self._open, self._ioctl, self._close = opener, ioctl, closer
-        self._handle: Optional[int] = None
         self._index: Optional[int] = None
-        self._lock = threading.Lock()
         self._stop = threading.Event()
-        self._thread: Optional[threading.Thread] = None
+        self._ready = threading.Event()
+        self._error: Optional[OSError] = None
+        self._worker = threading.Thread(target=self._run, name="parsec-vdd", daemon=True)
         self.failures = 0
+        self.last_ping = 0.0
         self.keep_display: Optional[Callable[[], bool]] = None
 
     @property
     def plugged(self) -> bool:
-        return self._index is not None
+        return self._index is not None and not self._stop.is_set()
+
+    @property
+    def closing(self) -> bool:
+        return self._stop.is_set()
 
     def plug(self) -> int:
-        """Adds the display; returns the driver's index for it. Raises OSError."""
-        with self._lock:
-            if self._index is not None:
-                return self._index
-            if self._handle is None:
-                self._handle = self._open()
-            try:
-                index = self._ioctl(self._handle, IOCTL_ADD)
-                self._ioctl(self._handle, IOCTL_UPDATE)
-            except OSError:
-                self._close(self._handle)
-                self._handle = None
-                raise
-            if index > 0xFFFF:
-                self._close(self._handle)
-                self._handle = None
-                raise OSError("the driver refused to add a display")
-            self._index = index
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._keep_alive, name="parsec-vdd", daemon=True)
-        self._thread.start()
+        """One worker per monitor. Never transfer its handle while Windows owns an I/O buffer."""
+        if self._stop.is_set():
+            raise OSError("the previous virtual display is closing")
+        if self._worker.ident is None:
+            self._worker.start()
+        if not self._ready.wait(PLUG_TIMEOUT):
+            self._stop.set()
+            raise OSError("timed out waiting for the virtual display")
+        if self._error:
+            raise self._error
+        index = self._index
+        if index is None or self._stop.is_set():
+            raise OSError("the virtual display was closed during startup")
         return index
 
-    def _keep_alive(self) -> None:
-        while not self._stop.wait(PING_INTERVAL):
-            # The GUI can be blocked inside Windows while this thread still runs.
-            # Do not keep feeding the driver's watchdog on behalf of a hung GUI.
-            if self.keep_display is not None and not self.keep_display():
-                self.close()
+    def _run(self) -> None:
+        handle = None
+        try:
+            handle = self._open()
+            if self._stop.is_set():
                 return
-            with self._lock:
-                if self._handle is None:
-                    return
+            index = self._ioctl(handle, IOCTL_ADD)
+            if index > 0xFFFF:
+                raise OSError("the driver refused to add a display")
+            self._index = index
+            if self._stop.is_set():
+                return
+            self._ioctl(handle, IOCTL_UPDATE)
+            self.last_ping = time.monotonic()
+            if self.keep_display:
+                threading.Thread(target=self._watch, name="parsec-watch", daemon=True).start()
+            self._ready.set()
+            while not self._stop.wait(PING_INTERVAL):
                 try:
-                    self._ioctl(self._handle, IOCTL_UPDATE)
+                    self._ioctl(handle, IOCTL_UPDATE)
+                    self.last_ping = time.monotonic()
                     self.failures = 0
                 except OSError as exc:
                     self.failures += 1
-                    if self.failures in (1, 50):
+                    if self.failures == 1:
                         log.warning("the virtual display driver did not take a ping: %s", exc)
+        except OSError as exc:
+            self._error = exc
+        finally:
+            self._stop.set()
+            try:
+                if handle is not None:
+                    if self._index is not None:
+                        try:
+                            self._ioctl(handle, IOCTL_REMOVE, remove_payload(self._index))
+                            self._ioctl(handle, IOCTL_UPDATE)
+                        except OSError as exc:
+                            log.warning("could not unplug the virtual display: %s", exc)
+                    self._close(handle)
+            finally:
+                self._index = None
+                self._ready.set()
 
-    def close(self) -> None:
+    def _watch(self) -> None:
+        # This thread must never make a driver call, even on shutdown.
+        while not self._stop.wait(0.2):
+            try:
+                if self.keep_display is not None and self.keep_display():
+                    continue
+            except Exception:
+                log.exception("virtual display watchdog failed")
+            self._stop.set()
+            return
+
+    def close(self) -> bool:
+        """Request release. False means the worker still owns the device."""
         self._stop.set()
-        thread = self._thread
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(timeout=2)
-        self._thread = None
-        with self._lock:
-            if self._handle is not None:
-                if self._index is not None:
-                    try:
-                        self._ioctl(self._handle, IOCTL_REMOVE, remove_payload(self._index))
-                        self._ioctl(self._handle, IOCTL_UPDATE)
-                    except OSError as exc:
-                        log.warning("could not unplug the virtual display (it goes away by itself): %s", exc)
-                self._close(self._handle)
-            self._handle = None
-            self._index = None
+        if self._worker.ident is not None:
+            self._worker.join(timeout=CLOSE_TIMEOUT)
+        return not self._worker.is_alive()
 
 
 # ---- installing the driver -------------------------------------------------------------------------

@@ -405,6 +405,12 @@ class MainWindow(ctk.CTk):
         self._update_state()
         self._update_package = None
         self.service.ui_heartbeat = time.monotonic()
+        if sys.platform == "win32":
+            from . import winapi
+            try:
+                self._end_session_hook = winapi.watch_end_session(self.winfo_id(), self.service.end_windows_session)
+            except OSError:
+                log.warning("Windows logoff notifications unavailable", exc_info=True)
         self.service.start()
         threading.Thread(target=update.check_windows, args=(__version__, settings, self._update_ready),
                          name="update-check", daemon=True).start()
