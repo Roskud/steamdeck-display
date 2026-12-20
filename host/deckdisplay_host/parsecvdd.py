@@ -394,9 +394,11 @@ class IsolatedDisplay(VirtualDisplay):
         proc.stdin.write(command)
         proc.stdin.flush()
         answer = proc.stdout.readline(16)
-        if not answer.endswith(b"\n") or not answer[:-1].isdigit():
+        # Accept both a binary LF and a Windows text-mode CRLF.
+        digits = answer[:-2] if answer.endswith(b"\r\n") else answer[:-1]
+        if not answer.endswith(b"\n") or not digits.isdigit():
             raise OSError("virtual display helper failed on %s" % command.decode())
-        return int(answer)
+        return int(digits)
 
     @staticmethod
     def _finish(proc) -> None:

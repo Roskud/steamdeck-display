@@ -1062,3 +1062,17 @@ time.sleep(60)
         if vd.process is not None:
             vd.process.kill()
             vd.process.wait()
+
+
+@pytest.mark.parametrize("reply", [b"17\n", b"17\r\n", b"-1\n", b"1", b"", b" 1\n"])
+def test_worker_replies_accept_only_complete_numeric_lines(reply):
+    import io
+    from types import SimpleNamespace
+    from deckdisplay_host import parsecvdd as pv
+
+    proc = SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(reply))
+    if reply.startswith(b"17"):
+        assert pv.IsolatedDisplay._request(proc, pv.IOCTL_ADD) == 17
+    else:
+        with pytest.raises(OSError):
+            pv.IsolatedDisplay._request(proc, pv.IOCTL_ADD)
