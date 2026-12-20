@@ -722,7 +722,7 @@ class HostService:
             except (TypeError, ValueError):
                 latency = -1
             self._history.append((int(time.time()), round(data["fps"], 1), round(data["mbit"], 2),
-                                  round(data["rtt_ms"], 1), round(100 * data["blocked"]), latency))
+                                  round(data["rtt_ms"], 1), round(100 * data["blocked"], 1), latency))
         elif event == "ended":
             reason, detail = data["reason"], data.get("detail") or ""
             text = tr("end_" + reason)

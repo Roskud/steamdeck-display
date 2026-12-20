@@ -1185,6 +1185,10 @@ def test_periodic_log_retains_short_latency_spikes_without_client_text(tmp_path)
     line = host._stream_text()
     assert "PRIVATE" not in line and "91.2" not in line
     assert "video ? ms, decode ? ms" in line and "peak video ? ms" in line
+    for _ in range(60):
+        host._session_event("stats", dict(fps=60, mbit=20, blocked=0.003, rtt_ms=2, client={}))
+    line = host._stream_text()
+    assert "send busy 0.3 %" in line and "peak send busy 0.3 %" in line
     host.state = "idle"
     assert not host._stream_text()
 
