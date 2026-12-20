@@ -20,6 +20,18 @@ int main(void) {
     const int size = DD_HEADER_SIZE + DD_INPUT_EVENT_SIZE;
     input(&n, DD_IN_KEY, 0, 1, 42); /* still waiting for the new host */
     assert(!n.tx_len && read(pair[1], buf, sizeof(buf)) < 0 && errno == EAGAIN);
+    /* A silent host must not provoke a restart storm. */
+    uint64_t now = 1000;
+    for (int attempt = 0; attempt < 6; attempt++) {
+        request_keyframe(&n, now);
+        assert(n.tx_len == DD_HEADER_SIZE && n.tx[4] == DD_MSG_REQUEST_IDR);
+        assert(n.next_idr_us - now == (IDR_REQUEST_INTERVAL_US << (attempt < 3 ? attempt : 3)));
+        request_keyframe(&n, n.next_idr_us - 1);
+        assert(n.tx_len == DD_HEADER_SIZE);
+        conn_flush(&n);
+        assert(read(pair[1], buf, sizeof(buf)) == DD_HEADER_SIZE);
+        now = n.next_idr_us;
+    }
     n.input_ready = true;
     input(&n, DD_IN_MOUSE_ABS, 0, 0, 9);
     assert(n.tx_len == 0 && read(pair[1], buf, sizeof(buf)) == size);

@@ -53,7 +53,9 @@ struct Net {
 
     bool hello_done;
     bool need_keyframe;
-    uint64_t connected_us, last_rx_us, last_idr_request_us;
+    uint64_t connected_us, last_rx_us, next_idr_us;
+    bool idr_pending;
+    unsigned idr_backoff;
 };
 
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
@@ -262,14 +264,21 @@ static void conn_close(Net *n, const char *why, const char *bye_reason) {
     app_wake(a);
 }
 
-static void request_keyframe(Net *n) {
-    uint64_t now = now_us();
-    if (now - n->last_idr_request_us < IDR_REQUEST_INTERVAL_US) {
+/* A peer can ignore a request sent during startup. Retry even on a static
+ * desktop, where only pings may follow a broken first picture. Never create
+ * a tight loop of encoder restarts if the decoder keeps rejecting keyframes. */
+static void request_keyframe(Net *n, uint64_t now) {
+    n->idr_pending = true;
+    if (now < n->next_idr_us) {
         return;
     }
-    n->last_idr_request_us = now;
-    LOGW("decoder needs a keyframe, asking the host to restart the stream");
-    tx_append(n, DD_MSG_REQUEST_IDR, 0, NULL, 0);
+    n->next_idr_us = now + (IDR_REQUEST_INTERVAL_US << n->idr_backoff);
+    if (tx_append(n, DD_MSG_REQUEST_IDR, 0, NULL, 0)) {
+        LOGW("decoder needs a keyframe, asking the host to restart the stream");
+        if (n->idr_backoff < 3) {
+            n->idr_backoff++;
+        }
+    }
 }
 
 static void handle_hello(Net *n, const uint8_t *p, size_t len) {
@@ -334,6 +343,7 @@ static void handle_video_config(Net *n, const uint8_t *p, size_t len) {
 
     bool ok = codec == DD_CODEC_H264 && video_configure(n->video, width, height, extra, (int)extra_len) == 0;
     n->need_keyframe = true;
+    n->idr_pending = false; /* let the new stream deliver its first picture */
     LOGI("stream: %dx%d @ %d fps, %u kbit/s, encoder %s%s", width, height, fps, bitrate, name,
          ok ? "" : " (unsupported)");
 
@@ -361,15 +371,30 @@ static void handle_video_frame(Net *n, const uint8_t *p, size_t len, int flags, 
 
     if (n->need_keyframe && !key) {
         dropped = true;
+        request_keyframe(n, now_us());
     } else {
         uint64_t t0 = now_us();
+        uint64_t decoded = n->video->frames_out;
         int r = video_decode(n->video, p + DD_VIDEO_FRAME_FIXED, (int)(len - DD_VIDEO_FRAME_FIXED), key, !stale, &out);
         spent = now_us() - t0;
         if (r < 0) {
             n->need_keyframe = true;
-            request_keyframe(n);
+            dropped = true;
+            request_keyframe(n, now_us());
         } else {
             n->need_keyframe = false;
+            if (n->video->frames_out != decoded) {
+                n->idr_pending = false;
+                n->idr_backoff = 0;
+            } else if (!n->idr_pending) {
+                /* A decoder can accept a packet without producing a frame.
+                 * Give ordinary decoder delay time to clear on its own. */
+                n->idr_pending = true;
+                uint64_t grace = now_us() + IDR_REQUEST_INTERVAL_US;
+                if (grace > n->next_idr_us) {
+                    n->next_idr_us = grace;
+                }
+            }
         }
         if (out && out->format != AV_PIX_FMT_NV12 && out->format != AV_PIX_FMT_YUV420P &&
             out->format != AV_PIX_FMT_YUVJ420P) {
@@ -442,6 +467,9 @@ static void handle_status(Net *n, const uint8_t *p, size_t len) {
     char state[24] = "", text[256] = "";
     util_kv_get((const char *)p, len, "state", state, sizeof(state));
     util_kv_get((const char *)p, len, "text", text, sizeof(text));
+    if (strcmp(state, "streaming") != 0) {
+        n->idr_pending = false; /* no requests while capture is stopped */
+    }
     SDL_LockMutex(a->lock);
     snprintf(a->status_state, sizeof(a->status_state), "%s", state);
     snprintf(a->status_text, sizeof(a->status_text), "%s", text);
@@ -638,7 +666,9 @@ static void accept_host(Net *n) {
     n->hello_done = false;
     n->need_keyframe = true;
     n->connected_us = n->last_rx_us = now_us();
-    n->last_idr_request_us = 0;
+    n->next_idr_us = 0;
+    n->idr_pending = false;
+    n->idr_backoff = 0;
     LOGI("incoming connection from %s", ip);
 
     SDL_LockMutex(n->app->lock);
@@ -728,6 +758,9 @@ static int net_thread(void *arg) {
             } else if (now - n->last_rx_us > IDLE_TIMEOUT_US) {
                 conn_close(n, "timed out", NULL);
             } else {
+                if (n->idr_pending && now >= n->next_idr_us) {
+                    request_keyframe(n, now);
+                }
                 conn_flush(n);
             }
         }

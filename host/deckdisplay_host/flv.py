@@ -41,18 +41,31 @@ class VideoFrame:
 
 def avcc_to_annexb(data: Union[bytes, bytearray, memoryview], nal_length_size: int = 4) -> bytes:
     """Rewrites length-prefixed NAL units as start-code-prefixed ones."""
-    view = memoryview(data)
-    out = bytearray()
+    return _annexb(memoryview(data), nal_length_size, owned=False)
+
+
+def _annexb(view: memoryview, nal_length_size: int, *, owned: bool) -> bytes:
+    if not 1 <= nal_length_size <= 4:
+        raise FlvError("invalid NAL length field size")
+    # FFmpeg normally writes four-byte lengths. Replace them in the private
+    # FLV buffer just before consumption. Public callers keep their input intact.
+    in_place = owned and nal_length_size == len(START_CODE) and not view.readonly
+    out = None if in_place else bytearray()
     pos, end = 0, len(view)
-    while pos + nal_length_size <= end:
+    while pos < end:
+        if end - pos < nal_length_size:
+            raise FlvError("truncated NAL length")
         length = int.from_bytes(view[pos:pos + nal_length_size], "big")
         pos += nal_length_size
         if length <= 0 or pos + length > end:
             raise FlvError("corrupt NAL unit length %d at offset %d of %d" % (length, pos, end))
-        out += START_CODE
-        out += view[pos:pos + length]
+        if out is None:
+            view[pos - nal_length_size:pos] = START_CODE
+        else:
+            out += START_CODE
+            out += view[pos:pos + length]
         pos += length
-    return bytes(out)
+    return bytes(view if out is None else out)
 
 
 def parse_avc_config(record: Union[bytes, memoryview]) -> "tuple[VideoConfig, int]":
@@ -132,7 +145,7 @@ class FlvDemuxer:
                 return self.config
             if packet_type != AVC_NALU or len(payload) == 0:
                 return None
-            data = avcc_to_annexb(payload, self._nal_length_size)
+            data = _annexb(payload, self._nal_length_size, owned=True)
             keyframe = frame_type == FRAME_KEY
             if keyframe and self._repeat_config and self.config is not None:
                 data = self.config.extradata + data

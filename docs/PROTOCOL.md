@@ -103,8 +103,11 @@ is what lets a restarted host reconnect at once).
 The stream has no B-frames and each frame is sent the moment it is encoded. The client
 decodes every frame (they depend on each other) but shows only the newest one it has: if
 more frames are already waiting in the socket, the older ones are decoded without being
-displayed. After a decoding error it sends REQUEST_IDR, at most once per 1.5 seconds; the
-host answers by restarting the encoder, which begins with a keyframe.
+displayed. After a decoding error it sends REQUEST_IDR. The host accepts a request as
+soon as it has sent the first frame and restarts the encoder with a keyframe. The host
+limits accepted requests to one per 1.5 seconds. The client retries an unanswered
+request after 1.5, 3, 6 and then 12 seconds, stopping on successful decode or stream
+reconfiguration. A new failure before successful decode retains the backoff.
 
 ### Clock and latency
 
@@ -112,7 +115,9 @@ Once a second the host sends **PING**: `u32 seq`, `u32 rtt_us` (the round trip i
 last), `u64 host_time_us`, `i64 clock_offset_us` (client clock minus host clock, as the host
 currently estimates it). The client answers with **PONG**: `u32 seq`, `u32 reserved`,
 `u64 host_time_us` (echoed), `u64 client_time_us`. From the offset and the time stamp in
-each VIDEO_FRAME the client computes the encode-to-display delay shown in its statistics.
+each VIDEO_FRAME the client estimates time from the host send timestamp to texture
+upload. It uses the offset from the shortest of the last ten round trips, while the
+displayed RTT is the most recent round trip.
 
 ### Input
 

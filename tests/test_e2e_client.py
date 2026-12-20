@@ -228,3 +228,57 @@ def test_usb_link_state_reaches_the_waiting_screen(client_screen, tmp_path):
     finally:
         proc.terminate()
         proc.wait(timeout=10)
+
+
+def test_client_recovers_after_bad_keyframe_and_unanswered_request(client_screen, tmp_path, ffmpeg_info):
+    """Feed the shipping client a damaged first frame and ignore its first recovery request."""
+    import socket
+    from deckdisplay_host import protocol as P
+    from deckdisplay_host.flv import FlvDemuxer, VideoConfig, VideoFrame
+
+    flv = subprocess.check_output([ffmpeg_info.path, "-loglevel", "error", "-f", "lavfi", "-i",
+                                   "color=c=red:size=320x200:rate=30", "-frames:v", "1", "-c:v",
+                                   "libx264", "-tune", "zerolatency", "-pix_fmt", "yuv420p",
+                                   "-f", "flv", "pipe:1"], timeout=15)
+    items = FlvDemuxer().feed(flv)
+    cfg = next(i for i in items if isinstance(i, VideoConfig))
+    picture = next(i for i in items if isinstance(i, VideoFrame) and i.keyframe)
+    config = P.pack_video_config(320, 200, 30, 2000, cfg.extradata, "x264")
+    shot = tmp_path / "recovered.bmp"
+    proc = start_client(client_screen.display, tmp_path, "--screenshot", str(shot), "--screenshot-after", "2")
+    reader = P.MessageReader()
+    try:
+        with socket.create_connection(("127.0.0.1", PORT), timeout=5) as conn:
+            conn.settimeout(0.25)
+            conn.sendall(P.pack_message(P.MSG_HELLO, P.pack_kv({"proto": P.PROTO_VERSION, "role": "host"}))
+                         + config + P.pack_video_frame(0, 0, 1, b"broken frame", True))
+            requests = []
+
+            def collect(seconds, count):
+                end = time.monotonic() + seconds
+                while time.monotonic() < end and len(requests) < count:
+                    try:
+                        data = conn.recv(4096)
+                    except socket.timeout:
+                        continue
+                    assert data, (tmp_path / "client.log").read_text()
+                    for kind, _, _payload in reader.feed(data):
+                        if kind == P.MSG_REQUEST_IDR:
+                            requests.append(time.monotonic())
+
+            collect(5, 2)
+            assert len(requests) == 2, (tmp_path / "client.log").read_text()
+            assert requests[1] - requests[0] >= 1.3, "the client flooded the host with restart requests"
+            conn.sendall(config + P.pack_video_frame(0, 0, 2, picture.data, True))
+            collect(3.5, 3)
+            assert len(requests) == 2, "recovery requests continued after a good frame"
+            conn.sendall(P.pack_video_frame(1, 33, 3, picture.data, True))
+            code, result, log = finish_client(proc, tmp_path)
+            assert code == 0 and int(result["rendered"]) >= 2, log
+            width, height, pixel = read_bmp(shot)
+            r, g, b = pixel(width // 2, height // 2)
+            assert r > 215 and g < 30 and b < 30
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)

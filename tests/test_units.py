@@ -1273,3 +1273,40 @@ def test_worker_replies_accept_only_complete_numeric_lines(reply):
     else:
         with pytest.raises(OSError):
             pv.IsolatedDisplay._request(proc, pv.IOCTL_ADD)
+
+
+def test_video_packet_uses_one_large_output_buffer_and_preserves_wire_format():
+    import tracemalloc
+    payload = b"x" * (1024 * 1024)
+    if not tracemalloc.is_tracing():
+        tracemalloc.start()
+        try:
+            packed = P.pack_video_frame(0x100000003, 0x100000004, 5678, payload, True)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert peak < len(payload) + 128 * 1024, "packet builder copied the whole frame twice"
+    else:
+        packed = P.pack_video_frame(3, 4, 5678, payload, True)
+    assert packed == P.pack_message(P.MSG_VIDEO_FRAME, P.VIDEO_FRAME.pack(3, 4, 5678) + payload, P.FLAG_KEYFRAME)
+    with pytest.raises(P.ProtocolError):
+        P.pack_video_frame(1, 2, 3, bytes(P.MAX_PAYLOAD + 1 - P.VIDEO_FRAME.size), False)
+
+
+def test_demuxer_rewrites_only_its_private_buffer():
+    payload = bytearray(b"\x00\x00\x00\x03abc\x00\x00\x00\x02de")
+    wanted = b"\x00\x00\x00\x01abc\x00\x00\x00\x01de"
+    assert avcc_to_annexb(payload) == wanted
+    assert payload[:4] == b"\x00\x00\x00\x03"
+    demux = FlvDemuxer()
+    body = b"\x17\x01\x00\x00\x00" + payload
+    tag = b"\x09" + len(body).to_bytes(3, "big") + bytes(7) + body + bytes(4)
+    stream = bytearray(b"FLV\x01\x01\x00\x00\x00\x09" + bytes(4) + tag + tag)
+    before = bytes(stream)
+    frames = demux.feed(stream[:30]) + demux.feed(stream[30:])
+    assert stream == before
+    assert [f.data for f in frames] == [wanted, wanted]
+    assert avcc_to_annexb(b"\x03abc\x02de", 1) == wanted
+    assert avcc_to_annexb(b"\x00\x03abc\x00\x02de", 2) == wanted
+    with pytest.raises(FlvError):
+        avcc_to_annexb(payload + b"\x00")

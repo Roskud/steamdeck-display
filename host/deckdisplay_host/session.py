@@ -137,6 +137,7 @@ class StreamSession:
         self._encoder: Optional[EncoderProcess] = None
         self.supervisor_tick: Optional[float] = None
         self._encoder_started = 0.0
+        self._next_idr = 0.0
         self._bitrate = config.bitrate
         self._frame_index = 0
         self._sent_frames = 0
@@ -416,12 +417,18 @@ class StreamSession:
                 self._rtt_samples.append((rtt, client_time - (host_time + rtt // 2)))
                 del self._rtt_samples[:-10]
                 # The quickest of the recent round trips gives the best clock offset estimate.
-                self._rtt_us, self._offset_us = min(self._rtt_samples)
+                _, self._offset_us = min(self._rtt_samples)
+                # The UI and peak history need the actual latest measurement.
+                self._rtt_us = rtt
         elif msg_type == P.MSG_STATS:
             self._client_stats = P.parse_kv(payload)
         elif msg_type == P.MSG_REQUEST_IDR:
-            if time.monotonic() - self._encoder_started > 1.5:
-                self._restart = self._restart or "keyframe"
+            # The first keyframe itself may have failed. Rate-limit repeated
+            # requests relative to the last accepted one, not encoder startup.
+            now = time.monotonic()
+            if self._frame_index and not self._restart and now >= self._next_idr:
+                self._next_idr = now + 1.5
+                self._restart = "keyframe"
                 self._wake.set()
         elif msg_type == P.MSG_BYE:
             self._end(self._bye_reason(payload), payload.decode("utf-8", "replace"))

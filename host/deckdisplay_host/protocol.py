@@ -86,7 +86,12 @@ def pack_video_config(width: int, height: int, fps: int, bitrate_kbps: int, extr
 
 def pack_video_frame(index: int, pts_ms: int, host_time_us: int, data: bytes, keyframe: bool) -> bytes:
     header = VIDEO_FRAME.pack(index & 0xFFFFFFFF, pts_ms & 0xFFFFFFFF, host_time_us)
-    return pack_message(MSG_VIDEO_FRAME, header + data, FLAG_KEYFRAME if keyframe else 0)
+    # Allocate the contiguous wire packet once, even for a large IDR frame.
+    size = len(header) + len(data)
+    if size > MAX_PAYLOAD:
+        raise ProtocolError("payload too large: %d bytes" % size)
+    envelope = HEADER.pack(size, MSG_VIDEO_FRAME, FLAG_KEYFRAME if keyframe else 0, 0)
+    return b"".join((envelope, header, data))
 
 
 def pack_ping(seq: int, rtt_us: int, host_time_us: int, clock_offset_us: int) -> bytes:

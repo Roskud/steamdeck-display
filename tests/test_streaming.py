@@ -153,8 +153,8 @@ def test_ping_reports_round_trip_and_clock_offset(ffmpeg_info):
 
 def test_keyframe_request_restarts_the_stream(ffmpeg_info):
     with FakeClient() as client, SessionRunner(client, ffmpeg_info) as run:
-        assert client.wait_frames(20)
-        time.sleep(1.6)  # requests right after a start are ignored: that stream begins with a keyframe anyway
+        assert client.wait_frames(1)  # A damaged first keyframe needs immediate recovery.
+        assert run.events.wait("streaming", 5)
         before = len(client.configs)
         client.send(P.MSG_REQUEST_IDR)
         assert client.wait_for(lambda: len(client.configs) > before, 20), "no new stream after the keyframe request"
@@ -163,7 +163,8 @@ def test_keyframe_request_restarts_the_stream(ffmpeg_info):
         assert client.frames[first][0], "the restarted stream must begin with a keyframe"
         assert client.frames[first][1] == 0, "frame numbering restarts with the stream"
         assert any(s.get("state") == "starting" for s in client.statuses)
-        assert run.events.names().count("streaming") >= 2
+        assert run.events.wait("streaming", 5, count=2)
+        assert client.connections == 1
 
 
 def test_client_goodbyes_end_the_session_with_the_right_reason(ffmpeg_info):
@@ -705,3 +706,34 @@ def test_deck_leaving_during_setup_cancels_monitor_changes(ffmpeg_info, tmp_path
         finally:
             resume.set()
             svc.shutdown()
+
+
+def test_first_recovery_request_is_immediate_and_repeats_are_limited(monkeypatch):
+    from deckdisplay_host import session as module
+    session = StreamSession("127.0.0.1", 1, SessionConfig(), None, lambda: None, [], RecordingInjector, Events())
+    now = [100.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+    session._encoder_started = now[0]
+    session._handle(P.MSG_REQUEST_IDR, b"")
+    assert session._restart is None
+    session._frame_index = 1
+    session._handle(P.MSG_REQUEST_IDR, b"")
+    assert session._restart == "keyframe"
+    session._restart = None
+    now[0] += 0.1
+    session._handle(P.MSG_REQUEST_IDR, b"")
+    assert session._restart is None
+    now[0] += 1.5
+    session._handle(P.MSG_REQUEST_IDR, b"")
+    assert session._restart == "keyframe"
+
+
+def test_latency_spike_is_reported_without_moving_the_clock(monkeypatch):
+    from deckdisplay_host import session as module
+    session = StreamSession("127.0.0.1", 1, SessionConfig(), None, lambda: None, [], RecordingInjector, Events())
+    monkeypatch.setattr(module, "clock_us", lambda: 1_000_000)
+    session._handle(P.MSG_PONG, P.PONG.pack(1, 0, 999_000, 999_750))
+    assert session._offset_us == 250
+    session._handle(P.MSG_PONG, P.PONG.pack(2, 0, 920_000, 990_000))
+    assert session._rtt_us == 80_000
+    assert session._offset_us == 250

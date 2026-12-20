@@ -103,7 +103,7 @@ static int open_decoder(Video *v) {
         return -1;
     }
     v->ctx = ctx;
-    v->errors = 0;
+    /* A new config is not evidence that the hardware decoded a frame. */
     v->packets_in = v->frames_out = 0;
     return 0;
 }
@@ -151,8 +151,19 @@ int video_decode(Video *v, const uint8_t *data, int size, bool keyframe, bool wa
     }
 
     int ret = avcodec_send_packet(v->ctx, v->pkt);
+    if (ret == AVERROR(EAGAIN)) {
+        /* This packet was not consumed. Drain older pictures without a GPU
+         * readback, then submit the exact same reference once more. */
+        while ((ret = avcodec_receive_frame(v->ctx, v->frame)) >= 0) {
+            v->frames_out++;
+            av_frame_unref(v->frame);
+        }
+        if (ret == AVERROR(EAGAIN)) {
+            ret = avcodec_send_packet(v->ctx, v->pkt);
+        }
+    }
     av_packet_unref(v->pkt);
-    if (ret < 0 && ret != AVERROR(EAGAIN)) {
+    if (ret < 0) {
         if (++v->errors >= 3) {
             fall_back_to_software(v);
         }
@@ -161,7 +172,7 @@ int video_decode(Video *v, const uint8_t *data, int size, bool keyframe, bool wa
 
     v->packets_in++;
     int result = 0;
-    while (avcodec_receive_frame(v->ctx, v->frame) >= 0) {
+    while ((ret = avcodec_receive_frame(v->ctx, v->frame)) >= 0) {
         bool hw = v->frame->format == AV_PIX_FMT_VAAPI;
         v->hw_in_use = hw;
         v->errors = 0;
@@ -191,6 +202,13 @@ int video_decode(Video *v, const uint8_t *data, int size, bool keyframe, bool wa
             result = 1;
         }
         av_frame_unref(v->frame);
+    }
+    if (ret != AVERROR(EAGAIN)) {
+        av_frame_free(out);
+        if (++v->errors >= 3) {
+            fall_back_to_software(v);
+        }
+        return -1;
     }
     return result;
 }
