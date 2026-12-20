@@ -133,7 +133,10 @@ def test_test_pattern_is_shown_with_correct_colours_and_touch_comes_back(client_
     # (limited vs full) would shift these well beyond the tolerance.
     bars = {100: (255, 0, 0), 320: (0, 255, 0), 530: (255, 255, 0), 750: (0, 0, 255), 960: (255, 0, 255), 1170: (0, 255, 255)}
     for x, expected in bars.items():
-        assert close_to(pixel(x, 300), expected), "bar at x=%d is %s, expected %s" % (x, pixel(x, 300), expected)
+        # testsrc2 moves shapes over the bars. A single pixel can be orange
+        # on an otherwise cyan bar, depending on which frame SDL presents.
+        samples = [pixel(x, y) for y in range(200, 441, 40)]
+        assert sum(close_to(rgb, expected) for rgb in samples) >= 5, (x, samples, expected)
     # the statistics overlay darkens the top-left corner
     assert sum(pixel(30, 70)) < sum(pixel(30, 300)) - 100
 
