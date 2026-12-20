@@ -534,3 +534,73 @@ def test_stalled_gdi_restarts_without_reconnecting(ffmpeg_info, monkeypatch):
         assert client.wait_frames(5, 15), run.events.names()
         assert run.events.names().count("capture_restart") == 1
         assert run.events.names().count("connected") == 1
+
+
+@pytest.mark.parametrize("initial_frames", [0, 1])
+def test_repeated_virtual_gdi_stall_stops_instead_of_looping(ffmpeg_info, monkeypatch, initial_frames):
+    from deckdisplay_host import session as module
+    from deckdisplay_host.encoder import EncoderProcess
+
+    class Stuck(EncoderProcess):
+        def start(self):
+            self.pipeline.capture = "gdigrab"
+            self.frames = initial_frames
+
+        @property
+        def alive(self):
+            return True
+
+    monkeypatch.setattr(module, "EncoderProcess", Stuck)
+    monkeypatch.setattr(module, "FIRST_FRAME_TIMEOUT", 0.1)
+    monkeypatch.setattr(module, "GDI_STALL_TIMEOUT", 0.1)
+    screen = make_test_display()
+    screen.virtual = True
+    with FakeClient() as client, SessionRunner(client, ffmpeg_info, display=screen) as run:
+        assert run.join(3) == "capture_stalled"
+        assert run.events.names().count("starting") == 2
+
+
+def test_blocked_supervisor_stops_encoder_while_gui_responds(ffmpeg_info, tmp_path, monkeypatch):
+    from deckdisplay_host import parsecvdd as pv
+    from test_units import _FakeDriver
+
+    settings = Settings(str(tmp_path / "s.json"))
+    settings.set("auto_connect", False)
+    events = Events()
+    svc = HostService(settings, events, RecordingInjector)
+    svc._scanner.paused = True
+    driver = _FakeDriver()
+    vd = pv.VirtualDisplay(driver.open, driver.ioctl, driver.close)
+    svc.make_virtual_display = lambda: vd
+    svc.virtual_display_available = lambda: True
+    screen = make_test_display()
+    screen.virtual = True
+    blocked, resume = threading.Event(), threading.Event()
+
+    def displays(refresh=False):
+        if svc.state == "streaming":
+            blocked.set()
+            resume.wait(12)
+        return [screen] if vd.plugged else []
+
+    monkeypatch.setattr(svc, "displays", displays)
+    monkeypatch.setattr(svc, "_init_ffmpeg", lambda: setattr(svc, "ffmpeg", ffmpeg_info))
+    with FakeClient() as client:
+        svc.start()
+        try:
+            svc.request_start("127.0.0.1:%s" % client.port)
+            assert client.wait_frames(5, 6)
+            assert blocked.wait(5)
+            svc.ui_heartbeat = time.monotonic()
+            svc.session.supervisor_tick = time.monotonic() - 15
+            assert events.wait("capture_stalled", 2)
+            assert not svc.wants_stream
+            encoder = svc.session._encoder
+            deadline = time.monotonic() + 2
+            while (encoder.returncode is None or vd.plugged) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert encoder.returncode is not None
+            assert not vd.plugged
+        finally:
+            resume.set()
+            svc.shutdown()

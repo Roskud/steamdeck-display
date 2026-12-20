@@ -731,7 +731,7 @@ class MainWindow(ctk.CTk):
         self.service.display_changed()
 
     def _refresh_displays(self, force: bool = False) -> None:
-        displays = self.service.displays(refresh=True)
+        displays = self.service.displays(refresh=True) if force else self.service.display_snapshot()
         signature = [(d.key(), d.width, d.height, d.refresh, d.primary) for d in displays]
         if not force and signature == getattr(self, "_display_signature", None):
             return
@@ -958,9 +958,9 @@ class MainWindow(ctk.CTk):
         self.after(3000, self._periodic)
 
     def _handle(self, name: str, data: dict) -> None:
-        if name == "ui_stalled":
+        if name in ("ui_stalled", "capture_stalled"):
             self.auto_switch.deselect()
-            self._append_log(tr("ui_stalled"), "warn")
+            self._append_log(tr(name), "warn")
             self._update_state()
         elif name == "update_ready":
             self._update_package = data["package"]

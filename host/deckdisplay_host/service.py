@@ -23,7 +23,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 from . import discovery
 from . import protocol as P
 from .discovery import LINK_MODES, Device, Scanner, is_usb_address, link_allowed, parse_address
-from .displays import Display, choose_display, gpu_vendors, list_displays, test_display
+from .displays import VENDOR_AMD, Display, choose_display, gpu_vendors, list_displays, test_display
 from .encoder import FFmpegInfo, find_ffmpeg, probe_ffmpeg
 from .i18n import tr
 from .inputs import InputInjector, create_injector
@@ -81,6 +81,7 @@ class HostService:
         self._vd: Optional[parsecvdd.VirtualDisplay] = None
         self._vd_idle_since: Optional[float] = None
         self._vd_next_try = 0.0
+        self._vd_device = ""
         self.make_virtual_display: Callable[[], parsecvdd.VirtualDisplay] = parsecvdd.VirtualDisplay
         self.virtual_display_available: Callable[[], bool] = parsecvdd.available
         self.monitor = ResourceMonitor(self._encoder_pid, self._stream_text, self._encoder_outgrew,
@@ -170,14 +171,32 @@ class HostService:
     def displays(self, refresh: bool = False) -> List[Display]:
         now = time.monotonic()
         if refresh or now - self._displays_at > 1.5:
-            self._displays = list_displays()
+            capture, encoder = self.settings["capture"], self.settings["encoder"]
+            software = (capture, encoder) == ("gdigrab", "x264") or (
+                self._vd is not None and not self.settings["display"] and VENDOR_AMD in self.vendors
+                and capture in ("auto", "gdigrab") and encoder in ("auto", "x264"))
+            self._displays = list_displays(include_dxgi=not software)
             self._displays_at = now
+        return self._displays
+
+    def display_snapshot(self) -> List[Display]:
+        """During streaming only the supervisor polls the graphics stack."""
+        if self.session is None and self._vd is None:
+            return self.displays()
         return self._displays
 
     def current_display(self) -> Optional[Display]:
         if self.display_override is not None:
             return self.display_override
-        return choose_display(self.displays(), self.settings["display"])
+        screens = self.displays()
+        saved = self.settings["display"]
+        if self._vd is not None:
+            managed = next((d for d in screens if d.virtual and d.device == self._vd_device), None)
+            if managed is None or not self._vd.plugged:
+                self._safety_stop("virtual monitor disappeared")
+                return None
+            return next((d for d in screens if saved and d.key() == saved), managed)
+        return choose_display(screens, saved)
 
     # ---- internals ----------------------------------------------------------------------------
     def _emit(self, event: str, **data) -> None:
@@ -362,16 +381,28 @@ class HostService:
 
     # ---- the virtual display -----------------------------------------------------------------------
     def _keep_display(self) -> bool:
+        now = time.monotonic()
         tick = self.ui_heartbeat
-        if tick is None or time.monotonic() - tick < 10:
-            return True
+        session, vd = self.session, self._vd
+        if tick is not None and now - tick >= 10:
+            return self._safety_stop("GUI unresponsive for 10 s", "ui_stalled")
+        supervisor = session.supervisor_tick if session else None
+        if supervisor is not None and now - supervisor >= 10:
+            return self._safety_stop("capture supervisor unresponsive for 10 s")
+        if vd is not None and vd.failures >= 3:
+            return self._safety_stop("driver missed three consecutive pings")
+        return True
+
+    def _safety_stop(self, reason: str, event: str = "capture_stalled") -> bool:
+        session = self.session
         self.request_stop()
-        log.error("GUI unresponsive for 10 s; releasing virtual display. Pipeline %s, stats %s",
-                  self._stream_label, self._stream_stats)
+        if session is not None:
+            session.abort_capture()
+        log.error("%s. Stopping capture. Pipeline %s, stats %s", reason, self._stream_label, self._stream_stats)
         flush_logs()
         if not self.settings.readonly:
             self.settings.set("auto_connect", False)
-        self._emit("ui_stalled")
+        self._emit(event)
         return False
 
     def _plug_virtual_display(self) -> None:
@@ -380,7 +411,10 @@ class HostService:
         if self._vd is not None and self._vd.plugged:
             return
         if (self.display_override is not None or not self.settings["virtual_display"]
-                or time.monotonic() < self._vd_next_try or not self.virtual_display_available()):
+                or not self.virtual_display_available()):
+            return
+        if time.monotonic() < self._vd_next_try:
+            self._safety_stop("driver cooldown")
             return
         before = {d.device for d in self.displays(refresh=True)}
         vd = self.make_virtual_display()
@@ -394,6 +428,7 @@ class HostService:
                 self.settings.set("virtual_session_open", False)
             self._vd_next_try = time.monotonic() + VD_RETRY
             self._log(tr("log_vd_failed") % exc, "warn")
+            self._safety_stop("driver refused virtual monitor")
             return
         self._vd = vd
         display = None
@@ -404,9 +439,9 @@ class HostService:
                 break
             time.sleep(0.2)
         if display is None:
-            self._log(tr("log_vd_plugged") % ("?", "?"))
-            self.display_changed()
+            self._safety_stop("virtual monitor did not appear")
             return
+        self._vd_device = display.device
         width, height, refresh = VD_MODE
         if (display.width, display.height, display.refresh) != VD_MODE:
             code = self._set_mode(display.device, width, height, refresh)
@@ -431,6 +466,7 @@ class HostService:
 
     def _unplug_virtual_display(self) -> None:
         vd, self._vd = self._vd, None
+        self._vd_device = ""
         self._vd_idle_since = None
         if vd is not None:
             vd.close()
@@ -443,7 +479,9 @@ class HostService:
         return self._vd is not None and self._vd.plugged
 
     def _after_session(self, reason: str, address: str, instance: str) -> None:
-        if reason == "stopped":
+        if reason == "capture_stalled":
+            self._safety_stop("repeated capture stall")
+        elif reason == "stopped":
             pass  # request_stop() already cleared _want_stream; shutdown needs nothing
         elif reason == "client_disconnect":
             # The person at the Deck chose "Disconnect": stay away until Start is pressed

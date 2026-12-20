@@ -55,12 +55,12 @@ def _looks_virtual(*texts: str) -> bool:
     return any(hint in blob for hint in _VIRTUAL_HINTS)
 
 
-def _windows_displays() -> List[Display]:
+def _windows_displays(include_dxgi: bool = True) -> List[Display]:
     from . import winapi
 
     adapters = {name: (desc, flags) for name, desc, flags in winapi.display_adapters()}
     try:
-        dxgi = {o["device"]: o for o in winapi.dxgi_outputs()}
+        dxgi = {o["device"]: o for o in winapi.dxgi_outputs()} if include_dxgi else {}
     except OSError:
         dxgi = {}
 
@@ -126,10 +126,10 @@ def test_display(width: int = 1280, height: int = 800, refresh: int = 60) -> Dis
                    primary=False, kind="test", monitor_id="test")
 
 
-def list_displays() -> List[Display]:
+def list_displays(*, include_dxgi: bool = True) -> List[Display]:
     if sys.platform == "win32":
         try:
-            return _windows_displays()
+            return _windows_displays(include_dxgi)
         except OSError:
             return []
     return _x11_displays()

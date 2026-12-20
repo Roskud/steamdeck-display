@@ -1,4 +1,4 @@
-## DeckDisplay 2.4.0 — Steam Deck как второй монитор для ПК
+## DeckDisplay 2.4.1 — Steam Deck как второй монитор для ПК
 
 ### Что скачать
 
@@ -16,6 +16,13 @@ curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/
 ```
 
 **Обновление.** На ПК запустите новый установщик поверх старой версии с галочкой «Установить виртуальный дисплей». Старый драйвер виртуального дисплея установщик уберёт сам. На Deck выполните ту же команду установки ещё раз — она обновит и программу (новый экран), и службу USB‑связи, если та настроена (спросит пароль `sudo`). Версии 2.0 и 2.1 совместимы между собой; чтобы способ подключения был виден и на ПК, и на Deck, обновите обе стороны.
+
+### Что нового в 2.4.1
+
+- Если созданный программой монитор пропадает, драйвер трижды подряд возвращает ошибку или поток управления захватом не отвечает 10 секунд, хост останавливает передачу и отключает автоподключение.
+- При повторной остановке кадров GDI на виртуальном экране за минуту хост завершает сеанс. При единичном сбое он пробует восстановить передачу.
+- Окно использует список дисплеев из активного сеанса. Для программного захвата хост пропускает лишние запросы к DXGI.
+- Причина редкого зависания рабочего стола Windows на AMD с Parsec ещё не подтверждена. Защита ограничивает работу приложения при сбое, но не гарантирует восстановление Windows.
 
 ### Что нового в 2.4.0
 
@@ -82,7 +89,7 @@ curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/
 
 ---
 
-## DeckDisplay 2.4.0 — your Steam Deck as a second monitor for a PC
+## DeckDisplay 2.4.1 — your Steam Deck as a second monitor for a PC
 
 - **Windows 10/11:** run **`DeckDisplay-Setup-x64.exe`**. It installs the program, FFmpeg and Parsec's virtual display driver — nothing else to download, no internet needed. (`DeckDisplay-Windows-x64.zip` is the same without installing; the virtual display is then set up with a button in the program.)
 - **Steam Deck:** in Desktop Mode open Konsole and run
@@ -90,6 +97,8 @@ curl -fsSL https://github.com/Roskud/steamdeck-display/releases/latest/download/
   (or unpack `DeckDisplay-SteamDeck.tar.gz` and run `./install.sh`). Run the same command again to update: it brings the new screen and updates the USB link service too, if it is set up.
 
 **Known issue.** A Windows desktop freeze was observed with a Radeon RX 9070 XT, Windows build 28000 and a Parsec virtual display even with GDI + x264. Keep virtual display creation off on affected PCs. The host now requests display removal when its GUI stops responding and disables automatic connection after an unclean virtual session. These measures cannot guarantee driver recovery.
+
+New in 2.4.1 — the host stops streaming on loss of its virtual monitor, repeated driver errors, an unresponsive capture supervisor or repeated virtual GDI stalls. Software streaming makes fewer graphics API calls. The underlying Windows desktop freeze on AMD with Parsec remains unconfirmed.
 
 New in 2.4.0 — redesigned windows and icons, immediate input dispatch, fewer idle redraws and GDI + x264 by default on AMD virtual displays. Stalled GDI capture restarts automatically.
 

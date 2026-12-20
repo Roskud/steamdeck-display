@@ -464,7 +464,7 @@ class EncoderProcess:
     def stderr_tail(self) -> str:
         return "\n".join(self._tail)
 
-    def stop(self) -> None:
+    def terminate(self) -> None:
         self._stopping = True
         proc = self._proc
         if proc is None:
@@ -474,6 +474,12 @@ class EncoderProcess:
                 proc.terminate()
             except OSError:
                 pass
+
+    def stop(self) -> None:
+        self.terminate()
+        proc = self._proc
+        if proc is None:
+            return
         try:
             proc.wait(timeout=3)
         except subprocess.TimeoutExpired:

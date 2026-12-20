@@ -18,6 +18,9 @@ _STRINGS: Dict[str, Tuple[str, str]] = {
                               "Экран ПК сейчас недоступен для захвата (заблокирован?)"),
 
     # ---- log ----------------------------------------------------------------------------
+    "capture_stalled": ("Virtual screen unavailable. Stream stopped and auto-connect disabled.",
+                        "Виртуальный экран недоступен. Трансляция остановлена, автоподключение отключено."),
+    "end_capture_stalled": ("Capture stalled again", "Захват снова перестал выдавать кадры"),
     "ui_stalled": ("Window stopped responding. Stream stopped and auto-connect disabled.",
                    "Окно перестало отвечать. Трансляция остановлена, автоподключение отключено."),
     "log_ffmpeg_missing": ("FFmpeg was not found. It ships with DeckDisplay - re-download the program, or set the "
@@ -27,8 +30,8 @@ _STRINGS: Dict[str, Tuple[str, str]] = {
     "log_ffmpeg_found": ("FFmpeg %s: %s", "FFmpeg %s: %s"),
     "log_vd_plugged": ("Virtual display plugged in: %s, %s", "Виртуальный экран подключён: %s, %s"),
     "log_vd_unplugged": ("Virtual display unplugged", "Виртуальный экран отключён"),
-    "log_vd_failed": ("The virtual display could not be plugged in (%s): showing a real screen instead",
-                      "Не удалось подключить виртуальный экран (%s): показываю обычный экран"),
+    "log_vd_failed": ("The virtual display could not be plugged in (%s)",
+                      "Не удалось подключить виртуальный экран (%s)"),
     "log_vd_mode": ("The virtual display did not switch to %s (code %d)", "Виртуальный экран не переключился на %s (код %d)"),
     "log_connected": ("Connected to %s (%s, %dx%d @ %d Hz) over %s", "Подключено к %s (%s, %dx%d @ %d Гц): %s"),
     "log_switch_to_cable": ("The Steam Deck is now plugged in by USB cable: moving the stream onto the cable",

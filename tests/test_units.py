@@ -745,6 +745,7 @@ def test_a_failed_plug_is_not_retried_at_once(tmp_path, monkeypatch):
     svc._plug_virtual_display()
     svc._plug_virtual_display()
     assert len(tries) == 1 and not svc.virtual_display_plugged()
+    assert not svc.wants_stream
 
 
 def test_blocked_gui_releases_virtual_display_without_waiting_for_ui(tmp_path, monkeypatch):
@@ -773,3 +774,67 @@ def test_blocked_gui_releases_virtual_display_without_waiting_for_ui(tmp_path, m
         assert (pv.IOCTL_REMOVE, b"\x00\x03") in driver.calls
     finally:
         svc._unplug_virtual_display()
+
+
+def test_managed_screen_never_falls_back_to_real_desktop(tmp_path):
+    from deckdisplay_host import parsecvdd as pv
+    from deckdisplay_host.service import HostService
+
+    service = HostService(Settings(str(tmp_path / "s.json")), lambda e, d: None)
+    driver = _FakeDriver()
+    vd = pv.VirtualDisplay(driver.open, driver.ioctl, driver.close)
+    service.make_virtual_display = lambda: vd
+    service.virtual_display_available = lambda: True
+    main = Display("main", "Main", 0, 0, 1920, 1080, primary=True)
+    virtual = _windows_display(virtual=True)
+    service.displays = lambda refresh=False: [main, virtual] if vd.plugged else [main]
+    try:
+        service._plug_virtual_display()
+        assert service.current_display() == virtual
+        service.displays = lambda refresh=False: [main]
+        assert service.current_display() is None
+        assert not service.wants_stream and not Settings(service.settings.path)["auto_connect"]
+    finally:
+        service._unplug_virtual_display()
+
+
+def test_lost_driver_stops_stream_after_consecutive_failed_pings(tmp_path):
+    from deckdisplay_host import parsecvdd as pv
+    from deckdisplay_host.service import HostService
+
+    service = HostService(Settings(str(tmp_path / "s.json")), lambda e, d: None)
+    driver = _FakeDriver()
+    broken, closed = threading.Event(), threading.Event()
+
+    def ioctl(handle, code, payload=b""):
+        if code == pv.IOCTL_UPDATE and broken.is_set():
+            raise OSError("device lost")
+        return driver.ioctl(handle, code, payload)
+
+    vd = pv.VirtualDisplay(driver.open, ioctl, lambda h: closed.set())
+    service.make_virtual_display = lambda: vd
+    service.virtual_display_available = lambda: True
+    service.displays = lambda refresh=False: [_windows_display(virtual=True)] if vd.plugged else []
+    try:
+        service._plug_virtual_display()
+        broken.set()
+        assert closed.wait(2)
+        assert not service.wants_stream and not Settings(service.settings.path)["auto_connect"]
+    finally:
+        service._unplug_virtual_display()
+
+
+def test_gdi_enumeration_does_not_open_dxgi(tmp_path, monkeypatch):
+    from deckdisplay_host import service
+    calls = []
+    def screens(*, include_dxgi=True):
+        calls.append(include_dxgi)
+        return [_windows_display(virtual=True)]
+
+    monkeypatch.setattr(service, "list_displays", screens)
+    h = service.HostService(Settings(str(tmp_path / "s.json")), lambda e, d: None)
+    h.settings.set("capture", "gdigrab")
+    h.settings.set("encoder", "x264")
+    assert h.current_display().virtual and calls == [False]
+    h.settings.set("capture", "ddagrab")
+    assert h.displays(refresh=True) and calls == [False, True]

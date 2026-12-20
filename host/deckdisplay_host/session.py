@@ -108,6 +108,8 @@ class StreamSession:
         self._pipeline: Optional[Pipeline] = None
         self._restart: Optional[str] = None     # "config" | "keyframe" | "bitrate" | "memory"
         self.encoder_pid: Optional[int] = None  # the ffmpeg process that is running right now
+        self._encoder: Optional[EncoderProcess] = None
+        self.supervisor_tick: Optional[float] = None
         self._encoder_started = 0.0
         self._bitrate = config.bitrate
         self._frame_index = 0
@@ -125,6 +127,12 @@ class StreamSession:
     def stop(self, reason: str = "stopped") -> None:
         """Ends the session (callable from any thread)."""
         self._end(reason, "")
+
+    def abort_capture(self) -> None:
+        self.stop()
+        encoder = self._encoder
+        if encoder is not None:
+            encoder.terminate()
 
     def update_config(self, config: SessionConfig) -> None:
         """Applies changed settings to the running stream by restarting the encoder."""
@@ -393,6 +401,8 @@ class StreamSession:
         encoder: Optional[EncoderProcess] = None
         got_frame = False
         observed_frames, last_progress = 0, 0.0
+        last_virtual_stall = None
+        virtual = False
         runtime_failures = 0
         next_start = 0.0
         next_ping = 0.0
@@ -405,12 +415,16 @@ class StreamSession:
             while not self._stop.is_set():
                 now = time.monotonic()
 
+                self.supervisor_tick = now
                 if encoder is None and now >= next_start:
                     display = self._get_display()
+                    if self._stop.is_set():
+                        break
                     if display is None:
                         self._status("error", "no_display")
                         next_start = now + 2.0
                     else:
+                        virtual = display.virtual
                         params = self._params_for(display)
                         signature = self._signature(display, params)
                         if plan is None or signature != plan_signature:
@@ -441,6 +455,9 @@ class StreamSession:
                             self._emit("starting", pipeline=pipeline.label, display=display)
                             self._status("starting", "starting")
                             try:
+                                self._encoder = encoder
+                                if self._stop.is_set():
+                                    break
                                 encoder.start()
                             except OSError as exc:
                                 self._emit("pipeline_failed", pipeline=pipeline.label, cause="unknown", detail=str(exc))
@@ -482,6 +499,22 @@ class StreamSession:
                                        detail=_last_error_line(tail))
                             next_start = now
                         self._status("starting", "restarting")
+                    elif (pipeline.capture == "gdigrab" and not self._restart
+                          and (got_frame or virtual)
+                          and now - last_progress > (GDI_STALL_TIMEOUT if got_frame else FIRST_FRAME_TIMEOUT)):
+                        # WGC can legitimately go quiet on a static desktop. GDI
+                        # cannot. Allow one retry per minute on virtual screens.
+                        if virtual:
+                            if last_virtual_stall is not None and now - last_virtual_stall < 60:
+                                self._end("capture_stalled", "repeated GDI stall")
+                                break
+                            last_virtual_stall = now
+                        self._generation += 1
+                        encoder.stop()
+                        encoder = None
+                        self._emit("capture_restart", detail="GDI stopped producing frames")
+                        next_start = now + 0.5
+                        self._status("starting", "restarting")
                     elif not got_frame and now - self._encoder_started > FIRST_FRAME_TIMEOUT:
                         tail = encoder.stderr_tail
                         encoder.stop()
@@ -492,16 +525,6 @@ class StreamSession:
                         self._emit("pipeline_failed", pipeline=pipeline.label, cause="timeout",
                                    detail=_last_error_line(tail) or "no picture within %d s" % FIRST_FRAME_TIMEOUT)
                         next_start = now
-                    elif (got_frame and pipeline.capture == "gdigrab" and not self._restart
-                          and now - last_progress > GDI_STALL_TIMEOUT):
-                        # WGC can legitimately go quiet on a static desktop. GDI
-                        # cannot. Keep the connection and restart only FFmpeg.
-                        self._generation += 1
-                        encoder.stop()
-                        encoder = None
-                        self._emit("capture_restart", detail="GDI stopped producing frames")
-                        next_start = now + 0.5
-                        self._status("starting", "restarting")
                     elif self._restart:
                         reason, self._restart = self._restart, None
                         encoder.stop()
@@ -555,6 +578,8 @@ class StreamSession:
             self.encoder_pid = None
             if encoder is not None:
                 encoder.stop()
+            self._encoder = None
+            self.supervisor_tick = None
 
     @staticmethod
     def _signature(display: Display, params: StreamParams) -> tuple:
