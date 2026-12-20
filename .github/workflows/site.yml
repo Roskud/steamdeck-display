@@ -1,0 +1,75 @@
+name: Website
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/index.html'
+      - 'docs/site.*'
+      - 'docs/images/**'
+      - 'docs/fonts/**'
+      - '.github/workflows/site.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m pip install playwright==1.51.0
+      - name: Check the project page in Chrome
+        run: |
+          python -m http.server 8112 --bind 127.0.0.1 &
+          python - <<'PY'
+          import shutil
+          from playwright.sync_api import sync_playwright
+          from pathlib import Path
+          with sync_playwright() as pw:
+              browser = pw.chromium.launch(executable_path=shutil.which("google-chrome"))
+              issues = []
+              for width, height in [(1440, 960), (390, 844), (1024, 768), (768, 1024), (320, 720)]:
+                  page = browser.new_page(viewport={"width":width, "height":height}, reduced_motion="reduce")
+                  page.on("pageerror", lambda e: issues.append(str(e)))
+                  page.on("response", lambda r: issues.append(r.url) if r.status >= 400 else None)
+                  page.route("https://api.github.com/**", lambda r: r.fulfill(json={"tag_name":"v2.5.0"}))
+                  page.goto("http://127.0.0.1:8112/docs/", wait_until="networkidle")
+                  page.evaluate("document.fonts.ready")
+                  page.screenshot(path=f"screen-{width}.png")
+                  if width == 1440:
+                      page.locator("#install").screenshot(path="install.png")
+                  if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
+                      issues.append(f"overflow {width}")
+                  assert page.locator("h1").is_visible()
+                  assert page.locator(".actions a").count() == 2
+                  page.locator("[data-mode=mirror]").click()
+                  assert page.locator(".mirror .second").evaluate("el=>getComputedStyle(el).opacity") == "0"
+                  page.locator("[data-mode=extend]").click()
+                  assert page.locator(".second").evaluate("el=>getComputedStyle(el).opacity") == "1"
+                  if width < 761:
+                      page.locator(".menu").click()
+                      assert page.locator("#nav").is_visible()
+                      page.locator("#nav a[href='#install']").click()
+                      assert not page.locator("#nav").is_visible()
+                  page.locator("[data-link=usb]").click()
+                  assert page.locator("a[data-view=usb]").is_visible()
+                  if width == 390:
+                      page.locator(".steps").screenshot(path="usb.png")
+                  page.locator("[data-link=wifi]").click()
+                  assert page.locator("a[data-view=wifi]").is_visible()
+                  page.locator("summary").first.click()
+                  assert page.locator("details p").first.is_visible()
+                  assert page.evaluate("""[...document.links].every(a => a.hash && a.origin === location.origin
+                    ? document.getElementById(a.hash.slice(1)) : a.href.startsWith("https://github.com/Roskud/steamdeck-display"))""")
+                  print(width, "ok")
+                  page.close()
+              browser.close()
+              assert not issues, issues
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: website
+          path: '*.png'

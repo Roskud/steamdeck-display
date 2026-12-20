@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="ru" id="top">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DeckDisplay — Steam Deck как второй монитор для Windows</title>
+  <meta name="description" content="Превратите Steam Deck во второй сенсорный монитор для Windows. Расширяйте или дублируйте рабочий стол по Wi-Fi и USB-C. Бесплатно, с открытым кодом.">
+  <meta name="theme-color" content="#070c1e">
+  <meta property="og:title" content="DeckDisplay — второй экран на Steam Deck">
+  <meta property="og:description" content="Подключите Steam Deck к ПК по Wi-Fi или USB-C и управляйте Windows касанием.">
+  <meta property="og:image" content="https://roskud.github.io/steamdeck-display/images/deckdisplay.png">
+  <link rel="icon" href="images/deckdisplay.png">
+  <link rel="preload" href="fonts/manrope.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="stylesheet" href="site.css">
+  <script defer src="site.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">К содержанию</a>
+  <div class="backdrop" aria-hidden="true"><div class="halo"></div><div class="orbit"></div><div class="orbit thin"></div><i class="drop"></i><i class="drop tiny"></i></div>
+  <header class="wrap bar glass">
+    <a class="brand" href="#top"><img width="38" height="38" alt="" src="images/deckdisplay.png">DeckDisplay</a>
+    <nav id="nav" aria-label="Основное меню">
+      <a href="#features">Возможности</a><a href="#install">Установка</a><a href="#faq">Вопросы</a>
+    </nav>
+    <a class="github" aria-label="GitHub" href="https://github.com/Roskud/steamdeck-display"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .7a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.55v-2.14c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.18 1.77 1.18 1.03 1.76 2.7 1.25 3.36.96.11-.75.41-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18A11 11 0 0 1 12 6.25c.98 0 1.95.13 2.87.39 2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05a4.43 4.43 0 0 1 1.19 3.09c0 4.42-2.69 5.39-5.25 5.68.42.36.78 1.06.78 2.13v3.15c0 .31.21.66.79.55A11.5 11.5 0 0 0 12 .7Z"/></svg><span>GitHub</span><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+    <button type="button" class="menu" aria-label="Меню" aria-controls="nav" aria-expanded="false"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 8h18M3 16h18"/></svg></button>
+  </header>
+  <main id="main">
+    <section class="wrap hero" aria-labelledby="headline">
+      <div class="intro">
+        <a class="release" href="https://github.com/Roskud/steamdeck-display/releases/latest"><i></i><span id="version">v2.5.0</span><b></b>Бесплатно · Открытый код</a>
+        <h1 id="headline">Второй экран<br>на <em>Steam Deck</em></h1>
+        <p>Оставьте игру на большом экране, а чат, музыку или карту перенесите на Deck. Управляйте окнами Windows прямо с сенсорного экрана.</p>
+        <div class="actions">
+          <a class="cta primary" href="https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-Setup-x64.exe" aria-label="Скачать установщик для Windows"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M1 2h10v10H1zm11.4 0H23v10H12.4zM1 13.4h10V23H1zm11.4 0H23V23H12.4z"/></svg>Для Windows<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a>
+          <a class="cta glass" href="https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-SteamDeck.tar.gz" aria-label="Скачать архив для Steam Deck"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2a10 10 0 0 1 0 20" stroke-width="2.7"/><circle fill="currentColor" stroke="none" cx="10" cy="12" r="6.8"/></svg>Для Steam Deck<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a>
+        </div>
+        <a class="guide" href="#install">Как подключить <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+      </div>
+      <figure class="demo">
+        <div class="art">
+          <div class="light"></div>
+          <svg class="hardware" viewBox="0 0 680 520" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <defs>
+    <linearGradient id="frame" x2=".6" y2="1">
+      <stop stop-color="#98b9fa"/><stop offset=".18" stop-color="#404a69"/><stop offset=".64" stop-color="#0e1123"/><stop offset="1" stop-color="#757baf"/>
+    </linearGradient>
+    <linearGradient id="body" x2=".2" y2="1">
+      <stop stop-color="#474d68"/><stop offset=".05" stop-color="#292e44"/><stop offset=".46" stop-color="#171a29"/><stop offset="1" stop-color="#0e101c"/>
+    </linearGradient>
+    <linearGradient id="rim" x2="1" y2=".45">
+      <stop stop-color="#b9e8ff"/><stop offset=".12" stop-color="#4f5d80"/><stop offset=".5" stop-color="#323249"/><stop offset=".83" stop-color="#202033"/><stop offset="1" stop-color="#9d91ee"/>
+    </linearGradient>
+    <linearGradient id="stand" x2="0" y2="1">
+      <stop stop-color="#010317"/><stop offset=".65" stop-color="#49557e"/><stop offset="1" stop-color="#8d8ccb"/>
+    </linearGradient>
+    <linearGradient id="glass" x2=".81" y2=".36">
+      <stop stop-color="white" stop-opacity=".14"/><stop offset=".5" stop-color="white" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="stick" cx=".43" cy=".29" r=".68">
+      <stop stop-color="#55576c"/><stop offset=".8" stop-color="#1b1b2a"/><stop offset="1" stop-color="#090918"/>
+    </radialGradient>
+    <radialGradient id="key" cx=".4" cy=".1" r=".9">
+      <stop stop-color="#52566e"/><stop offset=".55" stop-color="#171827"/><stop offset="1" stop-color="#0f1122"/>
+    </radialGradient>
+    <g id="joystick">
+      <circle r="26" fill="#404456"/><circle cy="-1" r="25" fill="#090a15"/>
+      <circle r="21.5" fill="#484b60"/><circle cy="-2" r="20" fill="#10111e"/>
+      <circle cy="-5" r="18.2" fill="url(#stick)" stroke="#626781"/>
+      <circle cy="-5" r="14" fill="#242534" stroke="#10111e"/>
+      <ellipse cx="-3" cy="-9" rx="9" ry="5" fill="url(#glass)"/>
+    </g>
+    <g id="pad">
+      <rect x="-32" y="-32" width="64" height="64" rx="12" fill="#060813" stroke="#383b54"/>
+      <rect x="-30" y="-31" width="60" height="60" rx="10" fill="url(#body)" stroke="#070818"/>
+      <path d="M-21 -29H20" stroke="#585f76" stroke-linecap="round"/>
+    </g>
+    <g id="btn"><circle cy="1" r="10.6" fill="#040611" stroke="#484966"/><circle r="9" fill="url(#key)"/></g>
+    <g id="vent" stroke="#050614" stroke-width="2.8" stroke-linecap="round">
+      <path d="M0 0h19M0 4h19M0 8h19M0 12h19M0 16h19M0 20h19"/>
+    </g>
+    <clipPath id="screen"><rect width="493" height="277" rx="6"/></clipPath>
+    <clipPath id="small"><rect width="293" height="183" rx="3"/></clipPath>
+    <g id="desktop">
+      <image href="images/sunset.svg" width="493" height="277" preserveAspectRatio="xMidYMid slice"/>
+      <rect y="260" width="493" height="17" fill="#12152c" opacity=".8"/>
+      <path d="M209 264h4v4h-4zm5 0h4v4h-4zm-5 5h4v4h-4zm5 0h4v4h-4z" fill="#52b9ff"/>
+      <circle cx="229" cy="268" r="3.3" stroke="#cccfff"/><path d="M231 271l3 2" stroke="#cccfff"/>
+      <rect x="241" y="265" width="10" height="8" rx="1.5" fill="#ffca59"/><path d="M241 265h5v2h-5z" fill="#ffebae"/>
+      <circle cx="262" cy="268.5" r="4.7" fill="#46bde7"/><path d="M258 269q5 1 7-3" stroke="#3bffcb" stroke-width="2"/>
+      <rect x="274" y="264" width="9" height="9" rx="2" fill="#276dff"/><rect x="276" y="266" width="5" height="4" rx="1" stroke="#fff"/>
+      <path d="M449 267h4m4 0h3m12 0h11m-14 3h14" stroke="#eeefff" opacity=".7"/>
+    </g>
+  </defs>
+  <g transform="translate(113 30) rotate(5 250 140)">
+    <path d="M215 279h67l9 80 46 12v5H161v-5l46-12z" fill="url(#stand)"/>
+    <rect x="-9" y="-9" width="513" height="301" rx="15" fill="#0b0c1b" stroke="url(#rim)" stroke-width="2"/>
+    <rect x="-11" y="-11" width="513" height="301" rx="14" fill="#090b16" stroke="url(#frame)" stroke-width="3"/>
+    <g clip-path="url(#screen)"><use href="#desktop"/><rect width="493" height="277" fill="url(#glass)"/></g>
+    <circle cx="478" cy="284" r="1.3" fill="#79ffee"/>
+  </g>
+  <g transform="translate(31 264) rotate(-7 278 108)">
+    <path d="M21 27Q21 -3 61 -3H91L108 8H446L464 -3H504Q541 -2 542 39Z" fill="#0c0c19" stroke="url(#frame)" stroke-width="2"/>
+    <rect x="392" y="-3" width="23" height="5" rx="2" fill="#9ca6c8"/>
+    <path id="shell" d="M0 59Q0 1 56 1H500Q556 1 556 59V164Q556 216 513 218Q483 221 461 211H96Q71 220 43 218Q0 216 0 164Z"/>
+    <use href="#shell" y="8" fill="#060812" stroke="url(#rim)" stroke-width="2"/>
+    <use href="#shell" fill="url(#body)" stroke="url(#rim)" stroke-width="2"/>
+    <rect x="117" y="5" width="322" height="203" rx="8" fill="#070913" stroke="#353851"/>
+    <g transform="translate(131 15)" clip-path="url(#small)">
+      <use href="#desktop" transform="scale(.5943 .661)"/>
+      <g class="second">
+        <image href="images/aurora.svg" width="293" height="183" preserveAspectRatio="xMidYMid slice"/>
+        <g transform="translate(25 83)">
+          <rect width="243" height="78" rx="16" fill="#111633" fill-opacity=".72" stroke="#ecf8ff" stroke-opacity=".38"/>
+          <rect x="12" y="12" width="54" height="54" rx="8" fill="#54268c"/>
+          <path d="M13 44 31 27 47 48 59 34 66 44V60Q66 66 60 66H18Q13 66 13 61Z" fill="#a26cef"/>
+          <circle cx="48" cy="26" r="8" fill="#ffc985"/>
+          <text x="79" y="28" fill="white" font-size="12" font-weight="700">Aurora</text>
+          <text x="79" y="43" fill="#c7cbef" font-size="9">Night Drive</text>
+          <path d="M80 57H226" stroke="#a8bbfb" stroke-opacity=".36" stroke-width="3" stroke-linecap="round"/>
+          <path d="M80 57H145" stroke="#6cfff3" stroke-width="3" stroke-linecap="round"/>
+          <circle cx="145" cy="57" r="3" fill="white"/>
+          <path d="M201 28h3v11h-3zm6 0h3v11h-3zm-18 1-7 5 7 5zm-9 0h2v10h-2zm41 0 7 5-7 5zm7 0h2v10h-2z" fill="white"/>
+        </g>
+      </g>
+      <rect width="293" height="183" fill="url(#glass)"/>
+    </g>
+    <use href="#joystick" x="85" y="60"/><use href="#joystick" x="471" y="60"/>
+    <use href="#pad" x="75" y="131"/><use href="#pad" x="481" y="131"/>
+    <path d="M25 35H41V50H55V66H41V81H25V66H11V50H25Z" stroke="#050814" stroke-width="3" stroke-linejoin="round" fill="url(#key)"/>
+    <circle cx="33" cy="58" r="6" fill="#121525"/>
+    <use href="#btn" x="523" y="36"/><use href="#btn" x="503" y="56"/><use href="#btn" x="543" y="56"/><use href="#btn" x="523" y="76"/>
+    <g font-size="10" fill="#e2e7fb" text-anchor="middle" font-weight="700">
+      <text x="523" y="40">Y</text><text x="503" y="60">X</text><text x="543" y="60">B</text><text x="523" y="80">A</text>
+    </g>
+    <use href="#vent" x="16" y="140"/><use href="#vent" x="521" y="140"/>
+    <g fill="#11121e" stroke="#41475b"><rect x="48" y="178" rx="9" width="44" height="18"/><rect x="464" y="178" rx="9" width="44" height="18"/>
+      <rect x="69" y="10" width="24" height="12" rx="6"/><rect x="463" y="10" width="24" height="12" rx="6"/></g>
+    <text x="70" y="190" font-size="8" font-weight="700" fill="#ced2de" text-anchor="middle">STEAM</text>
+    <path d="M479 187h.5m6 0h.5m6 0h.5" stroke="white" stroke-width="2.5" stroke-linecap="round"/>
+    <path d="M471 14h8m-8 2h8m-8 2h8M78 15h5v4h-5zM80 13h5v4" stroke="#cccee5"/>
+  </g>
+</svg>
+        </div>
+        <figcaption class="switch glass" role="group" aria-label="Пример режима экрана">
+          <button type="button" aria-pressed="true" data-mode="extend"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><rect x="1.5" y="4" width="14" height="11" rx="2"/><rect x="12" y="11" width="10" height="9" rx="1.5" fill="#152342"/><path d="M8 16v3H5"/></svg>Расширить</button>
+          <button type="button" aria-pressed="false" data-mode="mirror"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="14" height="14" rx="3"/><path d="M21 7v11q0 3-3 3H7"/></svg>Дублировать</button>
+        </figcaption>
+        <p class="sr" id="demo-text" aria-live="polite">В режиме расширения на Deck открыто отдельное окно с музыкой.</p>
+      </figure>
+    </section>
+    <section id="features" class="wrap glass features" aria-label="Возможности">
+      <article><span><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 8a15 15 0 0 1 20 0M5 12a11 11 0 0 1 14 0m-11 4a6 6 0 0 1 8 0"/><circle cx="12" cy="19.5" r=".7"/></svg></span><div><h2>Wi-Fi и USB-C</h2><p>Одна локальная сеть или прямое подключение по кабелю.</p></div></article>
+      <article><span><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M4.5 19a10 10 0 1 1 15 0Zm7.5-6 5-6"/><circle cx="12" cy="13" r="1.8"/><path d="M5 13h1m1-5 .7.7M12 6V5m6 8h1"/></svg></span><div><h2>До 60 кадров/с</h2><p>Качество видео подстраивается под скорость соединения.</p></div></article>
+      <article><span><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M8 12V6a1.7 1.7 0 0 1 3.4 0v5-2a1.7 1.7 0 0 1 3.4 0v3-1.5a1.7 1.7 0 0 1 3.4 0V13v-1a1.7 1.7 0 0 1 3.4 0v3c0 5-3 7-7 7h-1c-4 0-5.7-2-7-4l-3.2-4c-1.3-2.1 1-3.8 2.6-2l2 2zM4 8a6 6 0 0 1 11-4"/></svg></span><div><h2>Касания и трекпад</h2><p>Нажимайте, листайте и перетаскивайте окна на Deck.</p></div></article>
+    </section>
+    <section id="install" class="wrap install">
+      <div class="heading"><div><small>Установка</small><h2>Как подключить</h2></div>
+        <div class="switch glass" role="group" aria-label="Способ подключения">
+          <button type="button" aria-pressed="true" data-link="wifi"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 8a15 15 0 0 1 20 0M5 12a11 11 0 0 1 14 0m-11 4a6 6 0 0 1 8 0"/><circle cx="12" cy="19.5" r=".7"/></svg>Wi-Fi</button>
+          <button type="button" aria-pressed="false" data-link="usb"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="7" rx="3"/><path d="M6 10v4q0 3 3 3h6q3 0 3-3v-4M12 17v5M9 6.5h6"/></svg>USB-C</button>
+        </div>
+      </div>
+      <div class="steps">
+        <article class="glass">
+          <div class="top"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M1 2h10v10H1zm11.4 0H23v10H12.4zM1 13.4h10V23H1zm11.4 0H23V23H12.4z"/></svg><span>01</span></div>
+          <h3>На компьютере</h3>
+          <p>Запустите установщик для Windows 10 или 11. Оставьте включённым виртуальный дисплей Parsec, чтобы расширить рабочий стол.</p>
+          <a class="textlink" href="https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-Setup-x64.exe">Скачать для Windows <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a>
+        </article>
+        <article class="glass">
+          <div class="top"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2a10 10 0 0 1 0 20" stroke-width="2.7"/><circle fill="currentColor" stroke="none" cx="10" cy="12" r="6.8"/></svg><span>02</span></div>
+          <h3>На Steam Deck</h3>
+          <p>В режиме рабочего стола распакуйте архив. Откройте терминал в папке DeckDisplay-SteamDeck и выполните <code>./install.sh</code>.</p>
+          <p data-view="wifi">На вопрос о подключении по USB ответьте «Нет».</p>
+          <p data-view="usb" hidden>Сначала включите режим DRD в BIOS и задайте пароль пользователя. При установке выберите USB.</p>
+          <a class="textlink" href="https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-SteamDeck.tar.gz">Скачать архив <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a>
+        </article>
+        <article class="glass">
+          <div class="top"><span data-view="wifi"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M2 8a15 15 0 0 1 20 0M5 12a11 11 0 0 1 14 0m-11 4a6 6 0 0 1 8 0"/><circle cx="12" cy="19.5" r=".7"/></svg></span><span data-view="usb" hidden><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="7" rx="3"/><path d="M6 10v4q0 3 3 3h6q3 0 3-3v-4M12 17v5M9 6.5h6"/></svg></span><span>03</span></div>
+          <h3>Соедините устройства</h3>
+          <p data-view="wifi">Подключите ПК и Deck к одной домашней сети. Запустите DeckDisplay на обоих устройствах. ПК найдёт Deck автоматически.</p>
+          <p data-view="usb" hidden>Соедините Deck с ПК кабелем USB-C с передачей данных. Запустите DeckDisplay на обоих устройствах. В режиме «Авто» у кабеля приоритет.</p>
+          <a class="textlink" data-view="wifi" href="https://github.com/Roskud/steamdeck-display#быстрый-старт">Подробная инструкция <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+          <a class="textlink" data-view="usb" hidden href="https://github.com/Roskud/steamdeck-display#подключение-кабелем-usbc">Настройка USB-C <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+        </article>
+      </div>
+    </section>
+    <section id="faq" class="wrap faq">
+      <div><small>Помощь</small><h2>Вопросы</h2><a class="guide" href="https://github.com/Roskud/steamdeck-display/issues">Сообщить о проблеме <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></a></div>
+      <div>
+        <details><summary>Можно просто повторить экран компьютера?</summary><p>Да. Выберите физический монитор в разделе «Что показывать». Для отдельного рабочего стола нужен виртуальный дисплей или второй монитор.</p></details>
+        <details><summary>Какая видеокарта нужна?</summary><p>DeckDisplay выбирает способ захвата и кодирования автоматически. Поддерживаются NVIDIA, AMD и Intel. Если аппаратное кодирование недоступно, программа использует процессор. Для виртуального дисплея на AMD используется GDI + x264.</p></details>
+        <details><summary>Что делать, если ПК не видит Deck?</summary><p>Откройте DeckDisplay на Deck и проверьте, что оба устройства в одной сети. Нажмите «По IP» на ПК и введите адрес с экрана ожидания Deck. Для подключения по кабелю проверьте режим USB и поддержку передачи данных.</p></details>
+        <details><summary>Как открыть меню на Steam Deck?</summary><p>Коснитесь экрана тремя пальцами или нажмите одновременно Start и Select. В меню можно включить статистику, отключиться или выйти.</p></details>
+        <details><summary>Как получать обновления?</summary><p>В Windows нажмите «Проверить обновления» внизу окна. При включённом обновлении при выходе программа сама загрузит новую версию. На Deck проверка идёт при запуске, а обновление вступает в силу при следующем запуске. Версии ниже 2.4.0 обновите вручную.</p></details>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap"><a class="brand" href="#top"><img width="38" height="38" alt="" src="images/deckdisplay.png">DeckDisplay</a><a href="https://github.com/Roskud/steamdeck-display/releases/latest">Все файлы</a><a href="https://github.com/Roskud/steamdeck-display">GitHub</a><span>Roskud · MIT</span></footer>
+</body>
+</html>
