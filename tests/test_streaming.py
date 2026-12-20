@@ -604,3 +604,46 @@ def test_blocked_supervisor_stops_encoder_while_gui_responds(ffmpeg_info, tmp_pa
         finally:
             resume.set()
             svc.shutdown()
+
+
+@pytest.mark.parametrize("reply", [{"busy": True}, {"proto": 99}])
+def test_rejected_handshake_never_opens_driver(ffmpeg_info, tmp_path, reply):
+    events = Events()
+    service = _service(tmp_path, events, auto_connect=False)
+    service._scanner.paused = True
+    attempts = []
+    service._plug_virtual_display = lambda: attempts.append(True)
+    with FakeClient(**reply) as client:
+        service.start()
+        try:
+            service.request_start("127.0.0.1:%s" % client.port)
+            assert events.wait("ended", 10)
+            assert not attempts and not client.frames
+        finally:
+            service.shutdown()
+
+
+def test_slow_monitor_start_keeps_client_alive_before_video(ffmpeg_info, tmp_path):
+    events = Events()
+    service = _service(tmp_path, events, auto_connect=False)
+    service._scanner.paused = True
+    started, release = threading.Event(), threading.Event()
+
+    def prepare():
+        started.set()
+        release.wait(10)
+
+    service._plug_virtual_display = prepare
+    with FakeClient() as client:
+        service.start()
+        try:
+            service.request_start("127.0.0.1:%s" % client.port)
+            assert started.wait(10)
+            assert client.host_hello and events.last("connected")
+            assert client.wait_for(lambda: len(client.pings) >= 2, 5)
+            assert not client.frames
+            release.set()
+            assert client.wait_frames(5, 10)
+        finally:
+            release.set()
+            service.shutdown()

@@ -320,6 +320,114 @@ class VirtualDisplay:
         return not self._worker.is_alive()
 
 
+# The helper owns exactly one device and one display. The parent sends the
+# keepalives, so a dead or suspended host cannot leave a self-pinging helper.
+def _worker_command() -> List[str]:
+    if getattr(sys, "frozen", False):
+        return [sys.executable, "--display-worker"]
+    launcher = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "run_host.pyw")
+    return [sys.executable, launcher, "--display-worker"]
+
+
+def serve_driver() -> int:
+    """Private pipe protocol. Only the helper knows the device handle and screen index."""
+    if sys.stdin is None or sys.stdout is None:
+        return 2
+    source, sink = sys.stdin.buffer, sys.stdout.buffer
+    handle, index = None, None
+    try:
+        if source.read(1) != b"A":
+            return 2
+        handle = _open_device()
+        added = _ioctl(handle, IOCTL_ADD)
+        if added > 0xFFFF:
+            return 1
+        index = added
+        sink.write(b"%d\n" % index)
+        sink.flush()
+        while True:
+            command = source.read(1)
+            if not command:
+                return 0
+            try:
+                if command == b"P":
+                    _ioctl(handle, IOCTL_UPDATE)
+                elif command == b"R" and index is not None:
+                    _ioctl(handle, IOCTL_REMOVE, remove_payload(index))
+                    index = None
+                else:
+                    return 2
+                reply = b"0\n"
+            except OSError:
+                reply = b"-1\n"
+            sink.write(reply)
+            sink.flush()
+    except OSError:
+        return 1
+    finally:
+        if handle is not None:
+            if index is not None:
+                try:
+                    _ioctl(handle, IOCTL_REMOVE, remove_payload(index))
+                    _ioctl(handle, IOCTL_UPDATE)
+                except OSError:
+                    pass
+            _close(handle)
+
+
+class IsolatedDisplay(VirtualDisplay):
+    """Use a separate process for potentially blocking Windows driver calls."""
+
+    def __init__(self) -> None:
+        self.process: Optional[subprocess.Popen] = None
+        super().__init__(self._launch, self._request, self._finish)
+
+    def _launch(self):
+        self.process = subprocess.Popen(_worker_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        log.info("Started virtual display helper pid=%d", self.process.pid)
+        return self.process
+
+    @staticmethod
+    def _request(proc, code, payload=b"") -> int:
+        command = {IOCTL_ADD: b"A", IOCTL_UPDATE: b"P", IOCTL_REMOVE: b"R"}[code]
+        proc.stdin.write(command)
+        proc.stdin.flush()
+        answer = proc.stdout.readline(16)
+        if not answer.endswith(b"\n") or not answer[:-1].isdigit():
+            raise OSError("virtual display helper failed on %s" % command.decode())
+        return int(answer)
+
+    @staticmethod
+    def _finish(proc) -> None:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=1)
+        finally:
+            proc.stdout.close()
+
+    def close(self) -> bool:
+        done = super().close()
+        if done and (self.process is None or self.process.poll() is not None):
+            return True
+        # The pipe reader can be stuck behind a driver request that never
+        # completes. Terminate only this helper. Its caller never owns the I/O.
+        proc = self.process
+        if proc is not None and proc.poll() is None:
+            log.error("Terminating unresponsive virtual display helper pid=%d", proc.pid)
+            try:
+                proc.kill()
+            except OSError:
+                log.exception("Could not terminate display helper")
+        return False
+
+
 # ---- installing the driver -------------------------------------------------------------------------
 
 def signature(path: str) -> Tuple[bool, str]:

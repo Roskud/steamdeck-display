@@ -256,6 +256,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    if (sys.argv[1:] if argv is None else argv) == ["--display-worker"]:
+        # No GUI, logging, settings, discovery or update checks in the helper.
+        from .parsecvdd import serve_driver
+        return serve_driver()
     _fix_std_streams()
     args = build_parser().parse_args(argv)
     if sys.platform == "win32":

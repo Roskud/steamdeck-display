@@ -141,6 +141,28 @@ def stream_virtual_display(exe, work):
     check("Traceback" not in read(log), "no Python errors while streaming")
 
 
+def test_helper_loss(exe, work):
+    """Stop only the child handling the driver on this disposable CI machine."""
+    import psutil
+    log = os.path.join(work, "helper-loss.log")
+    with FakeClient() as client:
+        proc = subprocess.Popen([exe, "--headless", "--connect", "127.0.0.1:%d" % client.port,
+                                 "--fps", "30", "--duration", "90", "--exit-when-ended", "--log-file", log])
+        try:
+            check(client.wait_frames(30, 30), "the installed app streams before helper loss")
+            helpers = [child for child in psutil.Process(proc.pid).children()
+                       if os.path.samefile(child.exe(), exe) and "--display-worker" in child.cmdline()]
+            check(len(helpers) == 1, "one separate process owns the virtual monitor")
+            helpers[0].kill()
+            check(proc.wait(timeout=15) == 0, "the host ends the session cleanly after losing the helper")
+            check("Stopping capture" in read(log) and client.connections == 1, "no automatic retry after helper loss")
+            check(wait_for(lambda: not virtual_screens(), 15), "no virtual screen left after helper loss")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
 SOAK_WARMUP, SOAK_SECONDS = 40, 150
 RESOURCES = re.compile(r"resources: program (\d+) MB, (\d+) handles, (\d+) threads, GDI (\d+), USER (\d+)"
                        r"(?: \| ffmpeg (\d+) MB)?")
@@ -319,6 +341,7 @@ def main():
               "no extra monitor while no Deck is connected")
 
         stream_virtual_display(exe, work)
+        test_helper_loss(exe, work)
         soak(exe, work)
 
         # ---- installing again (an update) must not disturb anything --------------------------------

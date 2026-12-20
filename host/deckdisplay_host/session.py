@@ -74,6 +74,28 @@ class ClientInfo:
         return "usb" if is_usb_address(self.address) else "network"
 
 
+class BitrateControl:
+    """One sample per stats interval. FFmpeg needs a restart for each change."""
+
+    def __init__(self) -> None:
+        self.congested = self.healthy = 0
+
+    def observe(self, rate: int, cap: int, blocked: float, throughput: float) -> int:
+        self.congested = self.congested + 1 if blocked > 0.5 else 0
+        # A quiet desktop provides no evidence of spare link capacity.
+        if rate < cap and blocked < 0.1 and throughput >= rate * 0.75:
+            self.healthy += 1
+        else:
+            self.healthy = 0
+        if self.congested >= 3 and rate > MIN_BITRATE:
+            self.congested = 0
+            return max(MIN_BITRATE, int(rate * 0.6))
+        if self.healthy >= 30:
+            self.healthy = 0
+            return min(cap, int(rate * 1.25))
+        return rate
+
+
 class _Stale(Exception):
     """Raised inside an old encoder's reader thread once a newer encoder has taken over."""
 
@@ -82,7 +104,8 @@ class StreamSession:
     def __init__(self, address: str, port: int, config: SessionConfig, ffmpeg: FFmpegInfo,
                  get_display: Callable[[], Optional[Display]], vendors: Sequence[int],
                  make_injector: Callable[[str, bool], InputInjector],
-                 emit: Callable[[str, dict], None], status_text: Optional[Callable[[str], str]] = None) -> None:
+                 emit: Callable[[str, dict], None], status_text: Optional[Callable[[str], str]] = None,
+                 prepare_display: Optional[Callable[[], None]] = None) -> None:
         self.address = address
         self.port = port
         self.client: Optional[ClientInfo] = None
@@ -90,6 +113,7 @@ class StreamSession:
         self._config = config
         self._ffmpeg = ffmpeg
         self._get_display = get_display
+        self._prepare_display = prepare_display
         self._vendors = list(vendors)
         self._make_injector = make_injector
         self._emit_cb = emit
@@ -162,14 +186,39 @@ class StreamSession:
             if not self._connect():
                 return self._finish()
             self._emit("connected", client=self.client)
-            self._replace_injector()
             reader = threading.Thread(target=self._read_loop, name="session-reader", daemon=True)
             reader.start()
-            self._supervise()
+            if self._prepare_display is not None and not self._stop.is_set():
+                self._prepare_connected_display()
+            if not self._stop.is_set():
+                self._replace_injector()
+                self._supervise()
         except Exception as exc:  # noqa: BLE001 - report instead of dying silently in a thread
             log.exception("session failed")
             self._end("lost", "internal error: %s" % exc)
         return self._finish()
+
+    def _ping(self) -> bool:
+        self._ping_seq += 1
+        return self._send_or_end(P.pack_ping(self._ping_seq, self._rtt_us, clock_us(), self._offset_us))
+
+    def _prepare_connected_display(self) -> None:
+        # A first Parsec startup can take longer than the Deck's idle timeout.
+        # Keep setup synchronous so no late plug can race the next connection.
+        ready = threading.Event()
+
+        def keep_alive():
+            while not ready.wait(1.0) and not self._stop.is_set():
+                if not self._ping():
+                    break
+
+        heartbeat = threading.Thread(target=keep_alive, name="setup-ping", daemon=True)
+        heartbeat.start()
+        try:
+            self._prepare_display()
+        finally:
+            ready.set()
+            heartbeat.join(timeout=LINK_TIMEOUT)
 
     # ---- plumbing ---------------------------------------------------------------------------
     def _emit(self, event: str, **data) -> None:
@@ -287,6 +336,9 @@ class StreamSession:
             except ValueError:
                 return default
 
+        if fields.get("role") != "client":
+            self._end("protocol", "expected a client greeting")
+            return False
         if number("proto", 0) != P.PROTO_VERSION:
             try:
                 sock.sendall(P.pack_message(P.MSG_BYE, b"protocol"))
@@ -408,7 +460,7 @@ class StreamSession:
         next_ping = 0.0
         next_tick = time.monotonic() + 1.0
         next_display_check = time.monotonic() + 2.0
-        congested = 0
+        control = BitrateControl()
         last_frames, last_bytes, last_busy = 0, 0, 0.0
 
         try:
@@ -539,8 +591,7 @@ class StreamSession:
 
                 if now >= next_ping:
                     next_ping = now + 1.0
-                    self._ping_seq += 1
-                    if not self._send_or_end(P.pack_ping(self._ping_seq, self._rtt_us, clock_us(), self._offset_us)):
+                    if not self._ping():
                         break
                 if now - self._last_rx > LINK_TIMEOUT:
                     self._end("lost", "the client stopped responding")
@@ -561,15 +612,17 @@ class StreamSession:
                     self._emit("stats", fps=(frames - last_frames) / elapsed,
                                mbit=(sent - last_bytes) * 8 / 1e6 / elapsed, rtt_ms=self._rtt_us / 1000.0,
                                bitrate=self._bitrate, blocked=blocked, client=dict(self._client_stats))
+                    throughput = (sent - last_bytes) * 8 / elapsed
                     last_frames, last_bytes, last_busy = frames, sent, busy
-                    congested = congested + 1 if blocked > 0.5 else 0
-                    if congested >= 3 and self._config.auto_bitrate and self._bitrate > MIN_BITRATE and encoder is not None:
-                        # The network cannot carry this bitrate: the sender spends most of
-                        # its time waiting. Step down and restart the encoder.
-                        self._bitrate = max(MIN_BITRATE, int(self._bitrate * 0.6))
-                        congested = 0
-                        self._restart = "bitrate"
-                        self._emit("bitrate_reduced", bitrate=self._bitrate)
+                    if self._config.auto_bitrate and encoder is not None and got_frame and not self._restart:
+                        previous = self._bitrate
+                        target = control.observe(previous, self._config.bitrate, blocked, throughput)
+                        if target != previous:
+                            self._bitrate = target
+                            self._restart = "bitrate"
+                            self._emit("bitrate_reduced" if target < previous else "bitrate_raised", bitrate=target)
+                    else:
+                        control = BitrateControl()
 
                 self._wake.wait(0.2 if encoder is not None and got_frame else 0.05)
                 self._wake.clear()

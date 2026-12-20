@@ -54,6 +54,8 @@ _STRINGS: Dict[str, Tuple[str, str]] = {
                        "Сейчас не работает ни один способ захвата (экран заблокирован?). Повтор…"),
     "log_encoder_outgrew": ("The encoder was restarted: %s, far more than it should need",
                             "Кодировщик перезапущен: %s — это намного больше, чем ему нужно"),
+    "log_bitrate_raised": ("Connection stable. Bitrate raised to %.1f Mbit/s",
+                           "Связь стабильна. Битрейт повышен до %.1f Мбит/с"),
     "log_bitrate_reduced": ("The network cannot keep up - bitrate lowered to %.0f Mbit/s",
                             "Сеть не успевает — битрейт снижен до %.0f Мбит/с"),
     "end_stopped": ("Streaming stopped", "Трансляция остановлена"),

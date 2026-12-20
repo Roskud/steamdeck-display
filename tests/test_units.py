@@ -941,3 +941,124 @@ def test_simultaneous_shutdown_and_preferences_save_are_serialized(tmp_path, mon
         shutdown.join(2)
     saved = Settings(s.path)
     assert not saved["virtual_session_open"] and saved["bitrate_mbps"] == 80
+
+
+def test_isolated_display_owns_driver_and_reaps_worker(monkeypatch, tmp_path):
+    import sys
+    from pathlib import Path
+    from deckdisplay_host import parsecvdd as pv
+
+    # Launch a real helper process with a synthetic driver. Record the order of
+    # operations outside the host, including cleanup on a broken command pipe.
+    log = tmp_path / "driver.log"
+    script = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from deckdisplay_host import parsecvdd as p
+def ioctl(handle, code, payload=b""):
+    with open(sys.argv[2], "a") as f:
+        print(code, payload[:2].hex(), file=f)
+    return 17 if code == p.IOCTL_ADD else 0
+p._open_device = lambda: 123
+p._ioctl = ioctl
+p._close = lambda h: None
+sys.exit(p.serve_driver())
+"""
+    command = [sys.executable, "-c", script, str(Path(pv.__file__).resolve().parents[1]), str(log)]
+    monkeypatch.setattr(pv, "_worker_command", lambda: command)
+    vd = pv.IsolatedDisplay()
+    try:
+        assert vd.plug() == 17
+        worker = vd.process
+        assert worker.poll() is None
+    finally:
+        assert vd.close()
+    assert worker.returncode == 0
+    calls = log.read_text().splitlines()
+    assert calls[0].strip() == str(pv.IOCTL_ADD)
+    assert calls[-2] == "%s 0011" % pv.IOCTL_REMOVE
+    assert calls[-1].strip() == str(pv.IOCTL_UPDATE)
+    assert len([line for line in calls if line.startswith(str(pv.IOCTL_REMOVE))]) == 1
+
+    # An unexpected host exit closes stdin without an explicit remove.
+    log.write_text("")
+    proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        proc.stdin.write(b"A")
+        proc.stdin.flush()
+        assert proc.stdout.readline() == b"17\n"
+        proc.stdin.close()
+        assert proc.wait(timeout=5) == 0
+        assert "%s 0011" % pv.IOCTL_REMOVE in log.read_text()
+    finally:
+        proc.kill()
+        proc.wait()
+        proc.stdout.close()
+
+
+def test_driver_history_only_records_numeric_stats_for_last_minute(tmp_path, caplog):
+    import logging
+    from deckdisplay_host.service import HostService
+
+    host = HostService(Settings(str(tmp_path / "s.json")), lambda e, d: None)
+    for i in range(75):
+        host._session_event("stats", dict(fps=i, mbit=3, blocked=0.1, rtt_ms=1,
+                                          client={"latency_ms": "5.1", "other": "PRIVATE"}))
+    assert len(host._history) == 60
+    assert host._history[0][1] == 15
+    with caplog.at_level(logging.ERROR):
+        host._safety_stop("simulated stall")
+    assert "PRIVATE" not in caplog.text
+    assert "latency_ms" in caplog.text
+
+
+def test_bitrate_recovers_only_under_stable_demand_and_never_overshoots():
+    from deckdisplay_host.session import BitrateControl
+    control = BitrateControl()
+    cap = 20_000_000
+    rate = cap
+    for _ in range(2):
+        rate = control.observe(rate, cap, 0.8, 8_000_000)
+        assert rate == cap
+    rate = control.observe(rate, cap, 0.8, 8_000_000)
+    assert rate == 12_000_000
+    for _ in range(90):
+        assert control.observe(rate, cap, 0.01, 100_000) == rate
+    for _ in range(29):
+        assert control.observe(rate, cap, 0.02, rate) == rate
+    rate = control.observe(rate, cap, 0.02, rate)
+    assert 12_000_000 < rate < cap
+    for _ in range(180):
+        rate = control.observe(rate, cap, 0.03, rate)
+        assert rate <= cap
+    assert rate == cap
+    for _ in range(60):
+        rate = control.observe(rate, cap, 0.9, rate)
+    assert rate == 2_000_000
+
+
+def test_isolated_display_kills_only_its_stuck_child(monkeypatch):
+    import sys
+    from deckdisplay_host import parsecvdd as pv
+
+    # The helper completes startup but hangs on REMOVE.
+    script = """
+import sys, time
+for expected in (b'A', b'P'):
+    assert sys.stdin.buffer.read(1) == expected
+    print(0, flush=True)
+while sys.stdin.buffer.read(1) == b'P':
+    print(0, flush=True)
+time.sleep(60)
+"""
+    monkeypatch.setattr(pv, "_worker_command", lambda: [sys.executable, "-c", script])
+    vd = pv.IsolatedDisplay()
+    try:
+        assert vd.plug() == 0
+        assert not vd.close()
+        assert vd.process.wait(timeout=4) is not None
+        assert vd.close()
+    finally:
+        if vd.process is not None:
+            vd.process.kill()
+            vd.process.wait()

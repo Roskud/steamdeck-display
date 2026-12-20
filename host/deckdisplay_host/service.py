@@ -14,6 +14,7 @@ plus everything StreamSession emits (connected, starting, streaming, ended, ...)
 """
 from __future__ import annotations
 
+from collections import deque
 import logging
 import socket
 import threading
@@ -78,11 +79,12 @@ class HostService:
         self._displays_at = 0.0
         self._stream_stats: Dict[str, float] = {}           # the newest "stats" of the running stream
         self._stream_label = ""
+        self._history = deque(maxlen=60)
         self._vd: Optional[parsecvdd.VirtualDisplay] = None
         self._vd_idle_since: Optional[float] = None
         self._vd_next_try = 0.0
         self._vd_device = ""
-        self.make_virtual_display: Callable[[], parsecvdd.VirtualDisplay] = parsecvdd.VirtualDisplay
+        self.make_virtual_display: Callable[[], parsecvdd.VirtualDisplay] = parsecvdd.IsolatedDisplay
         self.virtual_display_available: Callable[[], bool] = parsecvdd.driver_installed
         self.monitor = ResourceMonitor(self._encoder_pid, self._stream_text, self._encoder_outgrew,
                                        lambda text: self._log(text, "warn"), self._wants_awake)
@@ -372,13 +374,13 @@ class HostService:
                 continue
 
             address, port, instance = target
-            self._plug_virtual_display()
             if not self._want_stream or self._shutdown.is_set():
                 self._unplug_virtual_display()
                 continue
             session = StreamSession(address, port, self._session_config(), self.ffmpeg, self.current_display,
                                     self.vendors, self._make_injector, self._session_event,
-                                    status_text=lambda key: tr("status_" + key))
+                                    status_text=lambda key: tr("status_" + key),
+                                    prepare_display=self._plug_virtual_display)
             self.session = session
             self._scanner.interval = 5.0
             self._set_state("connecting", address=address)
@@ -387,7 +389,9 @@ class HostService:
             self._stream_stats = {}
             self.monitor.snapshot_now()
             self._manual_session = False
-            self._vd_idle_since = time.monotonic()
+            if self._vd_idle_since is None:
+                self._vd_idle_since = time.monotonic()
+            self._linger_virtual_display()
             self._scanner.interval = 1.5
             self._after_session(reason, address, instance or (session.client.instance if session.client else ""))
             self._scanner.scan_now()
@@ -413,7 +417,8 @@ class HostService:
         self.request_stop()
         if session is not None:
             session.abort_capture()
-        log.error("%s. Stopping capture. Pipeline %s, stats %s", reason, self._stream_label, self._stream_stats)
+        log.error("%s. Stopping capture. Pipeline %s", reason, self._stream_label)
+        self._log_history()
         flush_logs()
         if not self.settings.readonly:
             self.settings.set("auto_connect", False)
@@ -518,8 +523,14 @@ class HostService:
         else:  # lost, connect_failed: try again shortly
             self._retry_at = time.monotonic() + RETRY_DELAY
 
+    def _log_history(self) -> None:
+        if self._history:
+            log.error("Recent stream samples (time_s, fps, mbit, rtt_ms, blocked_pct, latency_ms): %s",
+                      list(self._history))
+
     def _session_event(self, event: str, data: dict) -> None:
         if event == "connected":
+            self._history.clear()
             client = data["client"]
             self.settings.set("last_address", "%s:%d" % (client.address, self.session.port if self.session else P.DEFAULT_PORT))
             self._update_probe_targets()
@@ -538,15 +549,24 @@ class HostService:
         elif event == "pipeline_failed":
             self._log(tr("log_pipeline_failed") % (data["pipeline"], data.get("detail") or data.get("cause", "")), "warn")
         elif event == "capture_restart":
+            self._log_history()
             self._log(tr("log_capture_restart") % (data.get("detail") or ""), "warn")
         elif event == "no_capture":
             self._log(tr("log_no_capture"), "error")
+        elif event == "bitrate_raised":
+            self._log(tr("log_bitrate_raised") % (data["bitrate"] / 1e6))
         elif event == "bitrate_reduced":
             self._log(tr("log_bitrate_reduced") % (data["bitrate"] / 1e6), "warn")
         elif event == "ffmpeg":
             self._log("ffmpeg: " + data["line"], "warn")
         elif event == "stats":
             self._stream_stats = data
+            try:
+                latency = round(float(data["client"].get("latency_ms", -1)), 1)
+            except (TypeError, ValueError):
+                latency = -1
+            self._history.append((int(time.time()), round(data["fps"], 1), round(data["mbit"], 2),
+                                  round(data["rtt_ms"], 1), round(100 * data["blocked"]), latency))
         elif event == "ended":
             reason, detail = data["reason"], data.get("detail") or ""
             text = tr("end_" + reason)
