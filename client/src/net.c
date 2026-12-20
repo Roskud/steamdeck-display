@@ -25,6 +25,8 @@
 #define RX_INITIAL (256u * 1024u)
 #define RX_SOFT_LIMIT (4u * 1024u * 1024u)
 #define TX_LIMIT (256u * 1024u)
+#define MOTION_LIMIT (8u * 1024u)
+#define INPUT_PACKET (DD_HEADER_SIZE + DD_INPUT_EVENT_SIZE)
 #define HELLO_TIMEOUT_US 5000000ull
 #define IDLE_TIMEOUT_US 6000000ull
 #define TAKEOVER_SILENCE_US 2500000ull
@@ -44,6 +46,8 @@ struct Net {
     SDL_mutex *tx_lock;
     uint8_t *tx;
     size_t tx_len, tx_cap;
+    bool tail_motion; /* the last complete, entirely unsent packet is an absolute move */
+    bool input_ready; /* first decoded picture on this connection */
     bool want_disconnect;
     char disconnect_reason[64];
 
@@ -74,12 +78,42 @@ static void wake(Net *n) {
     (void)r; /* a full pipe already guarantees a wake-up */
 }
 
-/* Queues one message for the host. Returns false when there is no connection or the
- * queue is full (input is simply dropped then - a stalled link must not block the UI). */
+/* Only called while holding tx_lock. Never edit a packet that has already
+ * started going over the wire, even if only its header was partially sent. */
+static void tx_consume(Net *n, size_t sent) {
+    n->tx_len -= sent;
+    if (n->tx_len) {
+        memmove(n->tx, n->tx + sent, n->tx_len);
+    }
+    if (n->tx_len < INPUT_PACKET) {
+        n->tail_motion = false;
+    }
+}
+
 static bool tx_append(Net *n, int type, int flags, const void *payload, size_t len) {
-    bool ok = false, pending = false;
+    const uint8_t *event = payload;
+    bool input = type == DD_MSG_INPUT;
+    bool motion = input && len == DD_INPUT_EVENT_SIZE &&
+                  (event[0] == DD_IN_TOUCH_MOVE || event[0] == DD_IN_MOUSE_ABS);
+    bool ok = false;
     SDL_LockMutex(n->tx_lock);
-    if (n->conn_fd >= 0 && n->tx_len + DD_HEADER_SIZE + len <= TX_LIMIT) {
+    if (n->conn_fd < 0 || n->want_disconnect ||
+        (!n->input_ready && (input || type == DD_MSG_STATS))) {
+        SDL_UnlockMutex(n->tx_lock);
+        return false;
+    }
+
+    /* Only merge adjacent absolute moves for the same pointer. Button, key,
+     * wheel and relative events must keep their order and original values. */
+    if (motion && n->tail_motion) {
+        uint8_t *last = n->tx + n->tx_len - DD_INPUT_EVENT_SIZE;
+        if (last[0] == event[0] && last[1] == event[1]) {
+            memcpy(last, event, len);
+            ok = true;
+        }
+    }
+    size_t limit = motion ? MOTION_LIMIT : TX_LIMIT;
+    if (!ok && len <= limit - DD_HEADER_SIZE && n->tx_len <= limit - DD_HEADER_SIZE - len) {
         size_t need = n->tx_len + DD_HEADER_SIZE + len;
         if (need > n->tx_cap) {
             size_t cap = n->tx_cap ? n->tx_cap : 4096;
@@ -101,23 +135,24 @@ static bool tx_append(Net *n, int type, int flags, const void *payload, size_t l
             if (len) {
                 memcpy(h + DD_HEADER_SIZE, payload, len);
             }
-            /* The network thread also decodes video. Don't make an input event
-             * wait for that work. One nonblocking send under the same lock as
-             * conn_flush preserves wire order, including short writes. */
-            if (type == DD_MSG_INPUT && n->tx_len == 0) {
-                ssize_t sent = send(n->conn_fd, h, need, MSG_DONTWAIT | MSG_NOSIGNAL);
-                if (sent > 0) {
-                    need -= (size_t)sent;
-                    if (need) {
-                        memmove(h, h + sent, need);
-                    }
-                }
-            }
             n->tx_len = need;
-            pending = need != 0;
+            n->tail_motion = motion;
             ok = true;
         }
     }
+    if (input && ok) {
+        /* A pending stats packet must not defer input until video decoding ends. */
+        ssize_t sent = send(n->conn_fd, n->tx, n->tx_len, MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (sent > 0) {
+            tx_consume(n, (size_t)sent);
+        }
+    } else if (input && !motion) {
+        /* A lost release would leave a key held. Close the session so the
+         * host releases all inputs, even when the queue cannot drain. */
+        n->want_disconnect = true;
+        snprintf(n->disconnect_reason, sizeof(n->disconnect_reason), "input overflow");
+    }
+    bool pending = n->tx_len != 0 || n->want_disconnect;
     SDL_UnlockMutex(n->tx_lock);
     if (pending) {
         wake(n);
@@ -197,7 +232,12 @@ static void conn_close(Net *n, const char *why, const char *bye_reason) {
     int fd = n->conn_fd;
     SDL_LockMutex(n->tx_lock);
     n->conn_fd = -1;
+    if (n->tx_len) {
+        bye_reason = NULL; /* don't append a BYE to a partially written packet */
+    }
     n->tx_len = 0;
+    n->tail_motion = false;
+    n->input_ready = false;
     n->want_disconnect = false;
     SDL_UnlockMutex(n->tx_lock);
     if (bye_reason) {
@@ -364,6 +404,11 @@ static void handle_video_frame(Net *n, const uint8_t *p, size_t len, int flags, 
         snprintf(a->decoder_name, sizeof(a->decoder_name), "%s", video_decoder_name(n->video));
     }
     SDL_UnlockMutex(a->lock);
+    if (out && !n->input_ready) {
+        SDL_LockMutex(n->tx_lock);
+        n->input_ready = true;
+        SDL_UnlockMutex(n->tx_lock);
+    }
     if (out || bad_format) {
         app_wake(a);
     }
@@ -542,8 +587,7 @@ static void conn_flush(Net *n) {
     while (n->conn_fd >= 0 && n->tx_len > 0) {
         ssize_t w = send(n->conn_fd, n->tx, n->tx_len, MSG_NOSIGNAL);
         if (w > 0) {
-            memmove(n->tx, n->tx + w, n->tx_len - (size_t)w);
-            n->tx_len -= (size_t)w;
+            tx_consume(n, (size_t)w);
             continue;
         }
         if (w < 0 && errno == EINTR) {
@@ -586,6 +630,8 @@ static void accept_host(Net *n) {
     SDL_LockMutex(n->tx_lock);
     n->conn_fd = fd;
     n->tx_len = 0;
+    n->tail_motion = false;
+    n->input_ready = false;
     n->want_disconnect = false;
     SDL_UnlockMutex(n->tx_lock);
     n->rx_len = 0;
@@ -654,7 +700,10 @@ static int net_thread(void *arg) {
                 while (read(n->wake_r, sink, sizeof(sink)) > 0) {
                 }
             }
-            if (conn_idx >= 0 && (p[conn_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
+            if (conn_idx >= 0 && (p[conn_idx].revents & POLLOUT)) {
+                conn_flush(n);
+            }
+            if (conn_idx >= 0 && n->conn_fd >= 0 && (p[conn_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
                 conn_read(n);
             }
             if (p[1].revents & POLLIN) {

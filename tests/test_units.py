@@ -210,6 +210,58 @@ def test_virtual_amd_auto_ignores_saved_gpu_pipeline_even_after_failure(vendor, 
     assert plan.next() is None
 
 
+def test_static_screen_filter_fallback_stays_on_software():
+    from dataclasses import replace
+    info = _windows_ffmpeg()
+    info = replace(info, filters=info.filters | {"mpdecimate", "pad", "crop"})
+    display = _windows_display(virtual=True, vendor=VENDOR_AMD)
+    pipes = build_pipelines(display, StreamParams(), info)
+    plan = PipelinePlan(pipes, "gdigrab/libx264/cpu")
+    assert "mpdecimate=" in " ".join(plan.next().args)
+    plan.fail(plan.next(), "Error initializing filter mpdecimate with gdigrab and libx264")
+    assert plan.next().key == "gdigrab/libx264/cpu"
+    assert "mpdecimate" not in " ".join(plan.next().args)
+    plan.fail(plan.next())
+    assert plan.next() is None
+    for old in (replace(info, version="6.1"), replace(info, version="unknown")):
+        assert len(build_pipelines(display, StreamParams(), old)) == 1
+    assert len(build_pipelines(display, StreamParams(width=1278), info)) == 1
+
+
+def test_virtual_static_screen_retains_every_corner_change(ffmpeg_info):
+    from dataclasses import replace
+    major = ffmpeg_info.version.split(".")[0]
+    if not major.isdigit() or int(major) < 7 or "mpdecimate" not in ffmpeg_info.filters:
+        pytest.skip("requires a recent FFmpeg with mpdecimate")
+    info = replace(ffmpeg_info, devices=ffmpeg_info.devices | {"gdigrab"})
+    display = _windows_display(virtual=True, vendor=VENDOR_AMD, width=64, height=64)
+    pipe = build_pipelines(display, StreamParams(fps=60), info)[0]
+    # Replace just the desktop source. Exercise the shipping filter, x264 and FLV muxer.
+    cmd = [info.path, "-v", "error", "-f", "rawvideo", "-pix_fmt", "bgr24",
+           "-s", "64x64", "-framerate", "60", "-i", "pipe:0"] + pipe.args[pipe.args.index("-vf"):]
+    black = bytes(64 * 64 * 3)
+    raw = bytearray(black * 120)
+    changed = []
+    for pixel in (0, 63, 64 * 63, 64 * 64 - 1):
+        changed.append(len(raw) // len(black))
+        white = bytearray(black)
+        white[pixel * 3:pixel * 3 + 3] = bytes([255] * 3)
+        raw.extend(white + black * 35)
+    start = len(raw) // len(black)
+    raw.extend((bytes([255]) * len(black) + black) * 30)
+    proc = subprocess.run(cmd, input=raw, capture_output=True, timeout=15)
+    assert proc.returncode == 0, proc.stderr.decode(errors="replace")
+    ticks = [round(item.timestamp_ms * 60 / 1000) for item in FlvDemuxer().feed(proc.stdout)
+             if isinstance(item, VideoFrame)]
+    idle = [t for t in ticks if t < 120]
+    print("static screen: %d/120 encoded, motion: %d/60, FFmpeg %s" %
+          (len(idle), sum(t >= start for t in ticks), info.version))
+    assert 6 <= len(idle) < 65 and idle[0] == 0
+    assert max(b - a for a, b in zip(ticks, ticks[1:])) <= 16
+    assert all(t in ticks and t + 1 in ticks for t in changed)
+    assert ticks[-60:] == list(range(start, start + 60))
+
+
 def test_virtual_amd_allows_explicit_hardware_choice():
     display = _windows_display(virtual=True, vendor=0)
     params = StreamParams(encoder="amf", capture="gfxcapture")

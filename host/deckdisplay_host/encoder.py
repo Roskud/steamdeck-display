@@ -170,6 +170,7 @@ class Pipeline:
     height: int
     fps: int
     bitrate: int
+    skip_duplicates: bool = False
 
     @property
     def encoder_label(self) -> str:
@@ -230,13 +231,13 @@ def _encoder_args(info: FFmpegInfo, encoder: str, p: StreamParams) -> List[str]:
     return ["-c:v", encoder] + opts + rate + color
 
 
-def _convert_filter(src_w: int, src_h: int, out_w: int, out_h: int) -> str:
-    """RGB -> NV12 (BT.709, limited range) on the CPU, scaling only when sizes differ."""
+def _convert_filter(src_w: int, src_h: int, out_w: int, out_h: int, fmt: str = "nv12") -> str:
+    """RGB -> YUV (BT.709, limited range) on the CPU, scaling only when sizes differ."""
     if (src_w, src_h) != (out_w, out_h):
         scale = "scale=%d:%d:flags=bilinear:out_color_matrix=bt709:out_range=tv" % (out_w, out_h)
     else:
         scale = "scale=out_color_matrix=bt709:out_range=tv"
-    return scale + ",format=nv12"
+    return scale + ",format=" + fmt
 
 
 _OUTPUT_ARGS = ["-an", "-flush_packets", "1", "-flvflags", "no_sequence_end+no_metadata+no_duration_filesize",
@@ -312,6 +313,20 @@ def encoder_order(display: Display, info: FFmpegInfo, vendors: Sequence[int], pr
     return order
 
 
+def _idle_filter(info: FFmpegInfo, width: int, height: int, fps: int) -> str:
+    """Compare every capture before encoding, with bounded gaps even when idle."""
+    major = info.version.partition(".")[0]
+    if (not major.isdigit() or int(major) < 7 or width % 8 or height % 8 or min(width, height) < 16
+            or not {"mpdecimate", "pad", "crop"}.issubset(info.filters)):
+        return ""
+    # Some mpdecimate versions skip the leftmost 8 samples of each plane.
+    # Pad by 16 luma pixels to cover subsampled chroma too, then crop it off.
+    # Keep short runs of repeats and a heartbeat for the GDI stall watchdog.
+    return (_convert_filter(width, height, width, height, "yuv420p")
+            + ",pad=iw+16:ih:16:0,mpdecimate=hi=0:lo=0:frac=0:keep=4:max=%d,crop=iw-16:ih:16:0"
+            % max(1, fps // 4))
+
+
 def build_pipelines(display: Display, params: StreamParams, info: FFmpegInfo, vendors: Sequence[int] = ()) -> List[Pipeline]:
     """Every capture/encoder combination worth trying for this display, best first."""
     out_w = params.width or display.width
@@ -346,6 +361,14 @@ def build_pipelines(display: Display, params: StreamParams, info: FFmpegInfo, ve
             for zero_copy in variants:
                 args = (_GLOBAL_ARGS + _capture_args(display, params, capture, zero_copy, out_w, out_h)
                         + _encoder_args(info, enc, params) + _OUTPUT_ARGS)
+                if display.virtual and same_size and capture == "gdigrab" and enc == "libx264":
+                    graph = _idle_filter(info, out_w, out_h, params.fps)
+                    if graph:
+                        filtered = args.copy()
+                        i = filtered.index("-vf") + 1
+                        filtered[i:i + 1] = [graph, "-fps_mode", "passthrough"]
+                        pipelines.append(Pipeline(capture, enc, zero_copy, filtered, out_w, out_h,
+                                                  params.fps, params.bitrate, skip_duplicates=True))
                 pipelines.append(Pipeline(capture, enc, zero_copy, args, out_w, out_h, params.fps, params.bitrate))
     return pipelines
 
@@ -406,6 +429,10 @@ class PipelinePlan:
         """Removes the failed pipeline (and its doomed relatives); returns the diagnosis."""
         cause = classify_failure(stderr, pipeline)
         self._queue = [p for p in self._queue if p is not pipeline]
+        if pipeline.skip_duplicates:
+            # A filter initialization failure can also mention the input or encoder.
+            # Always try the unfiltered software path before excluding either.
+            return cause
         if cause == "capture":
             self._queue = [p for p in self._queue if p.capture != pipeline.capture]
         elif cause == "encoder" and not pipeline.zero_copy:

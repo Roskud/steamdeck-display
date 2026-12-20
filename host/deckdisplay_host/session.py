@@ -121,6 +121,8 @@ class StreamSession:
 
         self._sock: Optional[socket.socket] = None
         self._send_lock = threading.Lock()
+        self._input_lock = threading.Lock()
+        self._input_enabled = False
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._end_reason = ""
@@ -236,11 +238,13 @@ class StreamSession:
     def _finish(self) -> str:
         reason = self._end_reason or "lost"
         sock, self._sock = self._sock, None
-        if self.injector is not None:
-            try:
-                self.injector.close()
-            except Exception:  # noqa: BLE001
-                log.exception("closing the input injector failed")
+        with self._input_lock:
+            self._input_enabled = False
+            if self.injector is not None:
+                try:
+                    self.injector.close()
+                except Exception:  # noqa: BLE001
+                    log.exception("closing the input injector failed")
         if sock is not None:
             if reason == "stopped":
                 try:
@@ -277,18 +281,28 @@ class StreamSession:
             return False
 
     def _status(self, state: str, text_key: str = "") -> None:
+        # A restart keeps the TCP connection open. Stop dispatching input and
+        # release held contacts even if the client misses the status transition.
+        if state != "streaming":
+            with self._input_lock:
+                if self._input_enabled:
+                    self._input_enabled = False
+                    if self.injector is not None:
+                        self.injector.release_all()
         text = self._status_text(text_key) if text_key else ""
         self._send_or_end(P.pack_message(P.MSG_STATUS, P.pack_kv({"state": state, "text": text})))
 
     def _replace_injector(self) -> None:
-        old = self.injector
-        self.injector = self._make_injector(self._config.touch_mode, self._config.allow_input)
-        if old is not None:
-            self.injector._rect = old._rect  # keep aiming at the display that is being streamed
-            try:
-                old.close()
-            except Exception:  # noqa: BLE001
-                log.exception("closing the input injector failed")
+        with self._input_lock:
+            self._input_enabled = False
+            old = self.injector
+            self.injector = self._make_injector(self._config.touch_mode, self._config.allow_input)
+            if old is not None:
+                self.injector._rect = old._rect  # keep aiming at the display that is being streamed
+                try:
+                    old.close()
+                except Exception:  # noqa: BLE001
+                    log.exception("closing the input injector failed")
 
     # ---- connecting ---------------------------------------------------------------------------
     def _connect(self) -> bool:
@@ -388,8 +402,9 @@ class StreamSession:
 
     def _handle(self, msg_type: int, payload: bytes) -> None:
         if msg_type == P.MSG_INPUT:
-            if self.injector is not None:
-                self.injector.handle(P.parse_input(payload))
+            with self._input_lock:
+                if self._input_enabled and self.injector is not None and not self._stop.is_set():
+                    self.injector.handle(P.parse_input(payload))
         elif msg_type == P.MSG_PONG and len(payload) >= P.PONG.size:
             _seq, _reserved, host_time, client_time = P.PONG.unpack_from(payload)
             rtt = clock_us() - host_time
@@ -440,6 +455,11 @@ class StreamSession:
         with self._send_lock:
             if generation != self._generation:
                 raise _Stale()
+            if not isinstance(item, VideoConfig) and self._frame_index == 1:
+                with self._input_lock:
+                    if generation != self._generation or self._stop.is_set():
+                        raise _Stale()
+                    self._input_enabled = True
             started = time.perf_counter()
             sock.sendall(data)
             self._send_busy += time.perf_counter() - started
@@ -492,7 +512,8 @@ class StreamSession:
                             plan = None
                             next_start = now + 3.0
                         else:
-                            self.injector.set_target(display.x, display.y, display.width, display.height)
+                            with self._input_lock:
+                                self.injector.set_target(display.x, display.y, display.width, display.height)
                             self._generation += 1
                             self._pipeline = pipeline
                             self._frame_index = 0

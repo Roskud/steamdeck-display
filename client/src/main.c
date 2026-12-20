@@ -98,7 +98,10 @@ void app_wake(App *app) {
         SDL_Event e;
         SDL_zero(e);
         e.type = app->wake_event;
-        SDL_PushEvent(&e);
+        if (SDL_PushEvent(&e) != 1) {
+            /* The queue was full or filtered. Let the next frame try again. */
+            SDL_AtomicSet(&g_wake_pending, 0);
+        }
     }
 }
 
@@ -1115,6 +1118,9 @@ int main(int argc, char **argv) {
 
         if (S.conn_state != prev_state) {
             if (S.conn_state != CONN_STREAMING) {
+                if (prev_state == CONN_STREAMING && S.conn_state == CONN_CONNECTED) {
+                    release_inputs();
+                }
                 U.was_streaming = false;
                 gfx_drop_video(&g_gfx);
                 memset(g_fingers, 0, sizeof(g_fingers));

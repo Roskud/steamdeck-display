@@ -647,3 +647,21 @@ def test_slow_monitor_start_keeps_client_alive_before_video(ffmpeg_info, tmp_pat
         finally:
             release.set()
             service.shutdown()
+
+
+def test_encoder_restart_releases_held_input_before_new_picture(ffmpeg_info):
+    with FakeClient() as client, SessionRunner(client, ffmpeg_info) as run:
+        assert client.wait_frames(5)
+        held = [P.InputEvent(P.IN_KEY, 0, 1, 0x2C, 0),
+                P.InputEvent(P.IN_MOUSE_BUTTON, 1, 1, 0, 0),
+                P.InputEvent(P.IN_TOUCH_DOWN, 0, 5000, 300, 400)]
+        client.send_input(held)
+        actions = run.injectors[-1].actions
+        assert client.wait_for(lambda: len(actions) == 3, 5)
+        run.session.restart_encoder()
+        assert client.wait_for(lambda: len(client.configs) == 2, 10)
+        assert actions[3:] == [("release_all",)]
+        assert client.wait_for(lambda: len(client.frames) >= client.configs[-1]["first_frame"] + 3, 5)
+        client.send_input(held[:1])
+        assert client.wait_for(lambda: len(actions) == 5, 5)
+        assert actions[-1] == ("key", 0x2C, True)
