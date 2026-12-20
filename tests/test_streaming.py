@@ -42,10 +42,11 @@ class Events:
                     return data
         return None
 
-    def wait(self, name, timeout=30.0, count=1):
+    def wait(self, name, timeout=30.0, count=1, **fields):
         deadline = time.monotonic() + timeout
         with self._cond:
-            while sum(1 for n, _ in self.items if n == name) < count:
+            while sum(1 for n, data in self.items if n == name
+                      and all(data.get(key) == value for key, value in fields.items())) < count:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return False
@@ -408,7 +409,8 @@ def test_cable_only_mode_waits_for_the_cable(ffmpeg_info, tmp_path, monkeypatch)
             cable.plug()
             assert client.wait_frames(3, 40), "plugging the cable in did not start the stream: %s" % events.names()
             assert client.reached_at == ["127.0.0.2"]
-            assert events.last("state")["link"] == "usb"
+            # The encoder thread can send frames before the service publishes its state.
+            assert events.wait("state", timeout=5.0, state="streaming", link="usb"), events.names()
 
             cable.unplug()                                # the stream breaks; the network must not take over
             assert client.wait_for(lambda: client._conn is None, 20)
@@ -780,3 +782,38 @@ def test_service_stop_cancels_pending_client_greeting(tmp_path, monkeypatch):
                 assert peer.recv(4096) == b""
         finally:
             service.shutdown()
+
+
+
+@pytest.mark.parametrize("cancel", ["request_stop", "shutdown"])
+def test_service_cancels_connection_before_session_is_published(tmp_path, monkeypatch, cancel):
+    """Stop/Exit can race between choosing a Deck and publishing its session."""
+    from deckdisplay_host import service as service_module
+
+    events = Events()
+    service = _service(tmp_path, events, auto_connect=False, virtual_display=False)
+    monkeypatch.setattr(service, "_init_ffmpeg", lambda: setattr(service, "ffmpeg", object()))
+    monkeypatch.setattr(service, "_unplug_virtual_display", lambda: None)
+    for component, methods in ((service._scanner, ("scan_now", "stop")), (service.monitor, ("stop",))):
+        for method in methods:
+            monkeypatch.setattr(component, method, lambda: None)
+    service.request_start("127.0.0.1:12345")
+
+    class UnpublishedSession:
+        def __init__(self, *args, **kwargs):
+            # The GUI processed the cancellation just before _run hands the
+            # newly constructed session to self.session.
+            getattr(service, cancel)()
+
+        def run(self):
+            pytest.fail("A connection started after cancellation")
+
+    def idle_wait(timeout):
+        service._shutdown.set()
+        return True
+
+    monkeypatch.setattr(service_module, "StreamSession", UnpublishedSession)
+    monkeypatch.setattr(service._wake, "wait", idle_wait)
+    service._run()
+    assert service.session is None
+    assert "connecting" not in [data.get("state") for name, data in events.items if name == "state"]

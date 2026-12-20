@@ -116,7 +116,8 @@ class HostService:
         self.make_virtual_display: Callable[[], parsecvdd.VirtualDisplay] = parsecvdd.IsolatedDisplay
         self.virtual_display_available: Callable[[], bool] = parsecvdd.driver_installed
         self.monitor = ResourceMonitor(self._encoder_pid, self._stream_text, self._encoder_outgrew,
-                                       lambda text: self._log(text, "warn"), self._wants_awake)
+                                       lambda text: self._log(text, "warn"), self._wants_awake,
+                                       capture_pid=self._capture_pid)
 
     # ---- lifecycle -------------------------------------------------------------------------
     def start(self) -> None:
@@ -128,8 +129,9 @@ class HostService:
 
     def end_windows_session(self) -> None:
         """Windows confirmed logoff. Stop capture without changing the user's startup preferences."""
-        self._shutdown.set()
-        session = self.session
+        with self._lock:
+            self._shutdown.set()
+            session = self.session
         self.request_stop()
         if session is not None:
             session.abort_capture()
@@ -139,9 +141,10 @@ class HostService:
         cleanup.join(timeout=1.5)
 
     def shutdown(self) -> None:
-        self._shutdown.set()
+        with self._lock:
+            self._shutdown.set()
+            session = self.session
         self._wake.set()
-        session = self.session
         if session is not None:
             session.stop("stopped")
         self._scanner.stop()
@@ -175,7 +178,7 @@ class HostService:
         with self._lock:
             self._want_stream = False
             self._direct = None
-        session = self.session
+            session = self.session
         if session is not None:
             session.stop("stopped")
         self._wake.set()
@@ -305,6 +308,10 @@ class HostService:
     def _encoder_pid(self) -> Optional[int]:
         session = self.session
         return session.encoder_pid if session is not None else None
+
+    def _capture_pid(self) -> Optional[int]:
+        session = self.session
+        return session.capture_pid if session is not None else None
 
     def _stream_text(self) -> str:
         session, stats = self.session, self._stream_stats
@@ -501,11 +508,18 @@ class HostService:
                                     self.vendors, self._make_injector, self._session_event,
                                     status_text=lambda key: tr("status_" + key),
                                     prepare_display=self._plug_virtual_display)
-            self.session = session
+            # Stop/Exit may arrive while the session is being constructed.
+            # Atomically recheck intent and publish it so cancellation either
+            # prevents the connection or sees the session it needs to stop.
+            with self._lock:
+                if not self._want_stream or self._shutdown.is_set():
+                    continue
+                self.session = session
             self._scanner.interval = 5.0
             self._set_state("connecting", address=address)
             reason = session.run()
-            self.session = None
+            with self._lock:
+                self.session = None
             self._stream_stats = {}
             self.monitor.snapshot_now()
             self._manual_session = False

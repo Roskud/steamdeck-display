@@ -62,7 +62,13 @@ if here="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"; then
     SRC="$here"
 fi
 TMP=""
-cleanup() { [ -n "$TMP" ] && rm -rf "$TMP"; return 0; }
+STAGED=""
+KEEP_STAGED=0
+cleanup() {
+    [ -n "$STAGED" ] && [ "$KEEP_STAGED" = 0 ] && rm -rf -- "$STAGED"
+    [ -n "$TMP" ] && rm -rf -- "$TMP"
+    return 0
+}
 trap cleanup EXIT
 
 if [ -z "$SRC" ] || [ ! -f "$SRC/deckdisplay-client" ]; then
@@ -77,20 +83,66 @@ if [ -z "$SRC" ] || [ ! -f "$SRC/deckdisplay-client" ]; then
 fi
 
 say "$(t "Installing into" "Устанавливаю в") $PREFIX"
-# Stop a running copy so its executable can be replaced.
-pkill -f '^(.*/)?deckdisplay-client( |$)' 2>/dev/null || true
-mkdir -p "$PREFIX" "$APPS"
-for f in deckdisplay-client deckdisplay.sh update.py uninstall.sh usb-gadget.sh dhcp-mini.py icon.png VERSION LICENSE THIRD-PARTY-NOTICES.txt; do
-    [ -f "$SRC/$f" ] && install -m 0644 "$SRC/$f" "$PREFIX/$f"
+# Stage on the destination filesystem. Test the new client and package before
+# changing the working installation. Renaming is safe even if the old client is
+# running; that process keeps its executable and the next launch uses the update.
+PARENT="$(dirname -- "$PREFIX")"
+mkdir -p -- "$PARENT"
+# An existing prefix may itself be a mount point (such as an SD card).
+STAGING_BASE="$PARENT"
+[ ! -d "$PREFIX" ] || STAGING_BASE="$PREFIX"
+STAGED="$(mktemp -d "$STAGING_BASE/.deckdisplay-install.XXXXXXXX")"
+BINARIES=(deckdisplay-client deckdisplay.sh uninstall.sh usb-gadget.sh)
+DATA=(update.py dhcp-mini.py icon.png)
+for f in "${BINARIES[@]}" "${DATA[@]}" VERSION; do
+    [ -s "$SRC/$f" ] || die "$(t "The package is incomplete. Missing:" "В пакете не хватает файла:") $f"
 done
-chmod 0755 "$PREFIX/deckdisplay-client" "$PREFIX/deckdisplay.sh" "$PREFIX/uninstall.sh" "$PREFIX/usb-gadget.sh"
+for f in "${BINARIES[@]}"; do
+    install -m 0755 -- "$SRC/$f" "$STAGED/$f"
+done
+for f in "${DATA[@]}" LICENSE THIRD-PARTY-NOTICES.txt VERSION; do
+    if [ -f "$SRC/$f" ]; then
+        install -m 0644 -- "$SRC/$f" "$STAGED/$f"
+    fi
+done
 
-if ! "$PREFIX/deckdisplay-client" --version >/dev/null 2>&1; then
-    warn "$(t "The client does not start on this system:" "Клиент не запускается на этой системе:")"
-    "$PREFIX/deckdisplay-client" --version || true
+if ! VERSION="$("$STAGED/deckdisplay-client" --version)"; then
     die "$(t "Installation stopped. Please report this at" "Установка остановлена. Сообщите об этом:") https://github.com/$REPO/issues"
 fi
-VERSION="$("$PREFIX/deckdisplay-client" --version)"
+if ! [[ "$VERSION" =~ ^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ ]] || [ "$VERSION" != "$(cat "$STAGED/VERSION")" ]; then
+    die "$(t "The client version does not match the package." "Версия клиента не совпадает с версией пакета.")"
+fi
+
+mkdir -p -- "$PREFIX" "$APPS" "$STAGED/.previous"
+FILES=()
+for f in "${BINARIES[@]}" "${DATA[@]}" LICENSE THIRD-PARTY-NOTICES.txt VERSION; do
+    [ -f "$STAGED/$f" ] || continue
+    [ ! -d "$PREFIX/$f" ] || die "$(t "Cannot replace a directory:" "Не удаётся заменить каталог:") $PREFIX/$f"
+    FILES+=("$f")
+    if [ -e "$PREFIX/$f" ] || [ -L "$PREFIX/$f" ]; then
+        cp -a -- "$PREFIX/$f" "$STAGED/.previous/$f"
+    fi
+done
+
+# Each rename is atomic. If one fails, try to roll back earlier replacements
+# instead of leaving a mixture of files. This is not a power-loss transaction.
+REPLACED=()
+for f in "${FILES[@]}"; do
+    if ! mv -fT -- "$STAGED/$f" "$PREFIX/$f"; then
+        for old in "${REPLACED[@]}"; do
+            if [ -e "$STAGED/.previous/$old" ] || [ -L "$STAGED/.previous/$old" ]; then
+                mv -fT -- "$STAGED/.previous/$old" "$PREFIX/$old" || KEEP_STAGED=1
+            else
+                rm -f -- "$PREFIX/$old" || KEEP_STAGED=1
+            fi
+        done
+        if [ "$KEEP_STAGED" = 1 ]; then
+            warn "$(t "Could not fully restore the previous version. Backup:" "Не удалось полностью восстановить прежнюю версию. Резервная копия:") $STAGED/.previous"
+        fi
+        die "$(t "Could not replace the file:" "Не удалось заменить файл:") $PREFIX/$f"
+    fi
+    REPLACED+=("$f")
+done
 
 DESKTOP_FILE="$APPS/deckdisplay.desktop"
 cat > "$DESKTOP_FILE" <<ENTRY

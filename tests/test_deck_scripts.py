@@ -108,6 +108,7 @@ def test_installer_installs_into_the_home_directory_and_uninstalls(tmp_path):
     client.write_text("#!/bin/sh\necho 9.9.9\n")
     client.chmod(0o755)
     (package / "icon.png").write_bytes(b"png")
+    (package / "update.py").write_text("# updatable package\n")
     (package / "VERSION").write_text("9.9.9\n")
     home = tmp_path / "home"
     (home / "Desktop").mkdir(parents=True)
@@ -167,6 +168,7 @@ def test_uninstalling_from_anywhere_and_in_russian(tmp_path):
     client = package / "deckdisplay-client"
     client.write_text("#!/bin/sh\necho 9.9.9\n")
     client.chmod(0o755)
+    (package / "update.py").write_text("# updatable package\n")
     (package / "VERSION").write_text("9.9.9\n")
     home = tmp_path / "home"
     (home / "Desktop").mkdir(parents=True)
@@ -196,3 +198,55 @@ def test_uninstalling_from_anywhere_and_in_russian(tmp_path):
     (stranger / "precious.txt").write_text("keep me")
     refused = subprocess.run(["bash", str(stranger / "uninstall.sh")], **run)
     assert refused.returncode != 0 and (stranger / "precious.txt").exists()
+
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs Linux")
+@pytest.mark.parametrize("broken", ["not-runnable", "wrong-version", "missing-updater", "rename-fails"])
+def test_failed_upgrade_leaves_working_deck_installation_untouched(tmp_path, broken):
+    if os.geteuid() == 0:
+        pytest.skip("the installer refuses to run as root")
+    package = tmp_path / "package"
+    package.mkdir()
+    for name in ("deckdisplay.sh", "install.sh", "uninstall.sh", "usb-gadget.sh", "dhcp-mini.py"):
+        (package / name).write_bytes(open(os.path.join(DECK, name), "rb").read())
+    (package / "deckdisplay-client").write_text(
+        "#!/bin/sh\nexit 1\n" if broken == "not-runnable" else "#!/bin/sh\necho 9.9.9\n")
+    (package / "icon.png").write_bytes(b"new icon")
+    if broken != "missing-updater":
+        (package / "update.py").write_bytes(b"new updater")
+    (package / "VERSION").write_text("9.9.8\n" if broken == "wrong-version" else "9.9.9\n")
+
+    home = tmp_path / "home"
+    prefix = home / ".local/share/deckdisplay"
+    prefix.mkdir(parents=True)
+    old = {"deckdisplay-client": b"old client", "deckdisplay.sh": b"old launcher",
+           "icon.png": b"old icon", "update.py": b"old updater", "VERSION": b"9.9.7\n"}
+    for name, body in old.items():
+        (prefix / name).write_bytes(body)
+
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    killed = tmp_path / "pkill.log"
+    (tools / "pkill").write_text('#!/bin/sh\ntouch "$DECKDISPLAY_TEST_PKILL"\n')
+    (tools / "pkill").chmod(0o755)
+    if broken == "rename-fails":
+        move = tools / "mv"
+        move.write_text("""#!/bin/sh
+n=$(cat "$DECKDISPLAY_TEST_MOVES" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "$DECKDISPLAY_TEST_MOVES"
+[ "$n" -ne 3 ] || exit 1
+exec /bin/mv "$@"
+""")
+        move.chmod(0o755)
+    env = {"HOME": str(home), "PATH": "%s:/usr/bin:/bin" % tools,
+           "XDG_DATA_HOME": str(home / ".local/share"), "DECKDISPLAY_TEST_PKILL": str(killed),
+           "DECKDISPLAY_SYSROOT": str(tmp_path / "sysroot"), "LANG": "C",
+           "DECKDISPLAY_TEST_MOVES": str(tmp_path / "moves.log")}
+    done = subprocess.run(["bash", str(package / "install.sh"), "--no-usb"], env=env, capture_output=True,
+                          text=True, stdin=subprocess.DEVNULL, start_new_session=True, timeout=30)
+    assert done.returncode != 0, done.stdout + done.stderr
+    assert {path.name: path.read_bytes() for path in prefix.iterdir()} == old
+    assert not killed.exists(), "an update must not interrupt a running client"
+    assert not list(prefix.glob(".deckdisplay-install.*")), "the staging folder must be cleaned up"

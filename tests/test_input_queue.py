@@ -15,7 +15,7 @@ def test_client_backpressure(case, tmp_path, repo_root):
     if deps.returncode:
         pytest.skip("SDL/FFmpeg development files unavailable")
     exe = str(tmp_path / case)
-    wrappers = ["-Wl,--wrap=avcodec_send_packet,--wrap=avcodec_receive_frame"] if case == "decoder_retry" else []
+    wrappers = ["-Wl,--wrap=avcodec_send_packet,--wrap=avcodec_receive_frame"] if case == "decoder_retry" else ["-Wl,--wrap=recv"]
     subprocess.run(["cc", "-std=gnu11", "-O2", "-Werror", "tests/%s.c" % case, *wrappers,
                     "client/src/util.c", "client/src/video.c", *shlex.split(deps.stdout), "-lm", "-o", exe],
                    cwd=repo_root, check=True)

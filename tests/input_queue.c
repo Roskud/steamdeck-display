@@ -4,6 +4,46 @@
 
 void app_wake(App *app) { (void)app; }
 
+static size_t read_size;
+
+/* A quiet socket records the requested read size without involving a real host. */
+ssize_t __wrap_recv(int fd, void *data, size_t len, int flags) {
+    (void)fd; (void)data; (void)flags;
+    read_size = len;
+    errno = EAGAIN;
+    return -1;
+}
+
+static void test_read_budget(void) {
+    Net n = {.conn_fd = 0, .hello_done = true, .rx_cap = 16u * 1024u * 1024u};
+    n.rx = calloc(n.rx_cap, 1);
+    assert(n.rx);
+
+    /* A prior large keyframe grew the allocation; do not refill all of it
+     * before processing complete messages already in the buffer. */
+    n.rx_len = RX_SOFT_LIMIT;
+    wr32(n.rx, n.rx_len - DD_HEADER_SIZE);
+    n.rx[4] = 255; /* ignored in this test */
+    read_size = 0;
+    conn_read(&n);
+    assert(read_size == 0 && n.rx_len == 0);
+
+    n.rx_len = RX_SOFT_LIMIT - 8192;
+    wr32(n.rx, n.rx_len - DD_HEADER_SIZE);
+    read_size = 0;
+    conn_read(&n);
+    assert(read_size == 8192 && n.rx_len == 0);
+
+    /* The soft limit must not prevent finishing a larger, valid message. */
+    n.rx_len = RX_SOFT_LIMIT;
+    wr32(n.rx, DD_MAX_PAYLOAD);
+    read_size = 0;
+    conn_read(&n);
+    assert(read_size >= DD_MAX_PAYLOAD + DD_HEADER_SIZE - RX_SOFT_LIMIT);
+    assert(n.rx_len == RX_SOFT_LIMIT);
+    free(n.rx);
+}
+
 static void input(Net *n, int kind, int id, int state, int x) {
     uint8_t event[DD_INPUT_EVENT_SIZE] = {kind, id, state};
     wr32(event + 4, x);
@@ -11,6 +51,7 @@ static void input(Net *n, int kind, int id, int state, int x) {
 }
 
 int main(void) {
+    test_read_budget();
     int pair[2], pipefd[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair) == 0);
     assert(pipe2(pipefd, O_NONBLOCK) == 0);

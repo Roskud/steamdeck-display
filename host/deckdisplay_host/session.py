@@ -155,6 +155,11 @@ class StreamSession:
     def stopping(self) -> bool:
         return self._stop.is_set()
 
+    @property
+    def capture_pid(self) -> Optional[int]:
+        encoder = self._encoder
+        return encoder.capture_pid if encoder is not None else None
+
     def stop(self, reason: str = "stopped") -> None:
         """Ends the session (callable from any thread)."""
         self._end(reason, "")

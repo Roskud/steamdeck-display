@@ -66,27 +66,23 @@ function resetTilt() {
 demo.addEventListener('pointerleave', resetTilt);
 motion.addEventListener('change', resetTilt);
 
-// Downloads always point to GitHub's latest stable release, even if the API is offline.
+// Revalidate on navigation so the badge and GitHub's latest download links agree.
+const releaseVersion = document.querySelector('#version');
+const releaseFallback = releaseVersion.textContent;
 async function releaseLabel() {
-  const version = document.querySelector('#version');
-  const valid = tag => /^v\d+\.\d+\.\d+$/.test(tag);
-  try {
-    const cached = JSON.parse(sessionStorage.getItem('dd-version'));
-    if (cached && valid(cached.tag) && Date.now() - cached.at < 900000) {
-      version.textContent = cached.tag;
-      return;
-    }
-  } catch {}
+  releaseVersion.textContent = releaseFallback;
   try {
     const res = await fetch('https://api.github.com/repos/Roskud/steamdeck-display/releases/latest',
-                            {credentials: 'omit', referrerPolicy: 'no-referrer',
+                            {credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-cache',
                              signal: AbortSignal.timeout ? AbortSignal.timeout(4500) : undefined});
     if (!res.ok) return;
     const {tag_name: tag} = await res.json();
-    if (valid(tag)) {
-      version.textContent = tag;
-      sessionStorage.setItem('dd-version', JSON.stringify({tag, at: Date.now()}));
-    }
-  } catch {}
+    if (typeof tag === 'string' && /^v\d+\.\d+\.\d+$/.test(tag)) releaseVersion.textContent = tag;
+  } catch {
+    // The releases page and downloads still work when the separate API is unreachable.
+  }
 }
 releaseLabel();
+window.addEventListener('pageshow', event => {
+  if (event.persisted) releaseLabel();
+});

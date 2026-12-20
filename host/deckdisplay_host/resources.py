@@ -408,10 +408,12 @@ def _gb(value: float) -> str:
 
 def describe(snapshot: Dict[str, dict]) -> str:
     """One log line for a snapshot."""
-    own, encoder, system, gpu = (snapshot.get(key) or {} for key in ("own", "encoder", "system", "gpu"))
+    own, encoder, capture, system, gpu = (snapshot.get(key) or {} for key in
+                                         ("own", "encoder", "capture", "system", "gpu"))
     parts = []
+    handles = "handles" if sys.platform == "win32" else "files"
     text = "program %s" % _mb(own.get("memory", 0))
-    for key, label in (("handles", "handles" if sys.platform == "win32" else "files"), ("threads", "threads")):
+    for key, label in (("handles", handles), ("threads", "threads")):
         if key in own:
             text += ", %d %s" % (own[key], label)
     if "gdi" in own:
@@ -422,8 +424,14 @@ def describe(snapshot: Dict[str, dict]) -> str:
         if "process" in gpu:
             text += ", graphics memory %s" % _mb(gpu["process"])
         parts.append(text)
+    if capture:
+        text = "GDI capture %s" % _mb(capture.get("memory", 0))
+        for key, label in (("handles", handles), ("threads", "threads")):
+            if key in capture:
+                text += ", %d %s" % (capture[key], label)
+        parts.append(text)
     loads = ["%s %.2f %%" % (name, proc["cpu_percent"])
-             for name, proc in (("app", own), ("ffmpeg", encoder)) if "cpu_percent" in proc]
+             for name, proc in (("app", own), ("ffmpeg", encoder), ("GDI capture", capture)) if "cpu_percent" in proc]
     if loads:
         parts.append("interval CPU: " + ", ".join(loads))
     text = "system:"
@@ -445,6 +453,7 @@ class ResourceMonitor:
     """Writes a snapshot to the log every half minute (every five when idle) and acts on the numbers.
 
     encoder_pid()      the pid of the running ffmpeg, or None
+    capture_pid()      the pid of the separate GDI worker, or None
     stream_text()      a few words about the stream for the log line ("" when idle)
     restart_encoder(reason_text)   called when the encoder has outgrown its limit
     warn(text)         shown to the user (the log tab) as well as written to the log
@@ -453,8 +462,10 @@ class ResourceMonitor:
 
     def __init__(self, encoder_pid: Callable[[], Optional[int]], stream_text: Callable[[], str],
                  restart_encoder: Callable[[str], None], warn: Callable[[str], None],
-                 wants_awake: Callable[[], bool] = lambda: False) -> None:
+                 wants_awake: Callable[[], bool] = lambda: False, *,
+                 capture_pid: Callable[[], Optional[int]] = lambda: None) -> None:
         self._encoder_pid = encoder_pid
+        self._capture_pid = capture_pid
         self._stream_text = stream_text
         self._restart_encoder = restart_encoder
         self._warn = warn
@@ -462,6 +473,7 @@ class ResourceMonitor:
         self._awake = False
         self._own_cpu = _ProcessCpu()
         self._encoder_cpu = _ProcessCpu()
+        self._capture_cpu = _ProcessCpu()
         self._gpu = GpuMemory()
         self._power = PowerEvents(self._power_event)
         self._stop = threading.Event()
@@ -495,13 +507,16 @@ class ResourceMonitor:
 
     # ---- measuring ----------------------------------------------------------------------------------
     def measure(self) -> Dict[str, dict]:
-        pid = self._encoder_pid()
+        pid, capture_pid = self._encoder_pid(), self._capture_pid()
         own = process_usage(cpu=self._own_cpu)
         own.update(gui_objects())
         if not pid:
             self._encoder_cpu.previous = None
+        if not capture_pid:
+            self._capture_cpu.previous = None
         snapshot = {"own": own, "encoder": process_usage(pid, cpu=self._encoder_cpu) if pid else {},
-                    "system": system_usage(),
+                    "capture": process_usage(capture_pid, cpu=self._capture_cpu) if capture_pid else {},
+                    "capture_pid": capture_pid, "system": system_usage(),
                     "gpu": self._gpu.read([pid] if pid else []), "stream": self._stream_text(), "encoder_pid": pid}
         self.last = snapshot
         return snapshot
@@ -520,8 +535,10 @@ class ResourceMonitor:
         now = time.monotonic()
         if system.get("memory_percent", 0) >= SYSTEM_MEMORY_WARNING and now - self._warned_system > 600:
             self._warned_system = now
-            self._warn("The computer is almost out of memory (%.0f %% in use). DeckDisplay holds %s, its ffmpeg %s."
-                       % (system["memory_percent"], _mb(own.get("memory", 0)), _mb(encoder.get("memory", 0))))
+            capture = snapshot.get("capture") or {}
+            extra = ", its GDI capture %s" % _mb(capture["memory"]) if "memory" in capture else ""
+            self._warn("The computer is almost out of memory (%.0f %% in use). DeckDisplay holds %s, its ffmpeg %s%s."
+                       % (system["memory_percent"], _mb(own.get("memory", 0)), _mb(encoder.get("memory", 0)), extra))
 
     def _run(self) -> None:
         log.info("resources: %s", describe(self.measure()))

@@ -25,8 +25,8 @@ jobs:
           python -m http.server 8112 --bind 127.0.0.1 &
           python - <<'PY'
           import shutil
+          from playwright.sync_api import expect
           from playwright.sync_api import sync_playwright
-          from pathlib import Path
           with sync_playwright() as pw:
               browser = pw.chromium.launch(executable_path=shutil.which("google-chrome"))
               issues = []
@@ -43,16 +43,22 @@ jobs:
                   if page.evaluate("document.documentElement.scrollWidth > innerWidth"):
                       issues.append(f"overflow {width}")
                   assert page.locator("h1").is_visible()
+                  expect(page.locator("#version")).to_have_text("v2.5.0")
                   assert page.locator(".actions a").count() == 2
-                  page.locator("[data-mode=mirror]").click()
+                  page.locator("[data-mode=mirror]").press("Space")
+                  expect(page.locator("[data-mode=mirror]")).to_have_attribute("aria-pressed", "true")
                   assert page.locator(".mirror .second").evaluate("el=>getComputedStyle(el).opacity") == "0"
                   page.locator("[data-mode=extend]").click()
                   assert page.locator(".second").evaluate("el=>getComputedStyle(el).opacity") == "1"
                   if width < 761:
-                      page.locator(".menu").click()
+                      page.locator(".menu").press("Enter")
                       assert page.locator("#nav").is_visible()
+                      page.keyboard.press("Escape")
+                      expect(page.locator(".menu")).to_be_focused()
+                      page.locator(".menu").press("Enter")
                       page.locator("#nav a[href='#install']").click()
                       assert not page.locator("#nav").is_visible()
+                      expect(page.locator("#install")).to_be_focused()
                   page.locator("[data-link=usb]").click()
                   assert page.locator("a[data-view=usb]").is_visible()
                   if width == 390:
@@ -65,6 +71,34 @@ jobs:
                     ? document.getElementById(a.hash.slice(1)) : a.href.startsWith("https://github.com/Roskud/steamdeck-display"))""")
                   print(width, "ok")
                   page.close()
+              # Same tab on purpose: the old sessionStorage cache showed a stale
+              # badge even when latest/download already served the new release.
+              page = browser.new_page(viewport={"width":390, "height":844})
+              latest = "https://api.github.com/repos/Roskud/steamdeck-display/releases/latest"
+              tag, unavailable = "v2.5.0", False
+              def reply(route):
+                  if unavailable:
+                      route.abort()
+                  else:
+                      route.fulfill(json={"tag_name": tag})
+              page.route(latest, reply)
+              page.goto("http://127.0.0.1:8112/docs/", wait_until="networkidle")
+              expect(page.locator("#version")).to_have_text("v2.5.0")
+              tag = "v2.5.1"
+              page.reload(wait_until="networkidle")
+              expect(page.locator("#version")).to_have_text("v2.5.1")
+              unavailable = True
+              page.reload(wait_until="networkidle")
+              expect(page.locator("#version")).to_have_text("Последний релиз")
+              expect(page.locator(".actions a").first).to_have_attribute(
+                  "href", "https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-Setup-x64.exe")
+              page.close()
+              page = browser.new_page(viewport={"width":320, "height":720}, java_script_enabled=False)
+              page.goto("http://127.0.0.1:8112/docs/")
+              expect(page.locator("#nav")).to_be_visible()
+              expect(page.locator("noscript a")).to_be_visible()
+              expect(page.locator(".actions a").first).to_be_visible()
+              page.close()
               browser.close()
               assert not issues, issues
           PY

@@ -178,6 +178,20 @@ def processes_memory(*names):
     return total // (1024 * 1024)
 
 
+def capture_workers(host):
+    """Report separate GDI workers; FFmpeg alone no longer accounts for CPU capture."""
+    import psutil
+    result = {}
+    for child in host.children():
+        try:
+            if "--gdi-worker" in child.cmdline():
+                memory = child.memory_info()
+                result[child.pid] = (getattr(memory, "private", 0) or memory.rss, child.num_handles())
+        except psutil.NoSuchProcess:
+            continue
+    return result
+
+
 def power_requests():
     """Who asks Windows to keep the screens on / the system awake right now."""
     done = subprocess.run(["powercfg", "/requests"], capture_output=True, text=True)
@@ -249,16 +263,18 @@ def soak(exe, work):
             check(len(client.frames) >= 30, "the program in its window finds the client by itself and streams")
             run_for(SOAK_WARMUP)
             first, frames_then = samples()[-1], len(client.frames)
+            host = psutil.Process(proc.pid)
+            workers_then = capture_workers(host)
             others_then = {name: processes_memory(name) for name in ("wudfhost.exe", "dwm.exe")}
             awake = power_requests()
             run_for(SOAK_SECONDS)
             last, frames_now = samples()[-1], len(client.frames)
+            workers_now = capture_workers(host)
             others_now = {name: processes_memory(name) for name in ("wudfhost.exe", "dwm.exe")}
             # Judge stream stability over the actual measurement interval. Killing the
             # tree can terminate FFmpeg before its supervisor, inducing a fake restart.
             running_log = read(log)
             check(proc.poll() is None, "the host is still running at the end of the soak")
-            host = psutil.Process(proc.pid)
             client.bye("quit")
             check(wait_for(lambda: not virtual_screens(), 15),
                   "a normal Deck disconnect releases the monitor before the app exits")
@@ -299,6 +315,14 @@ def soak(exe, work):
     check(grown[0] < 30 and grown[5] < 100, "memory is steady: the program %+d MB, its ffmpeg %+d MB" % (grown[0], grown[5]))
     check(grown[1] < 40 and grown[2] < 4, "so are handles (%+d) and threads (%+d)" % (grown[1], grown[2]))
     check(grown[3] < 20 and grown[4] < 20, "and the window's GDI (%+d) and USER (%+d) objects" % (grown[3], grown[4]))
+    check(len(workers_then) <= 1 and workers_then.keys() == workers_now.keys(),
+          "software capture never spawns duplicate workers or replaces a worker during the soak")
+    for pid, (before_bytes, before_handles) in workers_then.items():
+        after_bytes, after_handles = workers_now[pid]
+        growth_mb = (after_bytes - before_bytes) / (1024 * 1024)
+        growth_handles = after_handles - before_handles
+        check(growth_mb < 35 and growth_handles < 30,
+              "the separate capture worker stays steady (%+.1f MiB, %+d handles)" % (growth_mb, growth_handles))
     check(all(others_now[name] - others_then[name] < 150 for name in others_now),
           "the driver's host and the desktop compositor do not grow either")
     check(wait_for(lambda: not virtual_screens(), 15), "the virtual screen is gone once the program is")

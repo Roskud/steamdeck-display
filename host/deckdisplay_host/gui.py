@@ -380,6 +380,7 @@ class MainWindow(ctk.CTk):
         self._stream: Dict = {}
         self._log_lines = 0
         self._bitrate_job = None
+        self._pending_bitrate = None
         self._quitting = False
         self._installed = update.installed_windows()
         self._update_busy = self._install_requested = False
@@ -693,15 +694,19 @@ class MainWindow(ctk.CTk):
             self.service.request_start()
 
     def _bitrate_moved(self, value: float) -> None:
-        self.bitrate_label.configure(text=tr("bitrate_value") % int(round(value)))
+        bitrate = int(round(value))
+        self.bitrate_label.configure(text=tr("bitrate_value") % bitrate)
         if self._bitrate_job is not None:
             self.after_cancel(self._bitrate_job)
-        # Apply once the slider has rested: every change restarts the encoder.
-        self._bitrate_job = self.after(700, lambda: self._apply_bitrate(int(round(value))))
+        # Apply once the slider has rested: actual changes restart the encoder.
+        self._pending_bitrate = bitrate
+        self._bitrate_job = self.after(700, lambda: self._apply_bitrate(bitrate))
 
     def _apply_bitrate(self, value: int) -> None:
         self._bitrate_job = None
-        self._set("bitrate_mbps", value)
+        self._pending_bitrate = None
+        if value != self.settings["bitrate_mbps"]:
+            self._set("bitrate_mbps", value)
 
     def _set_autostart(self, enabled: bool) -> None:
         if not autostart.set_enabled(enabled):
@@ -855,8 +860,8 @@ class MainWindow(ctk.CTk):
             self._append_log(data["details"], "info" if result in ("installed", "present", "removed") else "warn")
         text = tr("vdd_res_" + result)
         good = result in ("installed", "present", "removed")
-        if result in ("installed", "present"):
-            self.service.request_start()        # the virtual screen comes with the next connection
+        # The next connection will use the driver. Driver setup is not consent
+        # to resume streaming after Stop or to disregard disabled auto-connect.
         self._update_vdd_button()
         self.display_hint.configure(text=text, text_color=GREEN if good else AMBER)
         if data.get("report"):
@@ -1191,6 +1196,13 @@ class MainWindow(ctk.CTk):
         if self._quitting:
             return
         self._quitting = True
+        if self._bitrate_job is not None:
+            self.after_cancel(self._bitrate_job)
+            self._bitrate_job = None
+            value, self._pending_bitrate = self._pending_bitrate, None
+            # Keep the new setting without restarting a stream we're closing.
+            if value is not None and value != self.settings["bitrate_mbps"]:
+                self.settings.set("bitrate_mbps", value)
         for job in self._animations.values():
             self.after_cancel(job)
         self._animations.clear()

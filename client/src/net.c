@@ -552,7 +552,7 @@ static void parse_messages(Net *n) {
 static void conn_read(Net *n) {
     for (int round = 0; round < 32 && n->conn_fd >= 0; round++) {
         size_t need = 65536;
-        bool first_complete = false;
+        size_t budget = RX_SOFT_LIMIT;
         if (n->rx_len >= DD_HEADER_SIZE) {
             size_t total = DD_HEADER_SIZE + (size_t)rd32(n->rx);
             if (total > DD_HEADER_SIZE + DD_MAX_PAYLOAD) {
@@ -563,14 +563,20 @@ static void conn_read(Net *n) {
                 if (total - n->rx_len > need) {
                     need = total - n->rx_len;
                 }
-            } else {
-                first_complete = true;
+                /* Finish one large frame even when it crosses the soft limit. */
+                if (total > budget) {
+                    budget = total;
+                }
             }
         }
+        if (n->rx_len >= budget) {
+            break; /* plenty buffered: decode before reading more */
+        }
+        budget -= n->rx_len;
+        if (need > budget) {
+            need = budget;
+        }
         if (n->rx_cap - n->rx_len < need) {
-            if (first_complete && n->rx_len >= RX_SOFT_LIMIT) {
-                break; /* plenty buffered: decode before reading more */
-            }
             size_t cap = n->rx_cap;
             while (cap - n->rx_len < need) {
                 cap *= 2;
@@ -584,6 +590,9 @@ static void conn_read(Net *n) {
             n->rx_cap = cap;
         }
         size_t space = n->rx_cap - n->rx_len;
+        if (space > budget) {
+            space = budget;
+        }
         ssize_t r = recv(n->conn_fd, n->rx + n->rx_len, space, 0);
         if (r > 0) {
             n->rx_len += (size_t)r;

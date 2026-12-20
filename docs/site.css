@@ -213,7 +213,8 @@ footer .brand img{width:30px}
   html{scroll-behavior:auto}
   *,*::before,*::after{transition:none!important;animation:none!important}
 }
-.platform-note{font-size:13px!important;line-height:1.55!important;color:var(--muted);margin:0 0 12px!important}
+.intro>.platform-note{font-size:13px;line-height:1.55;color:var(--muted);margin:0 0 12px}
+.demo-meta{display:grid;justify-items:center}
 .demo-caption{min-height:2.9em;max-width:37ch;margin:12px auto 0;text-align:center;color:var(--muted);font-size:13px;padding:0 8px}
 .minorlink{margin-top:12px;color:var(--muted);font-size:13px;text-decoration:underline;text-underline-offset:3px;align-self:start}
 .faq details a,.setup-note a{color:#8ce4ff;text-decoration:underline;text-underline-offset:3px}
@@ -225,5 +226,5 @@ html:not(.js) .switch{display:none}
   html:not(.js) nav{display:flex;position:static;order:3;flex:0 0 100%;gap:0;justify-content:space-between;padding:0;background:transparent;border:0;box-shadow:none}
   html:not(.js) nav a{font-size:13px;padding:7px}
   html:not(.js) .menu{display:none}
-  .platform-note{margin-inline:auto!important}
+  .intro>.platform-note{margin-inline:auto}
 }

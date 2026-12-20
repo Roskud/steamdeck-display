@@ -218,11 +218,14 @@ class WindowsInjector(InputInjector):
         if not flags:
             return
         with self._lock:
+            if not self._send(self._mouse_input(flags[0] if down else flags[1], data=flags[2])):
+                return
+            # Track what Windows accepted, not what the client attempted. A
+            # rejected release stays pending so lifecycle cleanup can retry it.
             if down:
                 self._buttons.add(button)
             else:
                 self._buttons.discard(button)
-        self._send(self._mouse_input(flags[0] if down else flags[1], data=flags[2]))
 
     def mouse_wheel(self, dx: int, dy: int) -> None:
         w = self._w
@@ -238,16 +241,17 @@ class WindowsInjector(InputInjector):
         if not mapping:
             return
         scan, extended = mapping
-        with self._lock:
-            if down:
-                self._keys.add(usage)
-            else:
-                self._keys.discard(usage)
         flags = w.KEYEVENTF_SCANCODE | (w.KEYEVENTF_EXTENDEDKEY if extended else 0) | (0 if down else w.KEYEVENTF_KEYUP)
         item = w.INPUT()
         item.type = w.INPUT_KEYBOARD
         item.ki = w.KEYBDINPUT(0, scan, flags, 0, 0)
-        self._send(item)
+        with self._lock:
+            if not self._send(item):
+                return
+            if down:
+                self._keys.add(usage)
+            else:
+                self._keys.discard(usage)
 
     # -- touch ----------------------------------------------------------------------------
     def touch(self, e: P.InputEvent) -> None:
@@ -359,9 +363,7 @@ class WindowsInjector(InputInjector):
         with self._lock:
             self._cancel_touches()
             buttons, keys = list(self._buttons), list(self._keys)
-            mouse_finger, self._mouse_finger = self._mouse_finger, None
-        if mouse_finger is not None and 1 not in buttons:
-            buttons.append(1)
+            self._mouse_finger = None
         for button in buttons:
             self.mouse_button(button, False)
         for usage in keys:

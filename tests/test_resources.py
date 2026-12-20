@@ -230,3 +230,35 @@ def test_slow_gpu_counter_is_only_closed_by_its_reader():
     monitor._gpu = SimpleNamespace(close=lambda: closed.append(True))
     monitor.stop()
     assert not closed
+
+
+def test_snapshot_tracks_gdi_worker_separately_and_resets_its_cpu_sample(monkeypatch):
+    calls = []
+    worker = [123]
+
+    def usage(pid=None, *, cpu):
+        calls.append((pid, cpu))
+        if pid == 123:
+            cpu.previous = ("sampled",)
+        return {"memory": (32 if pid == 123 else 16) * MB, "threads": 2, "handles": 7, "cpu_percent": 1.5}
+
+    monkeypatch.setattr(resources, "process_usage", usage)
+    monkeypatch.setattr(resources, "gui_objects", lambda: {})
+    monkeypatch.setattr(resources, "system_usage", lambda: {})
+    monitor = ResourceMonitor(lambda: 42, lambda: "", lambda reason: None, lambda message: None,
+                              capture_pid=lambda: worker[0])
+    monkeypatch.setattr(monitor._gpu, "read", lambda pids: {})
+    snapshot = monitor.measure()
+    assert [pid for pid, _ in calls] == [None, 42, 123]
+    assert len({id(cpu) for _, cpu in calls}) == 3
+    assert snapshot["capture_pid"] == 123 and snapshot["capture"]["memory"] == 32 * MB
+    line = describe(snapshot)
+    handles = "handles" if sys.platform == "win32" else "files"
+    assert f"| GDI capture 32 MB, 7 {handles}, 2 threads" in line
+    assert "ffmpeg 1.50 %, GDI capture 1.50 %" in line
+
+    worker[0] = None
+    idle = monitor.measure()
+    assert idle["capture"] == {} and idle["capture_pid"] is None
+    assert "GDI capture" not in describe(idle)
+    assert calls[2][1].previous is None
