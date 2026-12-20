@@ -256,7 +256,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    if (sys.argv[1:] if argv is None else argv) == ["--display-worker"]:
+    raw_args = sys.argv[1:] if argv is None else argv
+    if raw_args[:1] == ["--gdi-worker"]:
+        from .encoder import run_gdi_worker
+        return run_gdi_worker(raw_args[1:])
+    if raw_args == ["--display-worker"]:
         # No GUI, logging, settings, discovery or update checks in the helper.
         from .parsecvdd import serve_driver
         return serve_driver()

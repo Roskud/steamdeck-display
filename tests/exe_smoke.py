@@ -46,8 +46,11 @@ def selftest(exe, work, env):
 def headless_stream(exe, work, env):
     log = os.path.join(work, "headless.log")
     with FakeClient(width=1280, height=800, refresh=60) as client:
+        # Selftest exercises automatic selection. Force GDI here so every build
+        # also exercises the packaged raw-frame worker and its inherited pipes.
         proc = subprocess.Popen([exe, "--headless", "--connect", "127.0.0.1:%d" % client.port, "--fps", "30",
-                                 "--bitrate", "8", "--duration", "60", "--exit-when-ended", "--log-file", log], env=env)
+                                 "--capture", "gdigrab", "--encoder", "x264", "--bitrate", "8",
+                                 "--duration", "60", "--exit-when-ended", "--log-file", log], env=env)
         got = client.wait_frames(60, 120)
         if not got:
             proc.kill()

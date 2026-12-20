@@ -1,0 +1,191 @@
+import ctypes
+import io
+from threading import Event
+from types import SimpleNamespace
+
+import pytest
+
+from deckdisplay_host import gdi_capture as g
+
+
+def _config(**kwargs):
+    config = dict(x=-7, y=12, width=2, height=2, fps=30, draw_cursor=True)
+    config.update(kwargs)
+    return SimpleNamespace(**config)
+
+
+class _Gdi:
+    def __init__(self):
+        self.calls = []
+        self.bitmap = (ctypes.c_ubyte * 16)(*range(16))
+        self.flags = g._CURSOR_SHOWING
+        self.monitor = 81
+        self.blt_ok = True
+        self.select_result = 23
+
+    def set_dpi(self, handle):
+        self.calls.append(("dpi", handle))
+        return 17
+
+    def monitor_from_rect(self, rect, flags):
+        assert flags == 0
+        q = rect._obj
+        assert (q.left, q.top, q.right, q.bottom) == (-7, 12, -5, 14)
+        return self.monitor
+
+    def monitor_info(self, monitor, ptr):
+        assert monitor == self.monitor
+        assert ptr._obj.cbSize == ctypes.sizeof(g._MonitorInfo)
+        ptr._obj.rcMonitor = g._Rect(-10, 0, 0, 20)
+        return 1
+
+    def get_dc(self, hwnd):
+        assert hwnd is None
+        return 21
+
+    def create_dc(self, dc):
+        assert dc == 21
+        return 22
+
+    def create_dib(self, dc, info, colors, bits, section, offset):
+        h = info._obj.bmiHeader
+        assert (h.biSize, h.biWidth, h.biHeight, h.biPlanes, h.biBitCount, h.biCompression) == (40, 2, -2, 1, 32, 0)
+        assert colors == 0 and section is None and offset == 0
+        bits._obj.value = ctypes.addressof(self.bitmap)
+        return 24
+
+    def select_object(self, dc, obj):
+        self.calls.append(("select", dc, obj))
+        return self.select_result
+
+    def delete_object(self, obj):
+        self.calls.append(("delete", obj))
+        return 1
+
+    def delete_dc(self, dc):
+        self.calls.append(("delete_dc", dc))
+        return 1
+
+    def release_dc(self, hwnd, dc):
+        self.calls.append(("release_dc", hwnd, dc))
+        return 1
+
+    def bit_blt(self, *args):
+        self.calls.append(("blt", *args))
+        return self.blt_ok
+
+    def flush(self):
+        self.calls.append(("flush",))
+        return 1
+
+    def cursor_info(self, ptr):
+        ci = ptr._obj
+        assert ci.cbSize == ctypes.sizeof(g._CursorInfo)
+        ci.flags = self.flags
+        ci.hCursor = 61
+        ci.ptScreenPos = g._Point(-6, 12)
+        self.calls.append(("cursor",))
+        return 1
+
+    def icon_info(self, cursor, ptr):
+        assert cursor == 61
+        ptr._obj.xHotspot = 2
+        ptr._obj.yHotspot = 1
+        ptr._obj.hbmMask = 62
+        ptr._obj.hbmColor = 63
+        return 1
+
+    def draw_icon(self, *args):
+        self.calls.append(("draw", *args))
+        return 1
+
+
+def test_frame_uses_only_srccopy_flushes_and_releases_owned_objects(monkeypatch):
+    api = _Gdi()
+    monkeypatch.setattr(g, "_Windows", lambda: api)
+    stop = Event()
+
+    class Pipe(io.BytesIO):
+        def write(self, data):
+            assert api.calls[-1] == ("flush",)
+            n = super().write(data[:4])
+            if self.tell() == 16:
+                stop.set()
+            return n
+
+    p = Pipe()
+    g.capture_frames(_config(), p, stop)
+    assert p.getvalue() == bytes(range(16))
+    assert not p.closed
+    assert api.calls == [
+        ("dpi", -4), ("select", 22, 24),
+        ("blt", 22, 0, 0, 2, 2, 21, -7, 12, 0x00CC0020),
+        ("cursor",), ("delete", 63), ("delete", 62),
+        ("draw", 22, -1, -1, 61, 0, 0, 0, None, 3), ("flush",),
+        ("select", 22, 23), ("delete", 24), ("delete_dc", 22), ("release_dc", None, 21), ("dpi", 17),
+    ]
+
+
+@pytest.mark.parametrize("flags,draw", [(0, True), (3, True), (1, False)])
+def test_hidden_suppressed_or_disabled_cursor_is_never_drawn(monkeypatch, flags, draw):
+    api = _Gdi()
+    api.flags = flags
+    monkeypatch.setattr(g, "_Windows", lambda: api)
+
+    class ClosedPipe:
+        def write(self, data):
+            raise BrokenPipeError
+
+    g.capture_frames(_config(draw_cursor=draw), ClosedPipe(), Event())
+    assert ("cursor",) in api.calls if draw else ("cursor",) not in api.calls
+    assert not [event for event in api.calls if event[0] == "draw"]
+    assert api.calls[-3:] == [("delete_dc", 22), ("release_dc", None, 21), ("dpi", 17)]
+
+
+def test_select_object_failure_cleans_unselected_dib_and_dcs(monkeypatch):
+    api = _Gdi()
+    api.select_result = g._HGDI_ERROR
+    monkeypatch.setattr(g, "_Windows", lambda: api)
+    monkeypatch.setattr(g, "_win_error", lambda n: OSError(n))
+    with pytest.raises(OSError, match="SelectObject"):
+        g.capture_frames(_config(), io.BytesIO(), Event())
+    assert api.calls[-4:] == [("delete", 24), ("delete_dc", 22), ("release_dc", None, 21), ("dpi", 17)]
+
+
+def test_monitor_move_aborts_and_releases_dc(monkeypatch):
+    api = _Gdi()
+    monkeypatch.setattr(g, "_Windows", lambda: api)
+    clock = iter((0.0, 0.0, 0.0, 1.01))
+    monkeypatch.setattr(g.time, "perf_counter", lambda: next(clock))
+
+    class SimulatedStop:
+        def is_set(self):
+            return False
+
+        def wait(self, seconds):
+            assert seconds == pytest.approx(1 / 30)
+            api.monitor += 1
+            return False
+
+    with pytest.raises(OSError, match="monitor changed"):
+        g.capture_frames(_config(draw_cursor=False), io.BytesIO(), SimulatedStop())
+    assert len([c for c in api.calls if c[0] == "blt"]) == 1
+    assert api.calls[-2:] == [("release_dc", None, 21), ("dpi", 17)]
+
+
+def test_partial_pipe_write_stops_when_event_set():
+    stop = Event()
+
+    class Pipe:
+        def write(self, data):
+            stop.set()
+            return 1
+
+    assert not g._write_frame(Pipe(), memoryview(b"abcd"), stop)
+
+
+@pytest.mark.parametrize("options", [dict(width=0), dict(height=-1), dict(fps=0), dict(fps=float("nan"))])
+def test_bad_configuration_does_not_acquire_windows_resources(monkeypatch, options):
+    monkeypatch.setattr(g, "_Windows", lambda: pytest.fail("acquired resources"))
+    with pytest.raises(ValueError):
+        g.capture_frames(_config(**options), io.BytesIO(), Event())

@@ -175,7 +175,73 @@ def test_pipelines_prefer_gpu_path_and_end_with_software():
     cpu = " ".join(pipes[1].args)
     assert "hwdownload,format=bgra,scale=out_color_matrix=bt709:out_range=tv,format=nv12" in cpu
     gdi = " ".join(pipes[-1].args)
-    assert "-f gdigrab -framerate 60 -draw_mouse 1 -offset_x 1920 -offset_y 0 -video_size 1280x800 -i desktop" in gdi
+    assert "-f rawvideo -pixel_format bgr0 -video_size 1280x800 -framerate 60 -i pipe:0" in gdi
+    assert "-f gdigrab" not in gdi
+    assert pipes[-1].gdi.worker_args() == ("1920", "0", "1280", "800", "60", "1")
+    assert all(p.gdi is None for p in pipes if p.capture != "gdigrab")
+
+
+def test_gdi_worker_does_not_depend_on_ffmpegs_gdigrab_demuxer():
+    from dataclasses import replace
+    info = replace(_windows_ffmpeg(), devices=frozenset())
+    display = replace(_windows_display(virtual=True, vendor=VENDOR_AMD), x=-1280, y=-800)
+    pipes = build_pipelines(display, StreamParams(draw_cursor=False), info)
+    assert [pipeline.key for pipeline in pipes] == ["gdigrab/libx264/cpu"]
+    assert pipes[0].gdi.worker_args() == ("-1280", "-800", "1280", "800", "60", "0")
+
+
+def test_gdi_worker_ffmpeg_pipe_streams_and_reaps_both_children(ffmpeg_info, monkeypatch):
+    import sys
+    import time
+    from deckdisplay_host.encoder import EncoderProcess, GDICapture
+
+    video = (
+        "import sys, time\n"
+        "frame = bytes([0, 0, 255, 0]) * (64 * 32) + bytes([255, 0, 0, 0]) * (64 * 32)\n"
+        "for _ in range(250):\n"
+        "    sys.stdout.buffer.write(frame)\n"
+        "    sys.stdout.buffer.flush()\n"
+        "    time.sleep(0.01)\n"
+    )
+    monkeypatch.setattr(GDICapture, "command", lambda self: [sys.executable, "-B", "-c", video])
+    display = _windows_display(virtual=True, vendor=VENDOR_AMD, width=64, height=64)
+    pipeline = build_pipelines(display, StreamParams(fps=30), ffmpeg_info)[0]
+    items = []
+    proc = EncoderProcess(ffmpeg_info.path, pipeline, items.append)
+    proc.start()
+    try:
+        until = time.monotonic() + 8
+        while proc.alive and proc.frames < 5 and time.monotonic() < until:
+            time.sleep(0.02)
+        assert proc.frames >= 5, proc.stderr_tail
+    finally:
+        proc.stop()
+
+    assert proc.returncode is not None
+    assert proc._capture_proc.poll() is not None
+    assert all(not thread.is_alive() for thread in proc._threads)
+    output = b"".join(item.data for item in items if isinstance(item, VideoFrame))
+    decoded = subprocess.run([ffmpeg_info.path, "-v", "error", "-f", "h264", "-i", "pipe:0",
+                              "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
+                             input=output, capture_output=True, timeout=8, check=True).stdout
+    assert len(decoded) == 64 * 64 * 3
+    assert decoded[0] > 220 and decoded[2] < 30
+    bottom = 63 * 64 * 3
+    assert decoded[bottom] < 30 and decoded[bottom + 2] > 220
+
+
+def test_gdi_worker_is_reaped_if_encoder_cannot_start(tmp_path, monkeypatch):
+    import sys
+    from deckdisplay_host.encoder import EncoderProcess, GDICapture
+
+    monkeypatch.setattr(GDICapture, "command",
+                        lambda self: [sys.executable, "-B", "-c", "import time; time.sleep(30)"])
+    display = _windows_display(virtual=True, vendor=VENDOR_AMD)
+    pipeline = build_pipelines(display, StreamParams(), _windows_ffmpeg())[0]
+    proc = EncoderProcess(str(tmp_path / "missing-ffmpeg.exe"), pipeline, lambda _: None)
+    with pytest.raises(OSError):
+        proc.start()
+    assert proc._capture_proc.poll() is not None
 
 
 def test_no_gpu_path_when_scaling_or_foreign_gpu():

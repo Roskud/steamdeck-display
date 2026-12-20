@@ -560,9 +560,9 @@ class StreamSession:
                                    encoder=pipeline.encoder_label, width=pipeline.width, height=pipeline.height,
                                    fps=pipeline.fps, bitrate=pipeline.bitrate)
                     if not encoder.alive:
-                        tail, error = encoder.stderr_tail, encoder.error
                         ran_for = now - self._encoder_started
                         encoder.stop()
+                        tail, error = encoder.stderr_tail, encoder.error
                         encoder = None
                         self._generation += 1
                         if self._stop.is_set():

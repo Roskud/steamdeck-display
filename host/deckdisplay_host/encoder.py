@@ -1,6 +1,7 @@
 """ffmpeg discovery, capture/encode pipeline selection and the encoder process.
 
-Screen capture and H.264 encoding are done by an ffmpeg child process. This module works
+An ffmpeg child encodes H.264 and normally captures the screen; software GDI capture
+runs in its own killable worker. This module works
 out which ffmpeg command lines are worth trying on this machine ("pipelines", best first),
 runs one of them, and turns its output into frames. If a pipeline cannot start, the next
 one is tried, so an unsupported GPU or capture API only costs a moment at start-up.
@@ -13,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Callable, Deque, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 
@@ -160,6 +162,65 @@ class StreamParams:
     draw_cursor: bool = True
 
 
+@dataclass(frozen=True)
+class GDICapture:
+    x: int
+    y: int
+    width: int
+    height: int
+    fps: int
+    draw_cursor: bool
+
+    def worker_args(self) -> Tuple[str, ...]:
+        return tuple(str(value) for value in (self.x, self.y, self.width, self.height, self.fps, int(self.draw_cursor)))
+
+    def command(self) -> List[str]:
+        if getattr(sys, "frozen", False):
+            launcher = [sys.executable]
+        else:
+            host = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            launcher = [sys.executable, os.path.join(host, "run_host.pyw")]
+        return [*launcher, "--gdi-worker", *self.worker_args()]
+
+
+class _CaptureWorkerStop:
+    """The parent ends this worker by closing the pipe or terminating the process."""
+
+    @staticmethod
+    def is_set() -> bool:
+        return False
+
+    @staticmethod
+    def wait(timeout: float) -> bool:
+        # On Windows, Python 3.11+ uses a high-resolution waitable timer for
+        # sleep(); Event.wait() may round a short wait to a whole scheduler tick.
+        if timeout > 0:
+            time.sleep(timeout)
+        return False
+
+
+def run_gdi_worker(argv: Sequence[str]) -> int:
+    """Private entry point. The worker's stdout is nothing but BGR0 pixels."""
+    if sys.platform != "win32" or sys.stdout is None or len(argv) != 6:
+        return 2
+    from .gdi_capture import capture_frames
+
+    try:
+        x, y, width, height, fps, cursor = map(int, argv)
+        if not (0 < width <= 16384 and 0 < height <= 16384 and 0 < fps <= 60 and cursor in (0, 1)):
+            raise ValueError("invalid GDI capture format")
+        cfg = GDICapture(x, y, width, height, fps, bool(cursor))
+        with os.fdopen(os.dup(sys.stdout.fileno()), "wb", buffering=0) as sink:
+            capture_frames(cfg, sink, _CaptureWorkerStop())
+    except BrokenPipeError:
+        return 0  # FFmpeg intentionally closed its input.
+    except (OSError, ValueError) as exc:
+        if sys.stderr is not None:
+            print("gdigrab capture failed: %s" % exc, file=sys.stderr, flush=True)
+        return 1
+    return 0
+
+
 @dataclass
 class Pipeline:
     capture: str
@@ -171,6 +232,7 @@ class Pipeline:
     fps: int
     bitrate: int
     skip_duplicates: bool = False
+    gdi: Optional[GDICapture] = None
 
     @property
     def encoder_label(self) -> str:
@@ -259,10 +321,11 @@ def _capture_args(display: Display, p: StreamParams, capture: str, zero_copy: bo
             display.hmonitor, p.fps, cursor)
         return ["-filter_complex", source + ",hwdownload,format=bgra," + convert]
     if capture == "gdigrab":
-        return _LIVE_INPUT_ARGS + ["-f", "gdigrab", "-framerate", str(p.fps), "-draw_mouse", cursor,
-                                   "-offset_x", str(display.x), "-offset_y", str(display.y),
-                                   "-video_size", "%dx%d" % (display.width, display.height), "-i", "desktop",
-                                   "-vf", convert]
+        # FFmpeg's gdigrab unconditionally uses CAPTUREBLT, which can flash the
+        # physical hardware cursor. Our worker uses SRCCOPY and draws its own cursor.
+        return ["-f", "rawvideo", "-pixel_format", "bgr0", "-video_size",
+                "%dx%d" % (display.width, display.height), "-framerate", str(p.fps), "-i", "pipe:0",
+                "-vf", convert]
     if capture == "x11grab":
         return _LIVE_INPUT_ARGS + ["-f", "x11grab", "-framerate", str(p.fps), "-draw_mouse", cursor,
                                    "-video_size", "%dx%d" % (display.width, display.height),
@@ -285,7 +348,7 @@ def capture_methods(display: Display, info: FFmpegInfo, preference: str = "auto"
         methods.append("ddagrab")
     if "gfxcapture" in info.filters and display.hmonitor:
         methods.append("gfxcapture")
-    if "gdigrab" in info.devices:
+    if display.kind == "windows":
         methods.append("gdigrab")
     if preference != "auto" and preference in methods:
         # The chosen method first, the others stay as fallbacks.
@@ -343,13 +406,15 @@ def build_pipelines(display: Display, params: StreamParams, info: FFmpegInfo, ve
         amd_virtual and params.capture in ("auto", "gdigrab") and params.encoder in ("auto", "x264")
     )
     if display.kind == "windows" and software_only:
-        if "gdigrab" not in info.devices or "libx264" not in info.encoders:
+        if "libx264" not in info.encoders:
             return []
         captures, encoders = ["gdigrab"], ["libx264"]
     else:
         captures = capture_methods(display, info, params.capture)
         encoders = encoder_order(display, info, vendors, params.encoder)
     for capture in captures:
+        gdi = (GDICapture(display.x, display.y, display.width, display.height, params.fps, params.draw_cursor)
+               if capture == "gdigrab" else None)
         for enc in encoders:
             variants = [False]
             # ddagrab frames can go straight from the GPU into NVENC when no scaling is
@@ -368,8 +433,9 @@ def build_pipelines(display: Display, params: StreamParams, info: FFmpegInfo, ve
                         i = filtered.index("-vf") + 1
                         filtered[i:i + 1] = [graph, "-fps_mode", "passthrough"]
                         pipelines.append(Pipeline(capture, enc, zero_copy, filtered, out_w, out_h,
-                                                  params.fps, params.bitrate, skip_duplicates=True))
-                pipelines.append(Pipeline(capture, enc, zero_copy, args, out_w, out_h, params.fps, params.bitrate))
+                                                  params.fps, params.bitrate, skip_duplicates=True, gdi=gdi))
+                pipelines.append(Pipeline(capture, enc, zero_copy, args, out_w, out_h,
+                                          params.fps, params.bitrate, gdi=gdi))
     return pipelines
 
 
@@ -378,7 +444,7 @@ _ERROR_WORDS = ("error", "fail", "cannot", "could not", "unable", "denied", "inv
 _CAPTURE_WORDS = {
     "ddagrab": ("ddagrab", "d3d11va", "duplication"),
     "gfxcapture": ("gfxcapture",),
-    "gdigrab": ("gdigrab",),
+    "gdigrab": ("gdigrab", "error opening input file pipe:0"),
     "x11grab": ("x11grab", "xcb"),
     "test": ("lavfi", "testsrc"),
 }
@@ -461,15 +527,42 @@ class EncoderProcess:
         self._on_log = on_log
         self._on_exit = on_exit
         self._proc: Optional[subprocess.Popen] = None
+        self._capture_proc: Optional[subprocess.Popen] = None
         self._tail: Deque[str] = collections.deque(maxlen=60)
         self._threads: List[threading.Thread] = []
         self._finished = threading.Event()
         self._stopping = False
 
     def start(self) -> None:
-        self._proc = subprocess.Popen(self.command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                      stderr=subprocess.PIPE, bufsize=0, creationflags=_popen_flags(realtime=True))
-        for target, name in ((self._read_stdout, "ffmpeg-out"), (self._read_stderr, "ffmpeg-err")):
+        if self._stopping:
+            raise OSError("encoder start was cancelled")
+        capture = self.pipeline.gdi
+        source = subprocess.DEVNULL
+        if capture is not None:
+            self._capture_proc = subprocess.Popen(capture.command(), stdin=subprocess.DEVNULL,
+                                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
+                                                  creationflags=_popen_flags())
+            source = self._capture_proc.stdout
+        try:
+            if self._stopping:
+                raise OSError("encoder start was cancelled")
+            self._proc = subprocess.Popen(self.command, stdin=source, stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE, bufsize=0, creationflags=_popen_flags(realtime=True))
+        except OSError:
+            self.stop()
+            raise
+        finally:
+            # Keep only FFmpeg's read handle. Closing the parent duplicate makes
+            # the worker see BrokenPipe immediately on encoder exit.
+            if self._capture_proc is not None:
+                self._capture_proc.stdout.close()
+        if self._stopping:
+            self.stop()
+            raise OSError("encoder start was cancelled")
+        readers = [(self._read_stdout, "ffmpeg-out"), (self._read_stderr, "ffmpeg-err")]
+        if self._capture_proc is not None:
+            readers.append((self._read_capture_stderr, "gdi-err"))
+        for target, name in readers:
             thread = threading.Thread(target=target, name=name, daemon=True)
             thread.start()
             self._threads.append(thread)
@@ -493,38 +586,38 @@ class EncoderProcess:
 
     def terminate(self) -> None:
         self._stopping = True
-        proc = self._proc
-        if proc is None:
-            return
-        if proc.poll() is None:
-            try:
-                proc.terminate()
-            except OSError:
-                pass
+        for proc in (self._proc, self._capture_proc):
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
 
     def stop(self) -> None:
         self.terminate()
-        proc = self._proc
-        if proc is None:
-            return
-        try:
-            proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
+        procs = [proc for proc in (self._proc, self._capture_proc) if proc is not None]
+        for proc in procs:
             try:
-                proc.kill()
                 proc.wait(timeout=3)
-            except (OSError, subprocess.SubprocessError):
-                pass
+            except subprocess.TimeoutExpired:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=1)
+                except (OSError, subprocess.SubprocessError):
+                    pass
         current = threading.current_thread()
         for thread in self._threads:
             if thread is not current:
                 thread.join(timeout=3)
-        for stream in (proc.stdout, proc.stderr):
-            try:
-                if stream:
-                    stream.close()
-            except OSError:
-                pass
+        for proc in procs:
+            for stream in (proc.stdout, proc.stderr):
+                # If termination timed out and a reader may still be blocked,
+                # closing it here would wait for that read rather than bound stop.
+                if proc.poll() is not None and stream:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
 
     def _read_stdout(self) -> None:
         demuxer = FlvDemuxer()
@@ -552,7 +645,12 @@ class EncoderProcess:
                 self._on_exit()
 
     def _read_stderr(self) -> None:
-        stream = self._proc.stderr
+        self._read_log(self._proc.stderr)
+
+    def _read_capture_stderr(self) -> None:
+        self._read_log(self._capture_proc.stderr)
+
+    def _read_log(self, stream) -> None:
         try:
             for raw in iter(stream.readline, b""):
                 line = raw.decode("utf-8", "replace").rstrip()
