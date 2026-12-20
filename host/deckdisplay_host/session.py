@@ -190,7 +190,7 @@ class StreamSession:
         stopped | client_quit | client_disconnect | busy | protocol | lost | connect_failed."""
         self._emit("connecting", address=self.address, port=self.port)
         try:
-            if not self._connect():
+            if not self._connect() or self._stop.is_set():
                 return self._finish()
             self._emit("connected", client=self.client)
             reader = threading.Thread(target=self._read_loop, name="session-reader", daemon=True)
@@ -251,7 +251,7 @@ class StreamSession:
                 except Exception:  # noqa: BLE001
                     log.exception("closing the input injector failed")
         if sock is not None:
-            if reason == "stopped":
+            if reason == "stopped" and self.client is not None:
                 try:
                     sock.settimeout(1.0)
                     with self._send_lock:
@@ -311,12 +311,16 @@ class StreamSession:
 
     # ---- connecting ---------------------------------------------------------------------------
     def _connect(self) -> bool:
+        if self._stop.is_set():
+            return False
         try:
             sock = socket.create_connection((self.address, self.port), timeout=CONNECT_TIMEOUT)
         except OSError as exc:
             self._end("connect_failed", str(exc))
             return False
         self._sock = sock
+        if self._stop.is_set():
+            return False
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
         # A modest send buffer makes a slow link push back on the encoder quickly instead
@@ -328,8 +332,17 @@ class StreamSession:
         try:
             sock.sendall(P.pack_message(P.MSG_HELLO, hello))
             deadline = time.monotonic() + HELLO_TIMEOUT
-            while time.monotonic() < deadline:
-                data = sock.recv(65536)
+            while not self._stop.is_set():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                # A peer may accept TCP but never send its greeting. A short
+                # receive timeout lets Stop cancel without waiting for HELLO_TIMEOUT.
+                sock.settimeout(min(0.25, remaining))
+                try:
+                    data = sock.recv(65536)
+                except socket.timeout:
+                    continue
                 if not data:
                     self._end("lost", "the client closed the connection during the greeting")
                     return False

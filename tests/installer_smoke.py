@@ -192,6 +192,7 @@ def power_requests():
 
 def soak(exe, work):
     """A few minutes of the real thing, measured by the program's own flight recorder."""
+    import psutil
     import tkinter
     from deckdisplay_host import winapi
     from deckdisplay_host.displays import list_displays
@@ -253,6 +254,24 @@ def soak(exe, work):
             run_for(SOAK_SECONDS)
             last, frames_now = samples()[-1], len(client.frames)
             others_now = {name: processes_memory(name) for name in ("wudfhost.exe", "dwm.exe")}
+            # Judge stream stability over the actual measurement interval. Killing the
+            # tree can terminate FFmpeg before its supervisor, inducing a fake restart.
+            running_log = read(log)
+            check(proc.poll() is None, "the host is still running at the end of the soak")
+            host = psutil.Process(proc.pid)
+            client.bye("quit")
+            check(wait_for(lambda: not virtual_screens(), 15),
+                  "a normal Deck disconnect releases the monitor before the app exits")
+            def pipeline_stopped():
+                workers = []
+                for child in host.children():
+                    try:
+                        if child.name().lower() == "ffmpeg.exe" or "--gdi-worker" in child.cmdline():
+                            workers.append(child)
+                    except psutil.NoSuchProcess:
+                        pass
+                return not workers
+            check(wait_for(pipeline_stopped, 8), "a normal Deck disconnect stops capture and encoding")
         finally:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
             root.destroy()
@@ -272,7 +291,7 @@ def soak(exe, work):
     check(len(loads) >= 5 and all(0 <= float(value) <= 100 for pair in loads for value in pair),
           "the packaged recorder measured separate program and encoder CPU loads")
     check("peak RTT" in text and "peak send busy" in text, "the recorder includes recent network peaks")
-    running = text.split("Streaming ", 1)[1] if "Streaming " in text else ""
+    running = running_log.split("Streaming ", 1)[1] if "Streaming " in running_log else ""
     check("Traceback" not in text and running and not any(
         word in running for word in ("Streaming ", "did not work", "Screen capture stopped", "restarted", "lowered")),
         "once the stream ran, nothing failed, restarted or had to slow down")

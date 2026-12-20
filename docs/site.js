@@ -1,3 +1,4 @@
+document.documentElement.classList.add('js');
 const demo = document.querySelector('.demo');
 const nav = document.querySelector('#nav');
 const menu = document.querySelector('.menu');
@@ -5,11 +6,23 @@ const menu = document.querySelector('.menu');
 function showMenu(open) {
   nav.classList.toggle('open', open);
   menu.setAttribute('aria-expanded', String(open));
+  menu.setAttribute('aria-label', open ? 'Закрыть меню' : 'Открыть меню');
 }
 menu.addEventListener('click', () => showMenu(!nav.classList.contains('open')));
 document.addEventListener('click', e => {
-  if (!menu.contains(e.target)) showMenu(false);
+  if (!menu.contains(e.target) && !nav.contains(e.target)) showMenu(false);
 });
+nav.addEventListener('click', e => {
+  const link = e.target.closest('a[href^="#"]');
+  if (!link || !nav.classList.contains('open')) return;
+  const destination = document.getElementById(link.hash.slice(1));
+  if (destination) {
+    destination.setAttribute('tabindex', '-1');
+    destination.focus({preventScroll: true});
+  }
+  showMenu(false);
+});
+matchMedia('(max-width: 760px)').addEventListener('change', () => showMenu(false));
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && nav.classList.contains('open')) {
     showMenu(false);
@@ -20,6 +33,7 @@ document.addEventListener('keydown', e => {
 function choice(key, change) {
   const options = document.querySelectorAll('[data-' + key + ']');
   options.forEach(button => button.addEventListener('click', () => {
+    if (button.getAttribute('aria-pressed') === 'true') return;
     options.forEach(item => item.setAttribute('aria-pressed', String(item === button)));
     change(button.dataset[key]);
   }));
@@ -65,7 +79,8 @@ async function releaseLabel() {
   } catch {}
   try {
     const res = await fetch('https://api.github.com/repos/Roskud/steamdeck-display/releases/latest',
-                            {credentials: 'omit', referrerPolicy: 'no-referrer'});
+                            {credentials: 'omit', referrerPolicy: 'no-referrer',
+                             signal: AbortSignal.timeout ? AbortSignal.timeout(4500) : undefined});
     if (!res.ok) return;
     const {tag_name: tag} = await res.json();
     if (valid(tag)) {

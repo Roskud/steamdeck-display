@@ -260,6 +260,9 @@ def test_service_finds_the_client_and_connects_by_itself(ffmpeg_info, tmp_path):
         try:
             assert client.wait_frames(5, 40), "auto-connect did not happen: %s" % events.names()
             assert client.probes >= 1
+            # The encoder reader can deliver video before the supervisor emits
+            # the streaming state; wait for the state independently.
+            assert events.wait("streaming"), events.names()
             assert service.state == "streaming"
             assert [d.instance for d in service.devices()] == [client.instance]
             assert service.settings["last_address"] == "127.0.0.1:%d" % client.port
@@ -737,3 +740,43 @@ def test_latency_spike_is_reported_without_moving_the_clock(monkeypatch):
     session._handle(P.MSG_PONG, P.PONG.pack(2, 0, 920_000, 990_000))
     assert session._rtt_us == 80_000
     assert session._offset_us == 250
+
+
+
+def test_service_stop_cancels_pending_client_greeting(tmp_path, monkeypatch):
+    """Stop can be pressed while a client accepts TCP but hasn't sent HELLO."""
+    import socket
+    from deckdisplay_host import session as session_module
+
+    monkeypatch.setattr(session_module, "HELLO_TIMEOUT", 60.0)
+    events = Events()
+    service = _service(tmp_path, events, auto_connect=False, virtual_display=False)
+    monkeypatch.setattr(service, "_init_ffmpeg", lambda: setattr(service, "ffmpeg", object()))
+    for component, methods in ((service._scanner, ("start", "scan_now", "stop")),
+                               (service.monitor, ("start", "snapshot_now", "stop"))):
+        for method in methods:
+            monkeypatch.setattr(component, method, lambda: None)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.settimeout(4.0)
+        service.start()
+        try:
+            service.request_start("127.0.0.1:%s" % listener.getsockname()[1])
+            peer, _address = listener.accept()
+            with peer:
+                peer.settimeout(2.0)
+                reader = P.MessageReader()
+                greeting = []
+                while not greeting:
+                    chunk = peer.recv(4096)
+                    assert chunk, "host disconnected before sending HELLO"
+                    greeting.extend(reader.feed(chunk))
+                assert greeting[0][0] == P.MSG_HELLO
+                service.request_stop()
+                assert events.wait("ended", timeout=1.5), "Stop waited for the pending HELLO timeout"
+                assert events.last("ended")["reason"] == "stopped"
+                assert "connected" not in events.names()
+                assert peer.recv(4096) == b""
+        finally:
+            service.shutdown()
