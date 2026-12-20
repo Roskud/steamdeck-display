@@ -93,6 +93,7 @@ class HostService:
         self.display_override: Optional[Display] = None  # e.g. the test pattern, from the command line
 
         self._want_stream = bool(settings["auto_connect"])
+        self._connection_revision = 0  # invalidates a target chosen before a newer command
         self._direct: Optional[Tuple[str, int]] = None      # an address to connect to next
         self._direct_by_user = False                         # ... typed in by the user (then the link mode is not applied)
         self._manual_session = False
@@ -163,11 +164,13 @@ class HostService:
                 self.settings.set("auto_connect", False)
             self._emit("display_stalled")
             return
+        target = parse_address(address)
         with self._lock:
+            if target or not self._want_stream:
+                self._connection_revision += 1
             self._want_stream = True
             self._suppressed.clear()
             self._retry_at = 0.0
-            target = parse_address(address)
             if target:
                 self._direct, self._direct_by_user = target, True
         self._scanner.scan_now()
@@ -176,8 +179,9 @@ class HostService:
     def request_stop(self) -> None:
         """Stop streaming and stay stopped until request_start()."""
         with self._lock:
+            self._connection_revision += 1
             self._want_stream = False
-            self._direct = None
+            self._direct, self._direct_by_user = None, False
             session = self.session
         if session is not None:
             session.stop("stopped")
@@ -376,26 +380,33 @@ class HostService:
         the cable. "usb" / "network": a stream on the other kind of link is moved, or stopped
         until the Deck can be reached the chosen way. A connection to an address the user typed
         in is left alone."""
-        session = self.session
-        client = session.client if session is not None else None
-        if client is None or not client.instance or self._manual_session:
-            return
+        with self._lock:
+            session = self.session
+            client = session.client if session is not None else None
+            if (client is None or not client.instance or self._manual_session or self._direct_by_user
+                    or not self._want_stream or self._shutdown.is_set()):
+                return
+            revision = self._connection_revision
         mode = self.link_mode
         on_cable = is_usb_address(session.address)
         if on_cable if mode != "network" else not on_cable:
             return                                      # already where it should be
         target = next((d for d in self._scanner.devices(mode) if d.instance == client.instance), None)
+        if mode == "auto" and (target is None or not is_usb_address(target.address)):
+            return                                      # no cable: the network is fine
+        with self._lock:
+            if (session is not self.session or revision != self._connection_revision
+                    or mode != self.link_mode or self._shutdown.is_set()):
+                return
+            self._connection_revision += 1
+            self._direct = (target.address, target.port) if target is not None else None
+            self._direct_by_user = False
         if mode == "auto":
-            if target is None or not is_usb_address(target.address):
-                return                                  # no cable: the network is fine
             self._log(tr("log_switch_to_cable"))
         elif target is not None:
             self._log(tr("log_switch_link") % tr("link_mode_" + mode))
         else:
             self._log(tr("log_link_unavailable") % tr("link_mode_" + mode), "warn")
-        with self._lock:
-            self._direct = (target.address, target.port) if target is not None else None
-            self._direct_by_user = False
         session.stop("stopped")
 
     def _update_probe_targets(self) -> None:
@@ -456,23 +467,23 @@ class HostService:
                 if key:
                     self._suppressed[key] = time.monotonic() + seconds if seconds else 0
 
-    def _next_target(self) -> Optional[Tuple[str, int, str]]:
-        """(address, port, instance) of the client to connect to now, if any."""
+    def _next_target(self) -> Optional[Tuple[str, int, str, int]]:
+        """Choose (address, port, instance, revision) without consuming a pending address."""
         with self._lock:
-            direct, self._direct = self._direct, None
-            self._manual_session = bool(direct) and self._direct_by_user
-            self._direct_by_user = False
-            want = self._want_stream
+            if not self._want_stream:
+                return None
+            direct, revision = self._direct, self._connection_revision
+            retry_at = self._retry_at
         if direct:
-            return direct[0], direct[1], ""
-        if not want or time.monotonic() < self._retry_at:
+            return direct[0], direct[1], "", revision
+        if time.monotonic() < retry_at:
             return None
         candidates = [d for d in self._scanner.devices()
                       if d.state != "busy" and not self._is_suppressed(d.instance, d.address)]
         if not candidates:
             return None
         chosen = next((d for d in candidates if d.instance and d.instance == self._selected_instance), candidates[0])
-        return chosen.address, chosen.port, chosen.instance
+        return chosen.address, chosen.port, chosen.instance, revision
 
     def _run(self) -> None:
         self._init_ffmpeg()
@@ -500,7 +511,7 @@ class HostService:
                 self._wake.clear()
                 continue
 
-            address, port, instance = target
+            address, port, instance, revision = target
             if not self._want_stream or self._shutdown.is_set():
                 self._unplug_virtual_display()
                 continue
@@ -508,21 +519,23 @@ class HostService:
                                     self.vendors, self._make_injector, self._session_event,
                                     status_text=lambda key: tr("status_" + key),
                                     prepare_display=self._plug_virtual_display)
-            # Stop/Exit may arrive while the session is being constructed.
-            # Atomically recheck intent and publish it so cancellation either
-            # prevents the connection or sees the session it needs to stop.
+            # Publish and consume the queued address together. Stop/Exit or
+            # a newer address may arrive while selecting/building the session.
             with self._lock:
-                if not self._want_stream or self._shutdown.is_set():
+                if (revision != self._connection_revision or not self._want_stream
+                        or self._shutdown.is_set()):
                     continue
+                self._manual_session = self._direct_by_user
+                self._direct, self._direct_by_user = None, False
                 self.session = session
             self._scanner.interval = 5.0
             self._set_state("connecting", address=address)
             reason = session.run()
             with self._lock:
                 self.session = None
+                self._manual_session = False
             self._stream_stats = {}
             self.monitor.snapshot_now()
-            self._manual_session = False
             if self._vd_idle_since is None:
                 self._vd_idle_since = time.monotonic()
             self._linger_virtual_display()

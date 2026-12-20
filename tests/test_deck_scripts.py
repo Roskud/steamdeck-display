@@ -168,6 +168,7 @@ def test_uninstalling_from_anywhere_and_in_russian(tmp_path):
     client = package / "deckdisplay-client"
     client.write_text("#!/bin/sh\necho 9.9.9\n")
     client.chmod(0o755)
+    (package / "icon.png").write_bytes(b"png")
     (package / "update.py").write_text("# updatable package\n")
     (package / "VERSION").write_text("9.9.9\n")
     home = tmp_path / "home"
@@ -202,7 +203,9 @@ def test_uninstalling_from_anywhere_and_in_russian(tmp_path):
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs Linux")
-@pytest.mark.parametrize("broken", ["not-runnable", "wrong-version", "missing-updater", "rename-fails"])
+@pytest.mark.parametrize("broken", [
+    "not-runnable", "wrong-version", "missing-updater", "rename-fails", "interrupted", "launcher-collision",
+])
 def test_failed_upgrade_leaves_working_deck_installation_untouched(tmp_path, broken):
     if os.geteuid() == 0:
         pytest.skip("the installer refuses to run as root")
@@ -230,23 +233,44 @@ def test_failed_upgrade_leaves_working_deck_installation_untouched(tmp_path, bro
     killed = tmp_path / "pkill.log"
     (tools / "pkill").write_text('#!/bin/sh\ntouch "$DECKDISPLAY_TEST_PKILL"\n')
     (tools / "pkill").chmod(0o755)
-    if broken == "rename-fails":
+    if broken in ("rename-fails", "interrupted"):
         move = tools / "mv"
         move.write_text("""#!/bin/sh
 n=$(cat "$DECKDISPLAY_TEST_MOVES" 2>/dev/null || echo 0)
 n=$((n + 1))
 echo "$n" > "$DECKDISPLAY_TEST_MOVES"
-[ "$n" -ne 3 ] || exit 1
+if [ "$DECKDISPLAY_TEST_FAILURE" = interrupted ] && [ "$n" -eq 1 ]; then
+    /bin/mv "$@" || exit
+    kill -TERM "$PPID"
+    exit 0
+fi
+if [ "$DECKDISPLAY_TEST_FAILURE" = rename-fails ] && [ "$n" -eq 3 ]; then
+    exit 1
+fi
 exec /bin/mv "$@"
 """)
         move.chmod(0o755)
+    if broken == "launcher-collision":
+        launcher = home / ".local/share/applications/deckdisplay.desktop"
+        launcher.mkdir(parents=True)
+        (launcher / "keep.txt").write_text("not part of DeckDisplay")
     env = {"HOME": str(home), "PATH": "%s:/usr/bin:/bin" % tools,
            "XDG_DATA_HOME": str(home / ".local/share"), "DECKDISPLAY_TEST_PKILL": str(killed),
            "DECKDISPLAY_SYSROOT": str(tmp_path / "sysroot"), "LANG": "C",
-           "DECKDISPLAY_TEST_MOVES": str(tmp_path / "moves.log")}
+           "DECKDISPLAY_TEST_MOVES": str(tmp_path / "moves.log"), "DECKDISPLAY_TEST_FAILURE": broken}
     done = subprocess.run(["bash", str(package / "install.sh"), "--no-usb"], env=env, capture_output=True,
                           text=True, stdin=subprocess.DEVNULL, start_new_session=True, timeout=30)
     assert done.returncode != 0, done.stdout + done.stderr
     assert {path.name: path.read_bytes() for path in prefix.iterdir()} == old
     assert not killed.exists(), "an update must not interrupt a running client"
     assert not list(prefix.glob(".deckdisplay-install.*")), "the staging folder must be cleaned up"
+    if broken == "launcher-collision":
+        assert (launcher / "keep.txt").read_text() == "not part of DeckDisplay"
+    if broken == "interrupted":
+        assert done.returncode == 143
+        move.unlink()
+        retry = subprocess.run(["bash", str(package / "install.sh"), "--no-usb"], env=env, capture_output=True,
+                               text=True, stdin=subprocess.DEVNULL, start_new_session=True, timeout=30)
+        assert retry.returncode == 0, retry.stdout + retry.stderr
+        assert (prefix / "VERSION").read_text() == "9.9.9\n"
+        assert not list(prefix.glob(".deckdisplay-install.*"))

@@ -817,3 +817,67 @@ def test_service_cancels_connection_before_session_is_published(tmp_path, monkey
     service._run()
     assert service.session is None
     assert "connecting" not in [data.get("state") for name, data in events.items if name == "state"]
+
+
+
+@pytest.mark.parametrize("stop_first", [False, True])
+def test_latest_manual_address_supersedes_unpublished_connection(tmp_path, monkeypatch, stop_first):
+    from deckdisplay_host import service as service_module
+
+    events = Events()
+    service = _service(tmp_path, events, auto_connect=False, virtual_display=False)
+    monkeypatch.setattr(service, "_init_ffmpeg", lambda: setattr(service, "ffmpeg", object()))
+    monkeypatch.setattr(service._scanner, "scan_now", lambda: None)
+    monkeypatch.setattr(service.monitor, "snapshot_now", lambda: None)
+    service.request_start("127.0.0.1:12341")
+    connections = []
+
+    class PlannedSession:
+        client = None
+
+        def __init__(self, _address, port, *_args, **_kwargs):
+            self.port = port
+            if port == 12341:
+                if stop_first:
+                    service.request_stop()
+                service.request_start("127.0.0.1:12342")
+
+        def run(self):
+            connections.append((self.port, service._manual_session))
+            if self.port == 12342:
+                service._shutdown.set()
+            return "stopped"
+
+    def idle_wait(_timeout):
+        service._shutdown.set()
+        return True
+
+    monkeypatch.setattr(service_module, "StreamSession", PlannedSession)
+    monkeypatch.setattr(service._wake, "wait", idle_wait)
+    service._run()
+    assert connections == [(12342, True)], "a stale destination must not be contacted"
+
+
+@pytest.mark.parametrize("already_pending", [False, True])
+def test_usb_handoff_cannot_overwrite_a_manual_address(tmp_path, monkeypatch, already_pending):
+    from types import SimpleNamespace
+
+    service = _service(tmp_path, Events())
+    monkeypatch.setattr(service._scanner, "scan_now", lambda: None)
+    stopped = []
+    service.session = SimpleNamespace(address="192.0.2.3", client=SimpleNamespace(instance="A"),
+                                      stop=stopped.append)
+    address = "127.0.0.1:12342"
+
+    def devices(_mode):
+        if not already_pending:
+            service.request_start(address)
+        return [Device(address=discovery.USB_LINK_ADDRESS, port=12341, instance="A")]
+
+    monkeypatch.setattr(service._scanner, "devices", devices)
+    if already_pending:
+        service.request_start(address)
+    service._follow_link_mode()
+    assert service._direct == ("127.0.0.1", 12342)
+    assert service._direct_by_user
+    assert not stopped, "an old automatic decision must not stop another session"

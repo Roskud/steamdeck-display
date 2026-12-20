@@ -63,13 +63,48 @@ if here="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)"; then
 fi
 TMP=""
 STAGED=""
+LAUNCHER_STAGE=""
+DESKTOP_FILE=""
 KEEP_STAGED=0
+TRANSACTION=0
+LAUNCHER_ATTEMPTED=0
+REPLACED=()
 cleanup() {
-    [ -n "$STAGED" ] && [ "$KEEP_STAGED" = 0 ] && rm -rf -- "$STAGED"
-    [ -n "$TMP" ] && rm -rf -- "$TMP"
+    local old i
+    # Finish rollback even if the user sends the cancellation signal twice.
+    trap '' HUP INT TERM
+    if [ "$TRANSACTION" = 1 ]; then
+        if [ "$LAUNCHER_ATTEMPTED" = 1 ]; then
+            if [ -e "$LAUNCHER_STAGE/previous" ] || [ -L "$LAUNCHER_STAGE/previous" ]; then
+                mv -fT -- "$LAUNCHER_STAGE/previous" "$DESKTOP_FILE" || KEEP_STAGED=1
+            else
+                rm -f -- "$DESKTOP_FILE" || KEEP_STAGED=1
+            fi
+        fi
+        for ((i=${#REPLACED[@]}-1; i>=0; i--)); do
+            old="${REPLACED[i]}"
+            if [ -e "$STAGED/.previous/$old" ] || [ -L "$STAGED/.previous/$old" ]; then
+                mv -fT -- "$STAGED/.previous/$old" "$PREFIX/$old" || KEEP_STAGED=1
+            else
+                rm -f -- "$PREFIX/$old" || KEEP_STAGED=1
+            fi
+        done
+        if [ "$KEEP_STAGED" = 1 ]; then
+            warn "$(t "Could not fully restore the previous version. Backup:" "Не удалось полностью восстановить прежнюю версию. Резервная копия:") $STAGED/.previous"
+            warn "$(t "Launcher backup:" "Резервная копия ярлыка:") $LAUNCHER_STAGE"
+        fi
+    fi
+    if [ "$KEEP_STAGED" = 0 ]; then
+        [ -z "$STAGED" ] || rm -rf -- "$STAGED" || true
+        [ -z "$LAUNCHER_STAGE" ] || rm -rf -- "$LAUNCHER_STAGE" || true
+    fi
+    [ -z "$TMP" ] || rm -rf -- "$TMP" || true
     return 0
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 if [ -z "$SRC" ] || [ ! -f "$SRC/deckdisplay-client" ]; then
     command -v curl >/dev/null 2>&1 || die "$(t "curl is needed to download DeckDisplay." "Для загрузки DeckDisplay нужен curl.")"
@@ -124,28 +159,18 @@ for f in "${BINARIES[@]}" "${DATA[@]}" LICENSE THIRD-PARTY-NOTICES.txt VERSION; 
     fi
 done
 
-# Each rename is atomic. If one fails, try to roll back earlier replacements
-# instead of leaving a mixture of files. This is not a power-loss transaction.
-REPLACED=()
-for f in "${FILES[@]}"; do
-    if ! mv -fT -- "$STAGED/$f" "$PREFIX/$f"; then
-        for old in "${REPLACED[@]}"; do
-            if [ -e "$STAGED/.previous/$old" ] || [ -L "$STAGED/.previous/$old" ]; then
-                mv -fT -- "$STAGED/.previous/$old" "$PREFIX/$old" || KEEP_STAGED=1
-            else
-                rm -f -- "$PREFIX/$old" || KEEP_STAGED=1
-            fi
-        done
-        if [ "$KEEP_STAGED" = 1 ]; then
-            warn "$(t "Could not fully restore the previous version. Backup:" "Не удалось полностью восстановить прежнюю версию. Резервная копия:") $STAGED/.previous"
-        fi
-        die "$(t "Could not replace the file:" "Не удалось заменить файл:") $PREFIX/$f"
-    fi
-    REPLACED+=("$f")
-done
-
+# Prepare both launcher destinations before the installation starts replacing
+# files. Stage the main entry next to its target so its rename is atomic too.
 DESKTOP_FILE="$APPS/deckdisplay.desktop"
-cat > "$DESKTOP_FILE" <<ENTRY
+DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
+for f in "$DESKTOP_FILE" "${DESKTOP_DIR:-$HOME/Desktop}/DeckDisplay.desktop"; do
+    [ ! -d "$f" ] || die "$(t "Cannot replace a directory:" "Не удаётся заменить каталог:") $f"
+done
+LAUNCHER_STAGE="$(mktemp -d "$APPS/.deckdisplay-launcher.XXXXXXXX")"
+if [ -e "$DESKTOP_FILE" ] || [ -L "$DESKTOP_FILE" ]; then
+    cp -a -- "$DESKTOP_FILE" "$LAUNCHER_STAGE/previous"
+fi
+cat > "$LAUNCHER_STAGE/new" <<ENTRY
 [Desktop Entry]
 Type=Application
 Name=DeckDisplay
@@ -157,10 +182,27 @@ Terminal=false
 Categories=Utility;Network;
 StartupNotify=false
 ENTRY
-chmod 0755 "$DESKTOP_FILE"
-DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Desktop")"
+chmod 0755 "$LAUNCHER_STAGE/new"
+
+# Journal the attempted path before mv so cancellation immediately after a
+# successful rename still restores it. This is not a power-loss transaction.
+TRANSACTION=1
+for f in "${FILES[@]}"; do
+    REPLACED+=("$f")
+    if ! mv -fT -- "$STAGED/$f" "$PREFIX/$f"; then
+        die "$(t "Could not replace the file:" "Не удалось заменить файл:") $PREFIX/$f"
+    fi
+done
+LAUNCHER_ATTEMPTED=1
+if ! mv -fT -- "$LAUNCHER_STAGE/new" "$DESKTOP_FILE"; then
+    die "$(t "Could not replace the file:" "Не удалось заменить файл:") $DESKTOP_FILE"
+fi
+TRANSACTION=0
+
 if [ -d "$DESKTOP_DIR" ]; then
-    install -m 0755 "$DESKTOP_FILE" "$DESKTOP_DIR/DeckDisplay.desktop"
+    if ! install -m 0755 -- "$DESKTOP_FILE" "$DESKTOP_DIR/DeckDisplay.desktop"; then
+        warn "$(t "The desktop shortcut could not be created. Launch DeckDisplay from the application menu." "Не удалось создать ярлык на рабочем столе. Запустите DeckDisplay из меню приложений.")"
+    fi
 fi
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$APPS" >/dev/null 2>&1 || true
