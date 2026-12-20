@@ -36,7 +36,7 @@ STATE=/run/deckdisplay/state
 NS=ddpc
 FRAMES="${USB_E2E_FRAMES:-60}"
 SUPERVISOR_PID="" USBIPD_PID="" CLIENT_PID="" XVFB_PID="" PC_IF="" PC_DRIVER="" CABLE="" UDC="" UDC_DRIVER="" TAG=""
-ROLE_CHANGE="" USER_COPY=""
+USER_COPY=""
 
 skip() {
     echo "::warning::USB link test skipped: $*"
@@ -276,6 +276,15 @@ $status" ;;
     ok "[$TAG] status, run without root, shows the DHCP server, who took the address and that the PC is talking"
 }
 
+# Read through EOF. With pipefail, grep -q can close the pipe early and
+# turn a successful match into a dmesg SIGPIPE on a long kernel log.
+last_start_failure() {
+    dmesg | awk -v controller="$UDC:" '
+        index($0, controller) && /failed to start deckdisplay:/ { last = $0 }
+        END { print last }
+    '
+}
+
 # The port stops being a USB device and becomes one again - what happens on a Steam Deck
 # when a dock or a USB stick was used in between - and the cable is plugged in again.
 #
@@ -285,7 +294,7 @@ $status" ;;
 # record of the old one. The service has to sit that out without making things worse - it
 # reports "failed" and waits - and the test lets the controller return a few more times.
 port_comes_back() {
-    local attempt i
+    local attempt i previous latest
     ip netns del "$NS" 2>/dev/null || true
     unplug
     for attempt in 1 2 3 4 5 6; do
@@ -296,6 +305,7 @@ port_comes_back() {
             sleep 0.25
         done
         [ ! -d "$GADGET" ] || fail "[$TAG] the gadget was kept although its controller is gone"
+        previous="$(last_start_failure)"
         echo "$UDC" > "/sys/bus/platform/drivers/$UDC_DRIVER/bind"
         if wait_state ready 40; then
             plug
@@ -305,11 +315,15 @@ port_comes_back() {
             return 0
         fi
         grep -qx "state=failed" "$STATE" || fail "[$TAG] the link did not come back when the controller returned"
-        dmesg | grep -q "failed to start deckdisplay: -2" || fail "[$TAG] the kernel refused the gadget for an unknown reason"
+        latest="$(last_start_failure)"
+        # Only a fresh -2 for this controller justifies a retry, never a
+        # stale message from another attempt or a different error like -22.
+        if [[ "$latest" == "$previous" || "$latest" != *"failed to start deckdisplay: -2" ]]; then
+            fail "[$TAG] the kernel refused the gadget for an unknown reason ($latest)"
+        fi
         echo "      (the kernel accepts no gadget on the controller that returned - its known bug; letting it return again, $attempt of 6)"
     done
-    echo "::warning::USB link test: this kernel kept refusing the gadget after the controller returned (Linux 7.0 bug with virtual USB controllers); the service handled it, but recovery after a role change could not be shown"
-    ROLE_CHANGE=untested
+    fail "[$TAG] the virtual controller still refuses the gadget after six attempts. USB recovery was not verified."
 }
 
 link_down() {
@@ -380,4 +394,4 @@ port_comes_back
 
 link_down
 ok "stopping the service removes the gadget cleanly"
-echo "RESULT PASS${ROLE_CHANGE:+ (recovery after a role change: $ROLE_CHANGE)}"
+echo "RESULT PASS"
