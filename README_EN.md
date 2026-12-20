@@ -62,7 +62,7 @@ Download `DeckDisplay-Windows-x64.zip`, unpack it anywhere and run `DeckDisplay.
 
 </details>
 
-**Updating.** Install 2.4.0 manually once on each device. The installed apps check stable GitHub releases in the background and verify the SHA-256 digest. Quit from the Windows tray to install and approve the Windows prompt. Disable this in Settings. Portable ZIP copies stay manual. On Steam Deck, updates take effect on the next launch. Create `~/.local/share/deckdisplay/no-auto-update` to opt out. Only running the installer with `--usb` updates the USB service.
+**Updating.** Versions 2.4.0–2.4.7 check automatically. Update older versions manually once. From 2.5.0, click **Check for updates** at the bottom of the Windows app. An installed copy downloads a new release and verifies its SHA-256 digest. **Install and quit** asks before stopping a stream. Approve the Windows prompt to install. With **Update on exit** enabled, you can also quit from the tray after the download. Portable copies link to the new release. On Steam Deck, updates take effect on the next launch. Create `~/.local/share/deckdisplay/no-auto-update` to opt out. Only running the installer with `--usb` updates the USB service.
 
 ### 3. Connect
 
@@ -123,7 +123,7 @@ The USB link is checked by automated tests on a "virtual cable": the real Linux 
 Windows only extends the desktop onto a monitor it believes is connected. The options:
 
 1. **A virtual display (recommended).** Since 2.2 DeckDisplay uses the free **Parsec VDD** virtual display driver — the one the Parsec game streaming app installs. It adds a monitor that does not physically exist. DeckDisplay talks to it as documented by [nomi-san/parsec-vdd](https://github.com/nomi-san/parsec-vdd).
-   - The installer sets it up for you (the "Install the virtual display" choice): Parsec's official driver installer comes with DeckDisplay, unmodified, and runs only once Windows has confirmed Parsec's signature. In the copy from the archive, click **"Install the virtual display"** in the program — Windows asks for permission once.
+   - The installer sets it up for you (the "Install the virtual display" choice): Parsec's official driver installer comes with DeckDisplay, unmodified, and runs only once Windows has confirmed Parsec's signature. In the copy from the archive, click **"Add display"** in the program — Windows asks for permission once.
    - The monitor **exists only while a Deck is connected**: extending the desktop, in the Deck's native **1280×800** at 60 Hz. 20 seconds after the Deck disconnects (or at once on Stop) it goes away; a short drop moves no windows. If DeckDisplay quits or hangs, the driver removes the monitor by itself within a second — Windows is never left with a screen nobody can see. A switch in the settings turns it off.
    - Where it sits relative to the main screen is set in the Windows display settings while the Deck is connected: drag the monitor's rectangle, Windows remembers it.
    - To remove it: "Virtual display…" → "Remove the virtual display", or uninstall DeckDisplay under Windows "Apps". A Parsec driver you installed yourself (with Parsec, say) is used as it is and left alone.
@@ -152,15 +152,16 @@ Client log: `~/.local/state/deckdisplay/client.log`.
 | Setting | What it does |
 |---|---|
 | Connection (on the main tab) | "Automatic" — the USB cable when plugged in, otherwise the network; "USB cable" — the cable only; "Wi‑Fi / network" — the network only |
-| Frames per second | "Auto", 30 or 60. "Auto" = the Deck's refresh rate, but no more than the Windows monitor's and no more than 60 (since 2.1.3 never above 60 fps: extra load on the graphics driver) |
+| Frame rate | "Auto", 30 or 60. "Auto" = the Deck's refresh rate, but no more than the Windows monitor's and no more than 60 (since 2.1.3 never above 60 fps: extra load on the graphics driver) |
 | Bitrate | 20 Mbit/s suits Wi‑Fi; over a wire 40–80 gives a perfectly crisp picture |
-| Picture size | "Fit the Deck's screen" scales large monitors down to 1280×800; "As is" sends them unchanged |
-| Video encoder | "Automatic" picks the graphics card the monitor is connected to and falls back to the CPU |
-| Capture method | Auto uses only GDI + x264 for virtual displays on AMD systems. The usual default order is Desktop Duplication → Windows Graphics Capture → GDI. Selecting both GDI and x264 explicitly also keeps retries on that combination. |
+| Virtual screen for Deck | Extend the desktop with the Parsec driver while connected. |
+| Update on exit | Check in the background and install the download when you quit. |
+| Auto-connect | Start streaming to a discovered device. After an unclean shutdown this and the virtual display may be disabled. |
 | Touch screen | "Windows touch" (multi-touch), "Acts as mouse" or "Off" |
-| Do not let the PC sleep | While a stream runs, Windows neither goes to sleep nor turns the screens off: a screen that is shown on the Deck is in use even when nobody touches the PC's own mouse and keyboard |
 
-The **"Run diagnostics"** button in the settings checks FFmpeg, the monitors, capture and encoding and writes a report to the log.
+The app fits the picture to the Deck, adapts the bitrate to network conditions, and asks Windows to keep the PC and screens awake while streaming. These defaults replace old manual overrides on upgrade. The app selects capture and encoding automatically based on the display and graphics hardware. Virtual screens on AMD systems use GDI + x264.
+
+The **"Run diagnostics"** button on the Log tab checks FFmpeg, the monitors, capture and encoding and writes a report to the log.
 
 Command line (the program has no console, so output goes to the file given with `--log-file`):
 
@@ -204,7 +205,7 @@ DeckDisplay.exe --minimized                             # start minimised to the
 
 - Open the "Log" tab: it shows which capture and encoding methods were tried and why they were rejected. Click "Run diagnostics".
 - The lock screen and the UAC prompt cannot be captured — the picture comes back when they close.
-- Try the "Processor (x264)" encoder and the "GDI" capture method in the settings — the most compatible combination.
+- Check the log for the capture method selected by the app.
 - Update the graphics driver: the hardware encoders in the bundled FFmpeg need recent drivers.
 </details>
 
@@ -213,20 +214,20 @@ DeckDisplay.exe --minimized                             # start minimised to the
 
 - Turn on the statistics on the Deck (menu → "Statistics: on"). "network" is the round-trip time, "Latency" is from encoding to display. A "decoder buffer" entry should never appear; if it does, please report it.
 - On Wi‑Fi: move to 5 GHz, lower the bitrate to 8–12 Mbit/s or connect the Deck by Ethernet.
-- If the PC's log says the encoder is "x264", the CPU is doing the work. Pick the matching hardware encoder or update the graphics driver.
+- The log shows x264 when the CPU encodes video. This is expected for virtual screens on AMD systems.
 - Set 30 frames per second instead of 60.
 </details>
 
 <details>
 <summary><b>The PC freezes or becomes very slow</b></summary>
 
-- The program keeps a log on disk: `%APPDATA%\DeckDisplay\deckdisplay.log` (the "Open the log folder" button in the settings). Every half a minute while streaming it records how much memory the program and its encoder hold, how much graphics memory and system memory is in use, how busy the processor is, and the moments Windows goes to sleep or turns the screens off. The file is written to the disk at once, so it survives a freeze: after the restart, attach it (and `deckdisplay.log.1` if there is one) to a [bug report](https://github.com/Roskud/steamdeck-display/issues) — the last lines usually show what was going on.
+- The program keeps a log on disk: `%APPDATA%\DeckDisplay\deckdisplay.log` (the "Open log folder" button on the Log tab). Every half a minute while streaming it records how much memory the program and its encoder hold, how much graphics memory and system memory is in use, how busy the processor is, and the moments Windows goes to sleep or turns the screens off. The file is written to the disk at once, so it survives a freeze: after the restart, attach it (and `deckdisplay.log.1` if there is one) to a [bug report](https://github.com/Roskud/steamdeck-display/issues) — the last lines usually show what was going on.
 - Find out which part is involved, one step at a time, until it freezes:
   1. DeckDisplay closed (notification-area icon → "Quit"), the Deck's cable unplugged. If it still freezes, it is the virtual display driver, or not the program at all. Remove the virtual display ("Virtual display…" → "Remove the virtual display") and check again.
   2. Streaming over Wi‑Fi with the cable unplugged. A freeze points to screen capture or encoding.
   3. A freeze only with the cable points to the USB network adapter.
 - Since 2.2.1 the Parsec driver comes with the installer: a Parsec server that cannot be reached from your network does not matter. Since 2.2 the virtual display is Parsec's driver and exists only while streaming; if the program hangs, the driver removes the screen by itself. Since 2.1.2 the virtual display runs at 60 Hz only and without a hardware cursor, and frames for the AMD encoder go through the processor: that path gave errors on Radeon PCs that later froze whole. If the virtual display was set up by a version older than 2.1.2, run the new installer with "Install the virtual display" ticked and restart the PC, so the driver reads its new settings.
-- In the settings choose the "Processor (x264)" encoder and the "GDI" capture method: the graphics card then takes no part in capturing and encoding. If the freezes stop, update the graphics driver.
+- If the entire Windows desktop freezes, record the time and whether the cursor and sound still work. The exact cause on the Radeon RX 9070 XT is unconfirmed.
 - In the Windows Event Viewer → Windows Logs → System, look at the entries *before* the freeze: sources `Display`, `nvlddmkm`, `amdkmdag`, `WHEA-Logger`, `Kernel-Power`.
 - An encoder that has taken far more memory than it needs is restarted by the program itself — the log then says so.
 </details>

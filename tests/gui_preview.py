@@ -37,7 +37,7 @@ def check_window(work, screenshot):
         app = gui.MainWindow(cfg)
         app.report_callback_exception = lambda cls, exc, tb: errors.append(repr(exc))
         try:
-            app.geometry("+10+40")
+            app.geometry("+10+0")
             app.lift()
             app._client_name = "Steam Deck"
             app._handle("state", dict(state="streaming", link="wifi", width=1280, height=800, pipeline="GDI + x264"))
@@ -45,7 +45,18 @@ def check_window(work, screenshot):
             app._handle("stats", dict(fps=60, rtt_ms=1.2, mbit=18.6,
                                       client=dict(fps="60", decoder="VA-API", latency_ms="6")))
             settle(.6)
+            assert app.now_items[1].cget("text") == "60.0 кадр/с"
+            assert app.now_items[2].cget("text") == "6.0 мс"
+            assert app.now_items[-1].winfo_ismapped()
+            if app._roomy:
+                assert app.live_card.winfo_height() >= app.live_card.winfo_reqheight()
             stream = capture()
+            app._toggle_manual()
+            settle(.1)
+            assert app.manual_entry.winfo_ismapped() and not app.device_menu.winfo_ismapped()
+            app._toggle_manual()
+            settle(.1)
+            assert app.device_menu.winfo_ismapped() and not app.manual_entry.winfo_ismapped()
             for index in (1, 0, 2, 1):
                 app._tab_buttons[index].invoke()
             settle()
@@ -53,6 +64,7 @@ def check_window(work, screenshot):
             assert app.update_button.winfo_ismapped()
             assert app.update_button.cget("text") == "Проверить обновления"
             assert app.fps_buttons.frame.winfo_ismapped()
+            assert app.update_button.winfo_rooty() + app.update_button.winfo_height() < app.winfo_screenheight()
             assert app.auto_switch.winfo_ismapped()
             assert app.language_note.winfo_rooty() < app.update_button.winfo_rooty()
             gate = threading.Event()

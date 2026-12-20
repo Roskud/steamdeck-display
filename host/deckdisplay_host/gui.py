@@ -30,8 +30,8 @@ PROJECT_URL = "https://github.com/Roskud/steamdeck-display"
 
 from . import theme  # noqa: E402
 from .theme import (ACCENT, ACCENT_HOVER, ACCENT_ICON, ACCENT_SOFT, ACCENT_SOFT_BORDER, AMBER, BG, CARD,  # noqa: E402
-                    CARD_BORDER, DIM, FAINT, FIELD, FIELD_BORDER, FIELD_HOVER, FONT_FAMILY, GREEN, GREEN_BADGE,
-                    GREEN_SOFT, GREEN_SOFT_BORDER, LOG_BG, RED, SEPARATOR, TEXT)
+                    CARD_BORDER, DIM, FAINT, FIELD, FIELD_BORDER, FIELD_HOVER, FONT_FAMILY, GREEN,
+                    GREEN_SOFT_BORDER, LOG_BG, RED, SEPARATOR, TEXT)
 
 CARD_ALT = FIELD
 
@@ -170,18 +170,15 @@ i18n.register({
                           "Установщик драйвера не подписан Parsec (или Windows не доверяет подписи), поэтому он не запущен."),
     "vdd_res_failed": ("That did not work; the details are in the Log tab.",
                        "Не получилось; подробности — на вкладке «Журнал»."),
-    "card_now": ("Live stream", "Трансляция"),
-    "now_idle": ("Nothing is being streamed.", "Трансляция не идёт."),
-    "now_active": ("Active", "Активно"),
-    "now_fps": ("%.0f fps", "%.0f кадр/с"),
-    "now_on_deck": ("On the Deck: %(cfps)s fps  ·  latency %(lat)s ms  ·  network %(rtt).1f ms  ·  %(mbit).1f Mbit/s  ·  decoder %(dec)s",
-                    "На Deck: %(cfps)s кадр/с  ·  задержка %(lat)s мс  ·  сеть %(rtt).1f мс  ·  %(mbit).1f Мбит/с  ·  декодер %(dec)s"),
+    "stat_size": ("Resolution", "Разрешение"),
+    "stat_rate": ("Deck FPS", "Частота на Deck"),
+    "stat_latency": ("Video latency", "Задержка видео"),
+    "stat_rtt": ("Network RTT", "Сеть (RTT)"),
+    "stat_mbps": ("Bitrate", "Битрейт"),
+    "stat_ms": ("%.1f ms", "%.1f мс"),
+    "stat_speed": ("%.1f Mbit/s", "%.1f Мбит/с"),
+    "stat_fps": ("%.1f fps", "%.1f кадр/с"),
     "state_streaming_short": ("%s  ·  %s", "%s  ·  %s"),
-    "now_link": ("Connection: %s  (%s)", "Подключение: %s  (%s)"),
-    "now_line1": ("%(fps).0f fps  ·  %(mbit).1f Mbit/s  ·  %(size)s  ·  %(pipeline)s",
-                  "%(fps).0f кадр/с  ·  %(mbit).1f Мбит/с  ·  %(size)s  ·  %(pipeline)s"),
-    "now_line2": ("On the Deck: %(cfps)s fps  ·  latency %(lat)s ms  ·  network %(rtt).1f ms  ·  decoder %(dec)s",
-                  "На Deck: %(cfps)s кадр/с  ·  задержка %(lat)s мс  ·  сеть %(rtt).1f мс  ·  декодер %(dec)s"),
     "sec_quality": ("Picture", "Изображение"),
     "fps": ("Frame rate", "Частота кадров"),
     "auto": ("Auto", "Авто"),
@@ -398,8 +395,8 @@ class MainWindow(ctk.CTk):
         screen_w, screen_h = self.winfo_screenwidth(), self.winfo_screenheight()
         width, height = min(930, max(760, screen_w - 40)), min(710, max(570, screen_h - 90))
         self.geometry("%dx%d" % (width, height))
-        self._roomy = height >= 690
-        self.minsize(min(800, width), 690 if self._roomy else min(590, height))
+        self._roomy = height >= 670
+        self.minsize(min(810, width), 670 if self._roomy else min(590, height))
         self._set_icon()
 
         self.service = HostService(settings, lambda name, data: self._events.put((name, data)))
@@ -491,8 +488,7 @@ class MainWindow(ctk.CTk):
 
     def _page(self, index):
         parent = self._tab_frames[index]
-        # The manual address field expands the first page even on large displays.
-        if self._roomy and index == 1:
+        if self._roomy:
             return parent
         page = ctk.CTkScrollableFrame(parent, fg_color="transparent", scrollbar_button_color=FIELD,
                                       scrollbar_button_hover_color=FIELD_HOVER)
@@ -549,7 +545,7 @@ class MainWindow(ctk.CTk):
 
     def _build_main(self, tab) -> None:
         device = self._card(tab, tr("card_device"), "deck")
-        device_row = ctk.CTkFrame(device, fg_color="transparent")
+        device_row = self.device_row = ctk.CTkFrame(device, fg_color="transparent")
         device_row.pack(fill="x", padx=20, pady=(0, 12))
         flat_button(device_row, tr("manual_label"), self._toggle_manual, "network", width=132).pack(
             side="right", padx=(12, 0))
@@ -565,7 +561,7 @@ class MainWindow(ctk.CTk):
         self.link_buttons.frame.pack(side="left")
         self.link_row = link
         self.link_hint = ctk.CTkLabel(device, text="", text_color=FAINT, font=font(13), wraplength=630, justify="left")
-        self.link_hint.pack(anchor="w", padx=20, pady=(4, 10))
+        self.link_hint.pack(anchor="w", padx=20, pady=(2, 8))
         manual = self.manual_row = ctk.CTkFrame(device, fg_color="transparent")
         self.manual_entry = ctk.CTkEntry(manual, width=220, height=36, corner_radius=10, placeholder_text=tr("manual_placeholder"),
                                          fg_color=FIELD, border_color=FIELD_BORDER, text_color=TEXT, font=font(13))
@@ -573,6 +569,8 @@ class MainWindow(ctk.CTk):
         if self.settings["manual_address"]:
             self.manual_entry.insert(0, self.settings["manual_address"])
         self.manual_entry.bind("<Return>", lambda _e: self._connect_manual())
+        self.manual_entry.bind("<Escape>", lambda _e: self._toggle_manual())
+        flat_button(manual, tr("close"), self._toggle_manual, "close", width=112).pack(side="right", padx=(10, 0))
         flat_button(manual, tr("connect"), self._connect_manual, width=120).pack(side="left")
 
         display = self._card(tab, tr("card_display"), "monitor")
@@ -591,24 +589,17 @@ class MainWindow(ctk.CTk):
                                         font=font(14), command=self._vdd_button_pressed)
         self.vdd_button.pack(side="right")
 
-        now = self.live_card = self._card(tab, tr("card_now"), "pulse")
-        now.pack_forget()
-        row = ctk.CTkFrame(now, fg_color="transparent")
-        row.pack(fill="x", padx=20, pady=(0, 16))
-        self._now_row = row
-        self.now_pill = ctk.CTkFrame(row, fg_color=FIELD, corner_radius=22, border_width=1, border_color=FIELD_BORDER)
-        self.now_pill.pack(side="left")
-        self.now_link = ctk.CTkLabel(self.now_pill, text=tr("now_idle"), font=font(15), text_color=DIM, compound="left")
-        self.now_link.pack(side="left", padx=(16, 10), pady=8)
-        self.now_badge = ctk.CTkLabel(self.now_pill, text=" %s " % tr("now_active"), font=font(12), text_color=TEXT,
-                                      fg_color=GREEN_BADGE, corner_radius=8)
-        self.now_items, self._now_parts = [], []
-        for glyph in ("monitor", "layers", "gauge"):
-            line = ctk.CTkFrame(row, fg_color=FIELD_BORDER, width=2, height=34, corner_radius=0, border_width=0)
-            label = ctk.CTkLabel(row, text="—", image=icon(glyph, DIM, 22), compound="left", font=font(14), text_color=TEXT)
-            self.now_items.append(label)
-            self._now_parts += [(line, 12), (label, 0)]
-        self.now_line2 = ctk.CTkLabel(now, text="", text_color=DIM, font=font(12), wraplength=638, justify="left")
+        now = self.live_card = ctk.CTkFrame(tab, fg_color=CARD, corner_radius=16,
+                                             border_width=1, border_color=CARD_BORDER)
+        self.now_items = []
+        for i, key in enumerate(("size", "rate", "latency", "rtt", "mbps")):
+            now.grid_columnconfigure(i, weight=1, uniform="stats")
+            ctk.CTkLabel(now, text=tr("stat_" + key), height=19, text_color=FAINT,
+                         font=font(13)).grid(row=0, column=i, pady=(10, 0))
+            value = ctk.CTkLabel(now, text="—", height=25, text_color=GREEN if key == "rate" else TEXT,
+                                 font=font(16, "bold"))
+            value.grid(row=1, column=i, pady=(1, 10))
+            self.now_items.append(value)
 
     def _row(self, parent, label: str) -> ctk.CTkFrame:
         row = ctk.CTkFrame(parent, fg_color="transparent")
@@ -652,12 +643,12 @@ class MainWindow(ctk.CTk):
         self.bitrate_slider.set(int(s["bitrate_mbps"]))
         self.bitrate_slider.pack(fill="x", padx=18, pady=(0, 6))
         self._switch(quality, tr("cursor"), s["draw_cursor"], lambda v: self._set("draw_cursor", v))
-        ctk.CTkFrame(quality, fg_color="transparent", height=10).pack()
+        ctk.CTkFrame(quality, fg_color=CARD, height=10, width=1).pack(pady=(0, 3))
         control = self._card(left, tr("sec_input"), "deck")
         row = self._row(control, tr("touch"))
         Choice(row, _TOUCH, s["touch_mode"], lambda v: self._set("touch_mode", v), width=174).widget.pack(side="right")
         self._switch(control, tr("allow_input"), s["allow_input"], lambda v: self._set("allow_input", v))
-        ctk.CTkFrame(control, fg_color="transparent", height=10).pack()
+        ctk.CTkFrame(control, fg_color=CARD, height=10, width=1).pack(pady=(0, 3))
 
         app = self._card(right, tr("sec_app"), "settings")
         self.auto_switch = self._switch(app, tr("auto_connect"), s["auto_connect"],
@@ -675,7 +666,7 @@ class MainWindow(ctk.CTk):
         row = self._row(app, tr("language"))
         Choice(row, _LANGS, s["language"], self._set_language, width=155).widget.pack(side="right")
         self.language_note = ctk.CTkLabel(app, text="", text_color=AMBER, height=18, font=font(12))
-        self.language_note.pack(anchor="e", padx=20, pady=(0, 8))
+        self.language_note.pack(anchor="e", padx=20, pady=(0, 4))
 
     def _build_log(self, tab) -> None:
         bar = ctk.CTkFrame(tab, fg_color="transparent")
@@ -729,15 +720,18 @@ class MainWindow(ctk.CTk):
         self.after(50, self._update_state)
 
     def _toggle_manual(self) -> None:
-        if self.manual_row.winfo_manager():
-            self.manual_row.pack_forget()
-        else:
-            self.manual_row.pack(fill="x", padx=20, pady=(0, 14), before=self.link_row)
+        opened = bool(self.manual_row.winfo_manager())
+        hide, show = (self.manual_row, self.device_row) if opened else (self.device_row, self.manual_row)
+        hide.pack_forget()
+        show.pack(fill="x", padx=20, pady=(0, 12), before=self.link_row)
+        if not opened:
             self.manual_entry.focus_set()
 
     def _connect_manual(self) -> None:
         address = self.manual_entry.get().strip()
         self.settings.set("manual_address", address)
+        if self.manual_row.winfo_manager():
+            self._toggle_manual()
         self.service.settings_changed(restart_stream=False)
         if address:
             self.service.request_start(address)
@@ -1086,7 +1080,7 @@ class MainWindow(ctk.CTk):
                 self._show_stats(None)
             else:
                 self._stream = data
-                self._show_link()
+                self._show_stats(None)
             self._update_state()
             self._update_link_hint()
         elif name == "devices":
@@ -1114,49 +1108,30 @@ class MainWindow(ctk.CTk):
             self._append_log(data["text"])
             self.diag_button.configure(state="normal")
 
-    def _show_link(self) -> None:
-        """The pill in "Right now": how the Deck is connected - by cable or over the network - or that nothing runs."""
-        link = self._stream.get("link") if self._stream else ""
-        if not link:
+    def _show_stats(self, data: Optional[dict]) -> None:
+        if not self._stream:
             self.live_card.pack_forget()
-            self.now_pill.configure(fg_color=FIELD, border_color=FIELD_BORDER)
-            self.now_link.configure(text=tr("now_idle"), text_color=DIM, image=None)
-            self.now_badge.pack_forget()
-            for part, _pad in self._now_parts:
-                part.pack_forget()
             return
         if not self.live_card.winfo_manager():
             self.live_card.pack(fill="x", pady=(0, 4))
-        glyph = "usb" if link == "usb" else "wifi" if link == "wifi" else "network"
-        self.now_pill.configure(fg_color=GREEN_SOFT, border_color=GREEN_SOFT_BORDER)
-        self.now_link.configure(text="  " + tr("link_" + link),
-                                text_color=TEXT, image=icon(glyph, GREEN, 22))
-        self.now_badge.pack(side="left", padx=(0, 12), pady=8)
-        if not self._now_parts[0][0].winfo_ismapped():
-            for part, pad in self._now_parts:
-                part.pack(side="left", padx=pad)
-        self.now_items[0].configure(text="  %s × %s" % (self._stream.get("width", "?"), self._stream.get("height", "?")))
-        self.now_items[1].configure(text="  " + (self._stream.get("pipeline", "") or "—"))
 
-    def _show_stats(self, data: Optional[dict]) -> None:
-        if not data or not self._stream:
-            self._show_link()
-            self.now_line2.pack_forget()
-            self._now_row.pack_configure(pady=(0, 16))
-            return
+        def metric(value, key):
+            try:
+                number = float(value)
+                if 0 <= number < 1e6:
+                    return tr(key) % number
+            except (TypeError, ValueError):
+                pass
+            return "—"
+
+        data = data or {}
         client = data.get("client") or {}
-        latency = client.get("latency_ms", "")
-        try:
-            latency = "%.0f" % float(latency) if float(latency) >= 0 else "—"
-        except ValueError:
-            latency = "—"
-        self.now_items[2].configure(text="  " + tr("now_fps") % data["fps"])
-        self.now_line2.configure(text=tr("now_on_deck") % {
-            "cfps": client.get("fps", "—"), "lat": latency, "rtt": data["rtt_ms"], "mbit": data["mbit"],
-            "dec": client.get("decoder", "—")})
-        if not self.now_line2.winfo_manager():
-            self.now_line2.pack(anchor="w", padx=22, pady=(0, 14))
-            self._now_row.pack_configure(pady=(0, 6))
+        values = ("%s × %s" % (self._stream.get("width", "?"), self._stream.get("height", "?")),
+                  metric(client.get("fps"), "stat_fps"), metric(client.get("latency_ms"), "stat_ms"),
+                  metric(data.get("rtt_ms"), "stat_ms"), metric(data.get("mbit"), "stat_speed"))
+        for label, text in zip(self.now_items, values):
+            if label.cget("text") != text:
+                label.configure(text=text)
 
     def _update_state(self) -> None:
         state, active = self._state, self.service.wants_stream
