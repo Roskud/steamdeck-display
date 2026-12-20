@@ -210,6 +210,7 @@ def soak(exe, work):
     import tkinter
     from deckdisplay_host import winapi
     from deckdisplay_host.displays import list_displays
+    from deckdisplay_host.service import VD_LINGER
     winapi.enable_dpi_awareness()
     config = os.path.join(work, "soak")
     os.makedirs(config)
@@ -276,8 +277,10 @@ def soak(exe, work):
             running_log = read(log)
             check(proc.poll() is None, "the host is still running at the end of the soak")
             client.bye("quit")
-            check(wait_for(lambda: not virtual_screens(), 15),
-                  "a normal Deck disconnect releases the monitor before the app exits")
+            # A real Deck quitting stops answering discovery as well. If the
+            # fake keeps listening, the host may legitimately reconnect to it.
+            client.stop()
+
             def pipeline_stopped():
                 workers = []
                 for child in host.children():
@@ -288,6 +291,15 @@ def soak(exe, work):
                         pass
                 return not workers
             check(wait_for(pipeline_stopped, 8), "a normal Deck disconnect stops capture and encoding")
+            # Park the monitor briefly after a network drop so the user's
+            # windows do not move on a short reconnect. Do not confuse that
+            # deliberate grace period with a leaked display.
+            monitor_released = wait_for(lambda: not virtual_screens(), VD_LINGER + 8)
+            if not monitor_released:
+                print(read(log)[-12000:])
+            check(monitor_released and proc.poll() is None,
+                  "the virtual monitor releases after its grace period while the host stays open")
+            check(client.connections == 1, "quitting did not start another stream")
         finally:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
             root.destroy()
