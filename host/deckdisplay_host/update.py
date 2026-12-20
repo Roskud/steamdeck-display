@@ -61,12 +61,24 @@ def verify(path, size, digest):
     return sha.hexdigest() == digest
 
 
-def download(current, name, directory):
+def latest(current, name):
     with fetch(API) as response:
         release = json.loads(response.read(1024 * 1024))
+    tag = release["tag_name"]
+    if release.get("draft") or release.get("prerelease") or not tag.startswith("v"):
+        raise ValueError("unexpected stable release")
     selected = select(release, current, name)
-    if not selected:
-        return None
+    if not selected and version(tag[1:]) > version(current):
+        raise ValueError("missing release package")
+    return selected
+
+
+def download(current, name, directory):
+    selected = latest(current, name)
+    return stage(selected, name, directory) if selected else None
+
+
+def stage(selected, name, directory):
     new, size, digest = selected
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / name
@@ -128,22 +140,21 @@ def update_deck(root):
         stamp.touch()
 
 
-def check_windows(current, settings, notify):
-    if not getattr(sys, "frozen", False) or sys.platform != "win32" or os.getenv("DECKDISPLAY_CONFIG_DIR"):
-        return
-    if not (Path(sys.executable).parent / "unins000.exe").is_file():
-        return  # portable copies must stay portable
+def installed_windows():
+    return (getattr(sys, "frozen", False) and sys.platform == "win32"
+            and not os.getenv("DECKDISPLAY_CONFIG_DIR")
+            and (Path(sys.executable).parent / "unins000.exe").is_file())
+
+
+def check_once(current, installed):
+    """Run on a worker thread. Portable copies only link to the release."""
+    selected = latest(current, WINDOWS)
+    if not selected:
+        return "current", None
+    if not installed:
+        return "portable", selected[0]
     cache = Path(os.environ["LOCALAPPDATA"]) / "DeckDisplay" / "updates"
-    while True:
-        if settings["auto_update"]:
-            try:
-                package = download(current, WINDOWS, cache)
-                if package:
-                    notify(package)
-                    return
-            except Exception:
-                log.warning("Update check failed", exc_info=True)
-        time.sleep(86400)
+    return "ready", stage(selected, WINDOWS, cache)
 
 
 def install_windows(package):

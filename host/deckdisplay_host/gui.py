@@ -77,7 +77,7 @@ class Segmented:
             button.configure(fg_color=ACCENT if chosen else "transparent", hover_color=ACCENT_HOVER if chosen else FIELD_HOVER,
                              text_color=TEXT if chosen else DIM,
                              image=icon(glyph, TEXT if chosen else DIM, size=17) if glyph else None)
-            button.configure(width=max(64, button.winfo_reqwidth()))
+            button.configure(width=54 if glyph is None else 124)
 
     def _pressed(self, value) -> None:
         if value != self.value:
@@ -86,8 +86,21 @@ class Segmented:
 
 i18n.register({
     "subtitle": ("Second monitor on your Steam Deck", "Второй монитор на Steam Deck"),
-    "auto_update": ("Install updates on exit", "Устанавливать обновления при выходе"),
-    "update_ready": ("Version %s is ready. Quit to install.", "Версия %s готова. Выйдите из программы для установки."),
+    "auto_update": ("Update on exit", "Обновлять при выходе"),
+    "check_updates": ("Check for updates", "Проверить обновления"),
+    "checking": ("Checking…", "Проверяю…"),
+    "up_to_date": ("You're up to date", "Установлена последняя версия"),
+    "check_failed": ("Check failed. Try again.", "Не удалось проверить. Повторите позже."),
+    "update_ready": ("Version %s will install on exit", "Версия %s установится при выходе"),
+    "available": ("Version %s is available", "Доступна версия %s"),
+    "get_update": ("Open release", "Открыть релиз"),
+    "install_exit": ("Install and quit", "Установить и выйти"),
+    "confirm_update": ("Quit DeckDisplay and install %s? This will stop streaming.",
+                       "Выйти из DeckDisplay и установить %s? Трансляция остановится."),
+    "status_online": ("CONNECTED", "ПОДКЛЮЧЕНО"),
+    "status_idle": ("STANDBY", "ОЖИДАНИЕ"),
+    "status_busy": ("CONNECTING", "ПОДКЛЮЧЕНИЕ"),
+    "status_error": ("NEEDS ATTENTION", "ТРЕБУЕТСЯ ВНИМАНИЕ"),
     "vd_recovered": ("Unclean shutdown. Auto-connect and virtual display are off. Select a screen before connecting.",
                      "После сбоя автоподключение и виртуальный экран отключены. Выберите экран перед подключением."),
     "mirror_hint": ("The Deck will mirror the selected screen.", "Deck будет показывать копию выбранного экрана."),
@@ -111,16 +124,13 @@ i18n.register({
     "dev_cable": ("USB cable", "кабель USB"),
     "dev_network": ("network", "сеть"),
     "dev_both": ("USB cable + network", "кабель USB + сеть"),
-    "link_label": ("Connection:", "Подключение:"),
+    "link_label": ("Connection", "Подключение"),
     "link_auto": ("Automatic", "Авто"),
     "link_usb_only": ("USB cable", "Кабель USB"),
     "link_network_only": ("Wi-Fi / network", "Wi-Fi / сеть"),
-    "link_hint_auto": ("The USB cable is used whenever it is plugged in, otherwise Wi-Fi or Ethernet.",
-                       "Если кабель USB подключён, трансляция идёт по нему, иначе — по Wi-Fi или Ethernet."),
-    "link_hint_usb": ("Only the USB cable is used. Without the cable nothing is streamed.",
-                      "Только кабель USB. Без кабеля трансляция не идёт."),
-    "link_hint_network": ("Only Wi-Fi or Ethernet is used, even while the cable is plugged in.",
-                          "Только Wi-Fi или Ethernet, даже если кабель подключён."),
+    "link_hint_auto": ("USB takes priority, then Wi-Fi or Ethernet.", "Сначала USB, затем Wi-Fi или Ethernet."),
+    "link_hint_usb": ("Only connect via USB.", "Только подключение по USB."),
+    "link_hint_network": ("Use Wi-Fi or Ethernet even when plugged in.", "Wi-Fi или Ethernet, даже если подключён USB."),
     "link_missing_usb": ("The Steam Deck is not reachable by cable right now: check the cable and that the USB link "
                          "is enabled on the Deck.",
                          "По кабелю Steam Deck сейчас не виден: проверьте кабель и что на Deck включена USB-связь."),
@@ -136,13 +146,11 @@ i18n.register({
     "display_primary": ("main", "основной"),
     "display_virtual": ("virtual", "виртуальный"),
     "refresh": ("Refresh", "Обновить"),
-    "display_hint": ("To use the Deck as an extra monitor (not a copy of the main one), Windows needs a virtual display.",
-                     "Чтобы Deck стал дополнительным монитором (а не копией основного), Windows нужен виртуальный дисплей."),
+    "display_hint": ("Add a virtual display to extend your desktop.", "Для второго рабочего стола нужен виртуальный экран."),
     "display_help": ("How to add one", "Как его добавить"),
-    "display_hint_ok": ("Drag windows to your Deck when connected.",
-                        "После подключения перетащите нужные окна на Deck."),
+    "display_hint_ok": ("Drag windows onto the Deck.", "Перетащите нужные окна на Deck."),
     "vdd_about": ("Virtual display…", "Виртуальный дисплей…"),
-    "vdd_install": ("Install the virtual display", "Установить виртуальный дисплей"),
+    "vdd_install": ("Add display", "Добавить экран"),
     "vdd_remove": ("Remove the virtual display", "Удалить виртуальный дисплей"),
     "vdd_working": ("Working… Windows will ask for permission.", "Выполняю… Windows запросит разрешение."),
     "vdd_res_installed": ("The virtual display is installed: Windows has one more monitor, and it is selected automatically.",
@@ -168,47 +176,34 @@ i18n.register({
     "now_fps": ("%.0f fps", "%.0f кадр/с"),
     "now_on_deck": ("On the Deck: %(cfps)s fps  ·  latency %(lat)s ms  ·  network %(rtt).1f ms  ·  %(mbit).1f Mbit/s  ·  decoder %(dec)s",
                     "На Deck: %(cfps)s кадр/с  ·  задержка %(lat)s мс  ·  сеть %(rtt).1f мс  ·  %(mbit).1f Мбит/с  ·  декодер %(dec)s"),
-    "state_streaming_short": ("Streaming: %s  ·  %s", "Трансляция: %s  ·  %s"),
+    "state_streaming_short": ("%s  ·  %s", "%s  ·  %s"),
     "now_link": ("Connection: %s  (%s)", "Подключение: %s  (%s)"),
     "now_line1": ("%(fps).0f fps  ·  %(mbit).1f Mbit/s  ·  %(size)s  ·  %(pipeline)s",
                   "%(fps).0f кадр/с  ·  %(mbit).1f Мбит/с  ·  %(size)s  ·  %(pipeline)s"),
     "now_line2": ("On the Deck: %(cfps)s fps  ·  latency %(lat)s ms  ·  network %(rtt).1f ms  ·  decoder %(dec)s",
                   "На Deck: %(cfps)s кадр/с  ·  задержка %(lat)s мс  ·  сеть %(rtt).1f мс  ·  декодер %(dec)s"),
     "sec_quality": ("Picture", "Изображение"),
-    "fps": ("Frames per second", "Кадров в секунду"),
+    "fps": ("Frame rate", "Частота кадров"),
     "auto": ("Auto", "Авто"),
     "bitrate": ("Bitrate", "Битрейт"),
     "bitrate_value": ("%d Mbit/s", "%d Мбит/с"),
-    "auto_bitrate": ("Lower the bitrate automatically when the network is slow",
-                     "Автоматически снижать битрейт, если сеть не успевает"),
-    "encoder": ("Video encoder", "Кодировщик видео"),
-    "enc_auto": ("Automatic", "Автоматически"),
-    "enc_x264": ("Processor (x264)", "Процессор (x264)"),
-    "capture": ("Capture method", "Способ захвата экрана"),
-    "scale": ("Picture size", "Размер картинки"),
-    "scale_fit": ("Fit the Deck's screen", "Под экран Deck"),
-    "scale_native": ("As is", "Без изменения"),
-    "cursor": ("Show the mouse pointer", "Показывать курсор мыши"),
+    "cursor": ("Show pointer", "Показывать курсор"),
     "sec_input": ("Control from the Deck", "Управление с Deck"),
-    "touch": ("Touch screen", "Сенсорный экран"),
+    "touch": ("Touch screen", "Касания"),
     "touch_touch": ("Windows touch", "Касания Windows"),
     "touch_mouse": ("Acts as mouse", "Как мышь"),
     "touch_off": ("Off", "Выключен"),
-    "allow_input": ("Mouse and keyboard from the Deck", "Мышь и клавиатура с Deck"),
+    "allow_input": ("Mouse and keyboard", "Мышь и клавиатура"),
     "sec_app": ("Program", "Программа"),
-    "auto_connect": ("Start streaming as soon as a Steam Deck is found", "Начинать трансляцию, как только найден Steam Deck"),
-    "autostart": ("Start together with Windows", "Запускать вместе с Windows"),
-    "minimize_to_tray": ("Closing the window keeps the program running in the notification area",
-                         "При закрытии окна оставаться в области уведомлений"),
-    "virtual_display": ("Add a virtual screen for the Deck while it is connected (Parsec virtual display)",
-                        "Добавлять виртуальный экран для Deck, пока он подключён (виртуальный дисплей Parsec)"),
-    "keep_awake": ("While streaming, do not let the PC sleep or turn its screens off",
-                   "Во время трансляции не давать ПК засыпать и гасить экраны"),
+    "auto_connect": ("Auto-connect", "Автоподключение"),
+    "autostart": ("Start with Windows", "Запуск с Windows"),
+    "minimize_to_tray": ("Close to tray", "При закрытии сворачивать в трей"),
+    "virtual_display": ("Virtual screen for Deck", "Виртуальный экран для Deck"),
     "start_minimized": ("Start minimised", "Запускаться свёрнутой"),
     "language": ("Language", "Язык"),
-    "language_note": ("The language changes after a restart.", "Язык изменится после перезапуска программы."),
+    "language_note": ("Restart to apply", "После перезапуска"),
     "diagnostics": ("Run diagnostics", "Диагностика"),
-    "open_folder": ("Open the log folder", "Открыть папку с журналом"),
+    "open_folder": ("Open log folder", "Папка журнала"),
     "copy": ("Copy", "Копировать"),
     "clear": ("Clear", "Очистить"),
     "copied": ("Log copied to the clipboard.", "Журнал скопирован в буфер обмена."),
@@ -303,13 +298,8 @@ i18n.register({
     "close": ("Close", "Закрыть"),
 })
 
-_ENCODERS = [("auto", "enc_auto"), ("nvenc", "NVIDIA NVENC"), ("amf", "AMD AMF"), ("qsv", "Intel QuickSync"),
-             ("x264", "enc_x264"), ("mf", "Media Foundation")]
-_CAPTURES = [("auto", "enc_auto"), ("ddagrab", "Desktop Duplication"), ("gfxcapture", "Windows Graphics Capture"),
-             ("gdigrab", "GDI")]
 _FPS = [(0, "auto"), (30, "30"), (60, "60")]
 _TOUCH = [("touch", "touch_touch"), ("mouse", "touch_mouse"), ("off", "touch_off")]
-_SCALES = [("fit", "scale_fit"), ("native", "scale_native")]
 _LANGS = [("auto", "auto"), ("ru", "Русский"), ("en", "English")]
 
 
@@ -365,6 +355,20 @@ class Choice:
         self._on_change(self._values[self._labels.index(label)])
 
 
+def motion_enabled():
+    if sys.platform == "win32":
+        import ctypes
+        enabled = ctypes.c_int(1)
+        if ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(enabled), 0):
+            return bool(enabled.value)
+    return True
+
+
+def blend(a, b, amount):
+    return "#" + "".join("%02x" % round(int(a[i:i+2], 16)*(1-amount) + int(b[i:i+2], 16)*amount)
+                        for i in (1, 3, 5))
+
+
 class MainWindow(ctk.CTk):
     def __init__(self, settings: Settings, start_minimized: bool = False) -> None:
         super().__init__(fg_color=BG)
@@ -380,16 +384,22 @@ class MainWindow(ctk.CTk):
         self._log_lines = 0
         self._bitrate_job = None
         self._quitting = False
+        self._installed = update.installed_windows()
+        self._update_busy = self._install_requested = False
+        self._update_package = self._portable_version = None
+        self._active_tab = None
+        self._animations = {}
+        self._motion = motion_enabled()
         self._tray_tip_shown = False
         self._ffmpeg_ok = True
 
         self.title(APP_NAME)
         # Leave room for the Windows taskbar and title bar.
         screen_w, screen_h = self.winfo_screenwidth(), self.winfo_screenheight()
-        width, height = min(930, max(760, screen_w - 40)), min(790, max(600, screen_h - 90))
+        width, height = min(930, max(760, screen_w - 40)), min(710, max(570, screen_h - 90))
         self.geometry("%dx%d" % (width, height))
-        self._roomy = height >= 780
-        self.minsize(min(860, width), height if self._roomy else min(660, height))
+        self._roomy = height >= 690
+        self.minsize(min(800, width), 690 if self._roomy else min(590, height))
         self._set_icon()
 
         self.service = HostService(settings, lambda name, data: self._events.put((name, data)))
@@ -404,7 +414,6 @@ class MainWindow(ctk.CTk):
         self._refresh_displays()
         self._update_link_hint()
         self._update_state()
-        self._update_package = None
         self.service.ui_heartbeat = time.monotonic()
         if sys.platform == "win32":
             from . import winapi
@@ -413,8 +422,8 @@ class MainWindow(ctk.CTk):
             except OSError:
                 log.warning("Windows logoff notifications unavailable", exc_info=True)
         self.service.start()
-        threading.Thread(target=update.check_windows, args=(__version__, settings, self._update_ready),
-                         name="update-check", daemon=True).start()
+        if self._installed:
+            self.after(1200, self._daily_check)
         self.after(350 if self.state() == "withdrawn" else 100, self._poll)
         self.after(3000, self._periodic)
         if not self.service.recovered and (start_minimized or settings["start_minimized"]) and self.tray.available:
@@ -435,70 +444,107 @@ class MainWindow(ctk.CTk):
     def _build(self) -> None:
         from PIL import Image
         header = ctk.CTkFrame(self, fg_color="transparent")
-        header.pack(fill="x", padx=26, pady=(20, 16))
+        header.pack(fill="x", padx=24, pady=(16, 14))
         with Image.open(asset("icon.png")) as source:
             logo = ctk.CTkImage(light_image=source.copy(), size=(42, 42))
         ctk.CTkLabel(header, text="  " + APP_NAME, image=logo, compound="left",
                      font=font(24, "bold"), text_color=TEXT).pack(side="left")
-        tabs = ctk.CTkFrame(header, fg_color="transparent")
+        tabs = ctk.CTkFrame(header, fg_color=CARD, corner_radius=14)
         tabs.pack(side="right")
-        status = ctk.CTkFrame(self, fg_color=ACCENT_SOFT, border_color=ACCENT_SOFT_BORDER,
-                              corner_radius=18, border_width=1)
-        status.pack(fill="x", padx=26)
-        self.toggle_button = ctk.CTkButton(status, text=tr("start"), width=164, height=46, corner_radius=12,
+        status = self.banner = ctk.CTkFrame(self, fg_color=ACCENT_SOFT, border_color=ACCENT_SOFT_BORDER,
+                                            corner_radius=18, border_width=1)
+        status.pack(fill="x", padx=24)
+        self.toggle_button = ctk.CTkButton(status, text=tr("start"), width=156, height=44, corner_radius=12,
                                            font=font(15, "bold"), compound="left", command=self._toggle)
-        self.toggle_button.pack(side="right", padx=20, pady=20)
-        self.status_dot = ctk.CTkLabel(status, text="●", font=font(16), text_color=FAINT)
-        self.status_dot.pack(side="left", padx=(22, 10))
-        self.status_text = ctk.CTkLabel(status, text="", font=font(19, "bold"), text_color=TEXT,
-                                        wraplength=460, justify="left")
-        self.status_text.pack(side="left")
-        self.status_icon = ctk.CTkLabel(status, text="", image=None, width=1)
+        self.toggle_button.pack(side="right", padx=22, pady=22)
+        art = ctk.CTkImage(light_image=theme.deck_art(), size=(128, 64))
+        ctk.CTkLabel(status, text="", image=art).pack(side="left", padx=(18, 16), pady=12)
+        title = ctk.CTkFrame(status, fg_color="transparent")
+        title.pack(side="left")
+        self.status_dot = ctk.CTkLabel(title, text="", font=font(11, "bold"), height=18, text_color=FAINT)
+        self.status_dot.pack(anchor="w")
+        self.status_text = ctk.CTkLabel(title, text="", font=font(20, "bold"), text_color=TEXT,
+                                        wraplength=334, justify="left")
+        self.status_text.pack(anchor="w", pady=(2, 0))
         footer = ctk.CTkFrame(self, fg_color="transparent")
-        footer.pack(side="bottom", fill="x", padx=26, pady=(0, 10))
-        self.update_note = ctk.CTkLabel(footer, text="", font=font(13), text_color=ACCENT_ICON)
-        self.update_note.pack(side="left")
-        ctk.CTkLabel(footer, text="  %s %s" % (APP_NAME, __version__), image=icon("info", FAINT, 16), compound="left",
-                     font=font(12), text_color=FAINT).pack(side="right")
+        footer.pack(side="bottom", fill="x", padx=24, pady=(8, 14))
+        self.update_button = flat_button(footer, tr("check_updates"), self._update_clicked, "refresh", width=204)
+        self.update_button.pack(side="right")
+        ctk.CTkLabel(footer, text="DeckDisplay  " + __version__, font=font(13), text_color=FAINT).pack(side="left")
+        self.update_note = ctk.CTkLabel(footer, text="", font=font(13), text_color=ACCENT_ICON, wraplength=310)
+        self.update_note.pack(side="left", padx=18)
         self._tab_names = [tr("tab_main"), tr("tab_settings"), tr("tab_log")]
         self._tab_buttons, self._tab_frames = [], []
         body = ctk.CTkFrame(self, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=26, pady=(14, 0))
+        body.pack(fill="both", expand=True, padx=24, pady=(14, 0))
         for index, (name, glyph) in enumerate(zip(self._tab_names, ("home", "settings", "log"))):
-            button = ctk.CTkButton(tabs, text=name, image=icon(glyph, TEXT, 20), compound="left", height=40, width=132,
-                                   corner_radius=12, font=font(15), text_color=TEXT, fg_color="transparent",
-                                   hover_color=FIELD, border_width=1, border_color=BG,
+            button = ctk.CTkButton(tabs, text=name, image=icon(glyph, DIM, 17), compound="left", height=36, width=124,
+                                   corner_radius=10, font=font(14), text_color=DIM, fg_color=CARD, hover_color=FIELD,
                                    command=lambda i=index: self._select_tab(i))
-            button.pack(side="left", padx=3)
+            button.pack(side="left", padx=3, pady=4)
             self._tab_buttons.append(button)
             self._tab_frames.append(ctk.CTkFrame(body, fg_color="transparent"))
-        if self._roomy:
-            self._build_main(self._tab_frames[0])
-        else:
-            main = ctk.CTkScrollableFrame(self._tab_frames[0], fg_color="transparent", scrollbar_button_color=FIELD,
-                                          scrollbar_button_hover_color=FIELD_HOVER)
-            main.pack(fill="both", expand=True)
-            self._build_main(main)
-        self._build_settings(self._tab_frames[1])
+        self._build_main(self._page(0))
+        self._build_settings(self._page(1))
         self._build_log(self._tab_frames[2])
         self._select_tab(0)
 
+    def _page(self, index):
+        parent = self._tab_frames[index]
+        # The manual address field expands the first page even on large displays.
+        if self._roomy and index == 1:
+            return parent
+        page = ctk.CTkScrollableFrame(parent, fg_color="transparent", scrollbar_button_color=FIELD,
+                                      scrollbar_button_hover_color=FIELD_HOVER)
+        page.pack(fill="both", expand=True)
+        return page
+
+    def _transition(self, key, draw):
+        """One short ease-out. No polling, timers or redraws while idle."""
+        pending = self._animations.pop(key, None)
+        if pending is not None:
+            self.after_cancel(pending)
+        start = time.monotonic()
+
+        def step():
+            self._animations.pop(key, None)
+            if self._quitting:
+                return
+            t = min(1., (time.monotonic() - start) / .16) if self._motion and self.winfo_viewable() else 1.
+            draw(1 - (1 - t)**3)
+            if t < 1:
+                self._animations[key] = self.after(16, step)
+
+        step()
+
     def _select_tab(self, index: int) -> None:
+        if index == self._active_tab:
+            return
+        self._active_tab = index
+        colours = []
         for i, (button, frame) in enumerate(zip(self._tab_buttons, self._tab_frames)):
             chosen = i == index
-            button.configure(fg_color=ACCENT_SOFT if chosen else "transparent",
-                             border_color=ACCENT_SOFT_BORDER if chosen else BG,
-                             hover_color=ACCENT_SOFT if chosen else FIELD)
+            colours.append((button, button.cget("fg_color"), ACCENT if chosen else CARD))
+            glyph = ("home", "settings", "log")[i]
+            button.configure(text_color=TEXT if chosen else DIM, image=icon(glyph, TEXT if chosen else DIM, 17),
+                             hover_color=ACCENT_HOVER if chosen else FIELD)
             if chosen:
                 frame.pack(fill="both", expand=True)
             else:
                 frame.pack_forget()
 
+        def paint(t):
+            for button, previous, target in colours:
+                if previous != target:
+                    button.configure(fg_color=blend(previous, target, t))
+
+        self._transition("tabs", paint)
+
     def _card(self, parent, title: str, glyph: str = "") -> ctk.CTkFrame:
         card = ctk.CTkFrame(parent, fg_color=CARD, corner_radius=16, border_width=1, border_color=CARD_BORDER)
-        card.pack(fill="x", pady=(0, 12))
+        card.pack(fill="x", pady=(0, 10))
         ctk.CTkLabel(card, text="   " + title if glyph else title, image=icon(glyph, ACCENT_ICON, 24) if glyph else None,
-                     compound="left", font=font(18, "bold"), text_color=TEXT).pack(anchor="w", padx=20, pady=(14, 8))
+                     compound="left", font=font(17, "bold"), text_color=TEXT).pack(anchor="w", padx=20, pady=(12, 8))
         return card
 
     def _build_main(self, tab) -> None:
@@ -518,7 +564,7 @@ class MainWindow(ctk.CTk):
                                       self.service.link_mode, self._link_chosen)
         self.link_buttons.frame.pack(side="left")
         self.link_row = link
-        self.link_hint = ctk.CTkLabel(device, text="", text_color=FAINT, font=font(12), wraplength=820, justify="left")
+        self.link_hint = ctk.CTkLabel(device, text="", text_color=FAINT, font=font(13), wraplength=630, justify="left")
         self.link_hint.pack(anchor="w", padx=20, pady=(4, 10))
         manual = self.manual_row = ctk.CTkFrame(device, fg_color="transparent")
         self.manual_entry = ctk.CTkEntry(manual, width=220, height=36, corner_radius=10, placeholder_text=tr("manual_placeholder"),
@@ -541,7 +587,7 @@ class MainWindow(ctk.CTk):
         self.display_hint = ctk.CTkLabel(hint, text=tr("display_hint"), text_color=DIM, font=font(13), wraplength=405,
                                          justify="left")
         self.display_hint.pack(side="left")
-        self.vdd_button = ctk.CTkButton(hint, text=tr("display_help"), width=240, height=38, corner_radius=10,
+        self.vdd_button = ctk.CTkButton(hint, text=tr("display_help"), width=196, height=38, corner_radius=10,
                                         font=font(14), command=self._vdd_button_pressed)
         self.vdd_button.pack(side="right")
 
@@ -561,91 +607,84 @@ class MainWindow(ctk.CTk):
             line = ctk.CTkFrame(row, fg_color=FIELD_BORDER, width=2, height=34, corner_radius=0, border_width=0)
             label = ctk.CTkLabel(row, text="—", image=icon(glyph, DIM, 22), compound="left", font=font(14), text_color=TEXT)
             self.now_items.append(label)
-            self._now_parts += [(line, 18), (label, 0)]
-        self.now_line2 = ctk.CTkLabel(now, text="", text_color=DIM, font=font(12))
+            self._now_parts += [(line, 12), (label, 0)]
+        self.now_line2 = ctk.CTkLabel(now, text="", text_color=DIM, font=font(12), wraplength=638, justify="left")
 
     def _row(self, parent, label: str) -> ctk.CTkFrame:
         row = ctk.CTkFrame(parent, fg_color="transparent")
         row.pack(fill="x", padx=20, pady=5)
-        ctk.CTkLabel(row, text=label, text_color=TEXT, width=230, anchor="w", font=font(14)).pack(side="left")
+        ctk.CTkLabel(row, text=label, text_color=TEXT, font=font(14)).pack(side="left")
         return row
 
     def _switch(self, parent, label: str, value: bool, command) -> ctk.CTkSwitch:
-        switch = ctk.CTkSwitch(parent, text=label, command=lambda: command(bool(switch.get())), text_color=TEXT,
-                               progress_color=ACCENT, button_color=TEXT, button_hover_color=TEXT, fg_color=FIELD_BORDER,
-                               font=font(14))
-        switch.pack(anchor="w", padx=20, pady=6)
+        row = self._row(parent, label)
+        switch = ctk.CTkSwitch(row, text="", width=44, switch_width=42, switch_height=22, button_length=2,
+                               command=lambda: command(bool(switch.get())), progress_color=ACCENT,
+                               button_color=TEXT, button_hover_color=TEXT, fg_color=FIELD_BORDER)
+        switch.pack(side="right")
+        caption = row.winfo_children()[0]
+        caption.configure(cursor="hand2")
+        caption.bind("<Button-1>", lambda _e: switch.toggle() if switch.cget("state") != "disabled" else None)
         if value:
             switch.select()
         return switch
 
     def _build_settings(self, tab) -> None:
         s = self.settings
-        scroll = ctk.CTkScrollableFrame(tab, fg_color="transparent", scrollbar_button_color=FIELD,
-                                        scrollbar_button_hover_color=FIELD_HOVER)
-        scroll.pack(fill="both", expand=True)
-
-        quality = self._card(scroll, tr("sec_quality"), "monitor")
+        tab.grid_columnconfigure((0, 1), weight=1, uniform="settings")
+        left = ctk.CTkFrame(tab, fg_color="transparent", width=1)
+        left.grid(row=0, column=0, padx=(0, 6), sticky="new")
+        right = ctk.CTkFrame(tab, fg_color="transparent", width=1)
+        right.grid(row=0, column=1, padx=(6, 0), sticky="new")
+        quality = self._card(left, tr("sec_quality"), "monitor")
         row = self._row(quality, tr("fps"))
         self.fps_buttons = Segmented(row, [(value, _label(key), None) for value, key in _FPS], s["fps"],
-                                     lambda value: self._set("fps", value))
-        self.fps_buttons.frame.pack(side="left")
-
+                                     lambda value: self._set("fps", value), height=36, size=13)
+        self.fps_buttons.frame.pack(side="right")
         row = self._row(quality, tr("bitrate"))
-        self.bitrate_slider = ctk.CTkSlider(row, from_=2, to=80, number_of_steps=78, width=300, command=self._bitrate_moved,
-                                            progress_color=ACCENT, button_color=TEXT, button_hover_color=TEXT, fg_color=FIELD_BORDER)
-        self.bitrate_slider.set(min(80, int(s["bitrate_mbps"])))
-        self.bitrate_slider.pack(side="left")
-        self.bitrate_label = ctk.CTkLabel(row, text=tr("bitrate_value") % int(s["bitrate_mbps"]), text_color=DIM, width=110,
-                                          font=font(14))
-        self.bitrate_label.pack(side="left", padx=10)
-        self._switch(quality, tr("auto_bitrate"), s["auto_bitrate"], lambda v: self._set("auto_bitrate", v))
-
-        row = self._row(quality, tr("scale"))
-        Choice(row, _SCALES, s["scale"], lambda v: self._set("scale", v)).widget.pack(side="left")
-        row = self._row(quality, tr("encoder"))
-        Choice(row, _ENCODERS, s["encoder"], lambda v: self._set("encoder", v)).widget.pack(side="left")
-        row = self._row(quality, tr("capture"))
-        Choice(row, _CAPTURES, s["capture"], lambda v: self._set("capture", v)).widget.pack(side="left")
+        self.bitrate_label = ctk.CTkLabel(row, text=tr("bitrate_value") % int(s["bitrate_mbps"]),
+                                          text_color=ACCENT_ICON, font=font(14, "bold"))
+        self.bitrate_label.pack(side="right")
+        ceiling = max(80, int(s["bitrate_mbps"]))
+        self.bitrate_slider = ctk.CTkSlider(quality, from_=2, to=ceiling, number_of_steps=ceiling-2,
+                                            command=self._bitrate_moved, progress_color=ACCENT,
+                                            button_color=TEXT, button_hover_color=ACCENT_ICON, fg_color=FIELD_BORDER)
+        self.bitrate_slider.set(int(s["bitrate_mbps"]))
+        self.bitrate_slider.pack(fill="x", padx=18, pady=(0, 6))
         self._switch(quality, tr("cursor"), s["draw_cursor"], lambda v: self._set("draw_cursor", v))
-        ctk.CTkFrame(quality, fg_color="transparent", height=6).pack()
-
-        control = self._card(scroll, tr("sec_input"), "deck")
+        ctk.CTkFrame(quality, fg_color="transparent", height=10).pack()
+        control = self._card(left, tr("sec_input"), "deck")
         row = self._row(control, tr("touch"))
-        Choice(row, _TOUCH, s["touch_mode"], lambda v: self._set("touch_mode", v)).widget.pack(side="left")
+        Choice(row, _TOUCH, s["touch_mode"], lambda v: self._set("touch_mode", v), width=174).widget.pack(side="right")
         self._switch(control, tr("allow_input"), s["allow_input"], lambda v: self._set("allow_input", v))
-        ctk.CTkFrame(control, fg_color="transparent", height=6).pack()
+        ctk.CTkFrame(control, fg_color="transparent", height=10).pack()
 
-        app = self._card(scroll, tr("sec_app"), "settings")
-        if sys.platform == "win32" and getattr(sys, "frozen", False) and os.path.isfile(
-                os.path.join(os.path.dirname(sys.executable), "unins000.exe")):
-            self._switch(app, tr("auto_update"), s["auto_update"], lambda v: self.settings.set("auto_update", v))
+        app = self._card(right, tr("sec_app"), "settings")
         self.auto_switch = self._switch(app, tr("auto_connect"), s["auto_connect"],
                                         lambda v: self._set("auto_connect", v, restart=False))
-        autostart_switch = self._switch(app, tr("autostart"), autostart.is_enabled(), self._set_autostart)
-        if not autostart.supported():
-            autostart_switch.configure(state="disabled")
-        self._switch(app, tr("keep_awake"), s["keep_awake"], lambda v: self._set("keep_awake", v, restart=False))
         if sys.platform == "win32":
             self._switch(app, tr("virtual_display"), s["virtual_display"],
                          lambda v: self._set("virtual_display", v, restart=False))
-        self._switch(app, tr("minimize_to_tray"), s["minimize_to_tray"], lambda v: self._set("minimize_to_tray", v, restart=False))
-        self._switch(app, tr("start_minimized"), s["start_minimized"], lambda v: self._set("start_minimized", v, restart=False))
+        if autostart.supported():
+            self._switch(app, tr("autostart"), autostart.is_enabled(), self._set_autostart)
+        self._switch(app, tr("start_minimized"), s["start_minimized"], lambda v: s.set("start_minimized", v))
+        self._switch(app, tr("minimize_to_tray"), s["minimize_to_tray"], lambda v: s.set("minimize_to_tray", v))
+        if self._installed:
+            self._switch(app, tr("auto_update"), s["auto_update"], self._auto_update_changed)
+        ctk.CTkFrame(app, height=1, fg_color=SEPARATOR).pack(fill="x", padx=20, pady=10)
         row = self._row(app, tr("language"))
-        Choice(row, _LANGS, s["language"], self._set_language, width=160).widget.pack(side="left")
-        self.language_note = ctk.CTkLabel(row, text="", text_color=AMBER, font=font(13))
-        self.language_note.pack(side="left", padx=10)
-        buttons = ctk.CTkFrame(app, fg_color="transparent")
-        buttons.pack(fill="x", padx=20, pady=(8, 16))
-        self.diag_button = flat_button(buttons, tr("diagnostics"), self._run_diagnostics, "check", width=190)
-        self.diag_button.pack(side="left")
-        flat_button(buttons, tr("open_folder"), self._open_log_folder, "folder", width=240).pack(side="left", padx=10)
+        Choice(row, _LANGS, s["language"], self._set_language, width=155).widget.pack(side="right")
+        self.language_note = ctk.CTkLabel(app, text="", text_color=AMBER, height=18, font=font(12))
+        self.language_note.pack(anchor="e", padx=20, pady=(0, 8))
 
     def _build_log(self, tab) -> None:
         bar = ctk.CTkFrame(tab, fg_color="transparent")
         bar.pack(fill="x", pady=(0, 10))
-        flat_button(bar, tr("copy"), self._copy_log, "copy", width=140).pack(side="left", padx=(0, 10))
-        flat_button(bar, tr("clear"), self._clear_log, "trash", width=140).pack(side="left")
+        self.diag_button = flat_button(bar, tr("diagnostics"), self._run_diagnostics, "check", width=160)
+        self.diag_button.pack(side="left")
+        flat_button(bar, tr("open_folder"), self._open_log_folder, "folder", width=166).pack(side="left", padx=10)
+        flat_button(bar, tr("clear"), self._clear_log, "trash", width=120).pack(side="right")
+        flat_button(bar, tr("copy"), self._copy_log, "copy", width=134).pack(side="right", padx=10)
         self.log_box = ctk.CTkTextbox(tab, fg_color=LOG_BG, text_color="#c9cde3", wrap="word", corner_radius=14,
                                       border_width=1, border_color=CARD_BORDER,
                                       font=ctk.CTkFont(family="Consolas" if sys.platform == "win32" else "monospace", size=12))
@@ -935,8 +974,72 @@ class MainWindow(ctk.CTk):
         self._log_lines = 0
 
     # ---- events from the service ------------------------------------------------------------------
-    def _update_ready(self, package) -> None:
-        self._events.put(("update_ready", {"package": package}))
+    def _auto_update_changed(self, enabled):
+        self.settings.set("auto_update", enabled)
+        if self._update_package:
+            self._show_update()
+        elif enabled:
+            self._check_update(manual=False)
+
+    def _daily_check(self):
+        if self._quitting:
+            return
+        if self.settings["auto_update"] and not self._update_package:
+            self._check_update(manual=False)
+        self.after(86400000, self._daily_check)
+
+    def _update_clicked(self):
+        if self._update_busy or self._quitting:
+            return
+        if self._portable_version:
+            webbrowser.open(PROJECT_URL + "/releases/tag/v" + self._portable_version)
+        elif self._update_package:
+            from tkinter import messagebox
+            if messagebox.askyesno(APP_NAME, tr("confirm_update") % self._update_package[1],
+                                   parent=self, default="no"):
+                self._install_requested = True
+                self.quit_app()
+        else:
+            self._check_update(manual=True)
+
+    def _check_update(self, manual):
+        if self._update_busy or self._quitting or self._update_package:
+            return
+        self._update_busy = True
+        self.update_button.configure(state="disabled", text=tr("checking"))
+        self.update_note.configure(text="")
+
+        def work():
+            try:
+                status, result = update.check_once(__version__, self._installed)
+            except Exception:
+                log.warning("Update check failed", exc_info=True)
+                status, result = "error", None
+            self._events.put(("update_result", dict(status=status, result=result, manual=manual)))
+
+        threading.Thread(target=work, name="update-check", daemon=True).start()
+
+    def _show_update(self, status="", result=None, manual=False):
+        self._update_busy = False
+        colour, note, label, glyph = ACCENT_ICON, "", "check_updates", "refresh"
+        if status == "ready":
+            self._update_package = result
+        if self._update_package:
+            key = "update_ready" if self.settings["auto_update"] else "available"
+            note = tr(key) % self._update_package[1]
+            label, glyph, colour = "install_exit", "check", GREEN
+        elif status == "portable":
+            self._portable_version = result
+            note, label = tr("available") % result, "get_update"
+        elif manual:
+            if status == "current":
+                note, colour = tr("up_to_date"), GREEN
+            else:
+                note, colour = tr("check_failed"), AMBER
+        self.update_button.configure(state="normal", text=tr(label), image=icon(glyph, DIM, 16))
+        self.update_note.configure(text=note, text_color=colour)
+        if note:
+            self._transition("update", lambda t: self.update_note.configure(text_color=blend(BG, colour, t)))
 
     def _poll(self) -> None:
         self.service.ui_heartbeat = time.monotonic()
@@ -972,10 +1075,8 @@ class MainWindow(ctk.CTk):
                 self.toggle_button.configure(state="disabled")
             self._append_log(tr(name), "warn")
             self._update_state()
-        elif name == "update_ready":
-            self._update_package = data["package"]
-            if self.settings["auto_update"]:
-                self.update_note.configure(text=tr("update_ready") % self._update_package[1])
+        elif name == "update_result":
+            self._show_update(**data)
         elif name == "log":
             self._append_log(data["text"], data.get("level", "info"))
         elif name == "state":
@@ -1025,11 +1126,10 @@ class MainWindow(ctk.CTk):
                 part.pack_forget()
             return
         if not self.live_card.winfo_manager():
-            self.live_card.pack(fill="x", pady=(0, 12))
+            self.live_card.pack(fill="x", pady=(0, 4))
         glyph = "usb" if link == "usb" else "wifi" if link == "wifi" else "network"
-        address = self._stream.get("address", "")
         self.now_pill.configure(fg_color=GREEN_SOFT, border_color=GREEN_SOFT_BORDER)
-        self.now_link.configure(text="  %s (%s)" % (tr("link_" + link), address) if address else "  " + tr("link_" + link),
+        self.now_link.configure(text="  " + tr("link_" + link),
                                 text_color=TEXT, image=icon(glyph, GREEN, 22))
         self.now_badge.pack(side="left", padx=(0, 12), pady=8)
         if not self._now_parts[0][0].winfo_ismapped():
@@ -1077,16 +1177,15 @@ class MainWindow(ctk.CTk):
         else:
             text, colour, tray_state = tr("state_idle"), FAINT, "idle"
         self.status_text.configure(text=text)
-        self.status_dot.configure(text_color=colour)
-        link = self._stream.get("link") if state == "streaming" and self._stream else ""
-        if link:
-            self.status_icon.configure(image=icon("usb" if link == "usb" else "wifi", GREEN, 20))
-            self.status_icon.pack(side="left", padx=(4, 18))
-        else:
-            self.status_icon.pack_forget()
-            self.status_text.pack_configure(padx=(0, 18))
-        if link:
-            self.status_text.pack_configure(padx=(0, 6))
+        label = "status_online" if tray_state == "streaming" else "status_" + tray_state
+        self.status_dot.configure(text="●   " + tr(label), text_color=colour)
+        previous = self.banner.cget("border_color")
+        target = GREEN_SOFT_BORDER if tray_state == "streaming" else ACCENT_SOFT_BORDER
+        if tray_state == "error":
+            target = RED
+        if getattr(self, "_banner_target", None) != target:
+            self._banner_target = target
+            self._transition("status", lambda t: self.banner.configure(border_color=blend(previous, target, t)))
         if active:
             self.toggle_button.configure(text="  " + tr("stop"), image=icon("stop", TEXT, 18),
                                          fg_color=FIELD, hover_color=FIELD_HOVER)
@@ -1117,6 +1216,9 @@ class MainWindow(ctk.CTk):
         if self._quitting:
             return
         self._quitting = True
+        for job in self._animations.values():
+            self.after_cancel(job)
+        self._animations.clear()
         try:
             self.withdraw()
         except Exception:  # noqa: BLE001
@@ -1142,6 +1244,6 @@ def run_gui(settings: Settings, start_minimized: bool = False) -> int:
     ctk.set_default_color_theme("blue")
     window = MainWindow(settings, start_minimized)
     window.mainloop()
-    if window._quitting and settings["auto_update"] and window._update_package:
+    if window._quitting and window._update_package and (settings["auto_update"] or window._install_requested):
         update.install_windows(window._update_package)
     return 0

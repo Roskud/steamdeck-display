@@ -12,24 +12,24 @@ from functools import lru_cache
 from typing import Tuple
 
 # ---- colours ------------------------------------------------------------------------------------
-BG = "#0c111b"              # the window
-CARD = "#141e2e"            # cards
-CARD_BORDER = "#233449"
-FIELD = "#1b2a40"           # inputs, menus, inactive buttons
-FIELD_HOVER = "#233b58"
-FIELD_BORDER = "#314762"
+BG = "#0b0e16"              # the window
+CARD = "#141925"            # cards
+CARD_BORDER = "#262f42"
+FIELD = "#20283a"           # inputs, menus, inactive buttons
+FIELD_HOVER = "#2b3850"
+FIELD_BORDER = "#35435c"
 SEPARATOR = "#273a50"
 LOG_BG = "#090f19"
 
 TEXT = "#f5f8ff"
-DIM = "#b5c5da"
-FAINT = "#8ba1bc"
+DIM = "#bcc9e1"
+FAINT = "#98a9c5"
 
 ACCENT = "#2463dd"          # primary action
-ACCENT_HOVER = "#2155be"
-ACCENT_SOFT = "#183761"     # the selected tab
-ACCENT_SOFT_BORDER = "#305a91"
-ACCENT_ICON = "#73ccff"     # the icons in card titles
+ACCENT_HOVER = "#3374ec"
+ACCENT_SOFT = "#172745"     # the selected tab
+ACCENT_SOFT_BORDER = "#2a4674"
+ACCENT_ICON = "#80bdff"     # the icons in card titles
 
 GREEN = "#49e7b0"
 GREEN_SOFT = "#102e2b"      # the "connected" pill
@@ -208,3 +208,50 @@ def icon_image(name: str, colour: str, size: int):
     pen = _Pen(colour)
     _draw(name, pen)
     return pen.image.resize((size, size), Image.LANCZOS)
+
+
+@lru_cache(maxsize=1)
+def deck_art():
+    """Small, static high-DPI illustration shared by all connection states."""
+    from PIL import Image, ImageDraw
+    from math import sin
+    s = 4
+    im = Image.new("RGBA", (144 * s, 72 * s))
+    pen = ImageDraw.Draw(im)
+
+    def rect(x, y, w, h, radius, fill, edge=None):
+        pen.rounded_rectangle((int(x*s), int(y*s), int((x+w)*s), int((y+h)*s)),
+                              int(radius*s), fill=fill, outline=edge, width=3)
+
+    def disc(x, y, r, fill):
+        pen.ellipse(tuple(int(a*s) for a in (x-r, y-r, x+r, y+r)), fill=fill)
+
+    # Recessed bezel, edge highlights and grips.
+    for x in (4, 115):
+        rect(x, 6, 25, 60, 11, "#0b1325", "#607dac")
+    rect(3, 8, 138, 55, 11, "#18263e", "#8baae1")
+    rect(5, 10, 134, 51, 10, "#263955")
+    rect(28, 8, 88, 55, 3, "#091323")
+    rect(32, 11, 80, 49, 2, "#445ddc")
+    # Draw the landscape once, at start-up. No timers or animated bitmap.
+    for y in range(47*s):
+        t = y / (47*s)
+        rgb = tuple(round(a+(b-a)*t) for a, b in zip((47, 88, 223), (69, 224, 252)))
+        pen.line((33*s, 12*s+y, 111*s, 12*s+y), fill=rgb)
+    disc(87, 28, 9.5, "#cffaff")
+    for x, y in ((48, 23), (54, 17), (63, 26), (104, 20), (37, 30)):
+        disc(x, y, .55, "#d3eeff")
+    for level, phase, colour in ((36, .3, "#7975ef"), (41, 2, "#3b4ace"), (47, 4, "#172d87"), (53, 5, "#102457")):
+        ridge = [(x, int(s * (level + 4*sin(x/(s*9)+phase) + 2*sin(x/(s*5)+phase))))
+                 for x in range(33*s, 111*s+1)]
+        pen.polygon(ridge + [(111*s, 59*s), (33*s, 59*s)], fill=colour)
+    for x in (16, 128):
+        disc(x, 32, 6, "#101c2f")
+        disc(x, 32, 4.5, "#869dbf")
+        disc(x, 32.5, 4, "#415979")
+        rect(x-6, 42, 12, 12, 3, "#192943", "#475e83")
+    for dx, dy in ((0, -4), (4, 0), (0, 4), (-4, 0)):
+        disc(128+dx, 17.5+dy, 1.65, "#b8d7ff")
+    rect(10.5, 16, 11, 3.5, 1, "#b8d7ff")
+    rect(14, 12.5, 4, 10.5, 1, "#b8d7ff")
+    return im

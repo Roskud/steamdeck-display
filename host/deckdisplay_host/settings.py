@@ -85,6 +85,12 @@ class Settings:
                 for key, value in stored.items():
                     if key in DEFAULTS:
                         self._data[key] = self._clean(key, value)
+                # Retire overrides saved by the old UI. Explicit command-line
+                # overrides are applied later. Never undo crash recovery flags.
+                if self._data["encoder"] != "auto" or self._data["capture"] != "auto":
+                    self._data["preferred_pipeline"] = ""
+                for key in ("encoder", "capture", "auto_bitrate", "keep_awake", "scale"):
+                    self._data[key] = DEFAULTS[key]
 
     @staticmethod
     def _clean(key: str, value: Any) -> Any:

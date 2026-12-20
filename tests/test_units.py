@@ -1310,3 +1310,18 @@ def test_demuxer_rewrites_only_its_private_buffer():
     assert avcc_to_annexb(b"\x00\x03abc\x00\x02de", 2) == wanted
     with pytest.raises(FlvError):
         avcc_to_annexb(payload + b"\x00")
+
+
+def test_legacy_video_overrides_are_retired_without_reenabling_connect(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps(dict(encoder="amf", capture="gfxcapture", preferred_pipeline="old",
+                                    auto_bitrate=False, keep_awake=False, scale="native",
+                                    auto_connect=False, virtual_display=False, allow_input=False,
+                                    auto_update=False, bitrate_mbps=43)))
+    cfg = Settings(str(path))
+    assert (cfg["encoder"], cfg["capture"], cfg["preferred_pipeline"]) == ("auto", "auto", "")
+    assert cfg["auto_bitrate"] and cfg["keep_awake"] and cfg["scale"] == "fit"
+    assert not any(cfg[k] for k in ("allow_input", "auto_connect", "auto_update", "virtual_display"))
+    assert cfg["bitrate_mbps"] == 43
+    cfg.set("capture", "gdigrab", save=False)
+    assert cfg["capture"] == "gdigrab"  # runtime/CLI overrides still work

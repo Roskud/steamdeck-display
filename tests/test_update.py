@@ -64,3 +64,30 @@ def test_deck_client_checked_before_replacement(tmp_path, monkeypatch):
     update.install_deck(tmp_path, archive, "2.5.0")
     assert client.read_bytes() == b"2.5.0"
     assert not (tmp_path / "usb-gadget.sh").exists()
+
+
+def test_manual_check_works_with_automatic_updates_off(tmp_path, monkeypatch):
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        return io.BytesIO(json.dumps(release()).encode() if url == update.API else b"setup")
+
+    monkeypatch.setattr(update, "fetch", fetch)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert update.check_once("2.10.0", installed=True) == ("current", None)
+    assert update.check_once("2.9.9", installed=False) == ("portable", "2.10.0")
+    assert calls == [update.API, update.API]
+    status, package = update.check_once("2.9.9", installed=True)
+    assert status == "ready" and package[1] == "2.10.0"
+    assert package[0].read_bytes() == b"setup"
+    assert len(calls) == 4
+    assert update.check_once("2.9.9", installed=True) == ("ready", package)
+    assert calls[-1] == update.API and len(calls) == 5
+
+
+def test_partial_or_invalid_release_is_not_reported_as_current(monkeypatch):
+    for broken in (dict(release(), assets=[]), dict(release(), draft=True), dict(release(), tag_name="oops")):
+        monkeypatch.setattr(update, "fetch", lambda url: io.BytesIO(json.dumps(broken).encode()))
+        with pytest.raises(ValueError):
+            update.check_once("2.9.9", installed=False)

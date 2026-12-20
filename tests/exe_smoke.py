@@ -168,6 +168,8 @@ def main():
         selftest(exe, work, env)
         headless_stream(exe, work, env)
         window(exe, work, env, screenshot)
+        from gui_preview import check_window
+        check_window(work, screenshot)
     print("RESULT PASS")
 
 
