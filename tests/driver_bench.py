@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
 import build_windows as build
 from deckdisplay_host import gdi_capture, parsecvdd, vdisplay, winapi
 from deckdisplay_host.displays import list_displays
+from deckdisplay_host.encoder import _CaptureWorkerStop
 
 VDD = {
     "url": "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/"
@@ -43,8 +44,19 @@ def toggle(d, active):
     assert not d.primary and d.virtual
     mode = winapi.DEVMODEW()
     mode.dmSize = ctypes.sizeof(mode)
+    if active:
+        print("adapters", winapi.display_adapters())
+        # Use a full mode advertised by the detached adapter.
+        for index in range(512):
+            if not winapi.user32.EnumDisplaySettingsW(d.device, index, ctypes.byref(mode)):
+                raise RuntimeError("no matching mode on detached adapter")
+            if (mode.dmPelsWidth, mode.dmPelsHeight, mode.dmDisplayFrequency, mode.dmBitsPerPel) == (1280, 800, 60, 32):
+                break
+        else:
+            raise RuntimeError("no matching mode")
     mode.dmFields = winapi.DM_PELSWIDTH | winapi.DM_PELSHEIGHT | 0x20
     if active:
+        mode.dmFields |= winapi.DM_DISPLAYFREQUENCY | 0x40000
         mode.dmPositionX, mode.dmPositionY = d.x, d.y
         mode.dmPelsWidth, mode.dmPelsHeight = 1280, 800
     code = winapi.user32.ChangeDisplaySettingsExW(d.device, ctypes.byref(mode), None, 1, None)
@@ -74,7 +86,12 @@ def measure(name, root):
     root.geometry(f"1280x800+{d.x}+{d.y}")
     root.deiconify()
     root.update()
-    stop = threading.Event()
+    class Stop(threading.Event):
+        def wait(self, timeout):
+            _CaptureWorkerStop.wait(timeout)
+            return self.is_set()
+
+    stop = Stop()
     changes, reads, failures = [], [], []
 
     class Sink:
@@ -160,9 +177,13 @@ def main():
         try:
             for i in range(3):
                 d = measure(f"MttVDD-{i}", root)
-                toggle(d, False)
-                if i < 2:
-                    toggle(d, True)
+                try:
+                    toggle(d, False)
+                    if i < 2:
+                        toggle(d, True)
+                except (AssertionError, RuntimeError) as exc:
+                    print("Reconnection failed", exc, winapi.display_adapters())
+                    raise
         finally:
             vdisplay.remove_legacy(print)
 
