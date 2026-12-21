@@ -242,18 +242,28 @@ def main():
             if options.colors_only:
                 return
             user.SetCursor(handle)
-            ctypes.set_last_error(0)
-            ok = user.GetCursorInfo(ctypes.byref(info))
-            require(ok and info.flags & 1 and info.handle in (handle, arrow)
-                    and (info.point.x, info.point.y) == point,
+            # Win32 requires cbSize to be supplied on every call. Read into a
+            # freshly initialized struct to avoid carrying stale output over.
+            for _ in range(3):
+                state = type(info)()
+                state.size = ctypes.sizeof(state)
+                ctypes.set_last_error(0)
+                ok = user.GetCursorInfo(ctypes.byref(state))
+                if ok:
+                    break
+                time.sleep(0.005)
+            if not ok:
+                raise ctypes.WinError(ctypes.get_last_error())
+            require(state.flags & 1 and state.handle in (handle, arrow)
+                    and (state.point.x, state.point.y) == point,
                     f"hosted fixture pointer unavailable: GetCursorInfo={ok}, "
-                    f"last_error={ctypes.get_last_error()}, flags={info.flags:#x}, "
-                    f"handle={info.handle!r} (expected {handle!r} or {arrow!r}), "
-                    f"point={(info.point.x, info.point.y)} (expected {point})")
+                    f"last_error={ctypes.get_last_error()}, flags={state.flags:#x}, "
+                    f"handle={state.handle!r} (expected {handle!r} or {arrow!r}), "
+                    f"point={(state.point.x, state.point.y)} (expected {point})")
             if observed is None:
-                observed = info.handle
+                observed = state.handle
                 print(f"Fixture cursor is {'system arrow' if observed == arrow else 'white square'}", flush=True)
-            require(info.handle == observed, "Hosted Windows changed the native cursor during capture")
+            require(state.handle == observed, "Hosted Windows changed the native cursor during capture")
 
         with tempfile.TemporaryDirectory(prefix="deckdisplay-cursor-") as directory:
             for show in ((False,) if options.colors_only else (False, True)):
