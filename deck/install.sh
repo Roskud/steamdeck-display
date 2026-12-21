@@ -127,8 +127,8 @@ mkdir -p -- "$PARENT"
 STAGING_BASE="$PARENT"
 [ ! -d "$PREFIX" ] || STAGING_BASE="$PREFIX"
 STAGED="$(mktemp -d "$STAGING_BASE/.deckdisplay-install.XXXXXXXX")"
-BINARIES=(deckdisplay-client deckdisplay.sh uninstall.sh usb-gadget.sh)
-DATA=(update.py dhcp-mini.py icon.png)
+BINARIES=(deckdisplay-client deckdisplay-maintenance deckdisplay-dhcp deckdisplay.sh uninstall.sh usb-gadget.sh)
+DATA=(icon.png)
 for f in "${BINARIES[@]}" "${DATA[@]}" VERSION; do
     [ -s "$SRC/$f" ] || die "$(t "The package is incomplete. Missing:" "В пакете не хватает файла:") $f"
 done
@@ -147,6 +147,12 @@ fi
 if ! [[ "$VERSION" =~ ^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ ]] || [ "$VERSION" != "$(cat "$STAGED/VERSION")" ]; then
     die "$(t "The client version does not match the package." "Версия клиента не совпадает с версией пакета.")"
 fi
+
+for binary in deckdisplay-maintenance deckdisplay-dhcp; do
+    if ! helper_version="$("$STAGED/$binary" --version)" || [ "$helper_version" != "$VERSION" ]; then
+        die "$(t "The helper does not match the client version:" "Версия помощника не совпадает с версией клиента:") $binary"
+    fi
+done
 
 mkdir -p -- "$PREFIX" "$APPS" "$STAGED/.previous"
 FILES=()
@@ -198,6 +204,8 @@ if ! mv -fT -- "$LAUNCHER_STAGE/new" "$DESKTOP_FILE"; then
     die "$(t "Could not replace the file:" "Не удалось заменить файл:") $DESKTOP_FILE"
 fi
 TRANSACTION=0
+# Retire only known 2.x helpers, after a successful client install.
+rm -f -- "$PREFIX/update.py" "$PREFIX/dhcp-mini.py" || true
 
 if [ -d "$DESKTOP_DIR" ]; then
     if ! install -m 0755 -- "$DESKTOP_FILE" "$DESKTOP_DIR/DeckDisplay.desktop"; then

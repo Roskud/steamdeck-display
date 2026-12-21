@@ -18,10 +18,11 @@ trap 'rm -rf "$STAGE"' EXIT
 PKG="$STAGE/DeckDisplay-SteamDeck"
 mkdir -p "$PKG" "$OUT"
 
+HELPERS="$(dirname "$CLIENT")"
 install -m 0755 "$CLIENT" "$PKG/deckdisplay-client"
+install -m 0755 "$HELPERS/deckdisplay-maintenance" "$HELPERS/deckdisplay-dhcp" "$PKG/"
 install -m 0755 "$HERE/deckdisplay.sh" "$HERE/install.sh" "$HERE/uninstall.sh" "$HERE/usb-gadget.sh" "$PKG/"
-install -m 0644 "$HERE/dhcp-mini.py" "$HERE/THIRD-PARTY-NOTICES.txt" "$HERE/README.txt" "$PKG/"
-install -m 0644 "$ROOT/host/deckdisplay_host/update.py" "$PKG/update.py"
+install -m 0644 "$HERE/THIRD-PARTY-NOTICES.txt" "$HERE/README.txt" "$PKG/"
 install -m 0644 "$ROOT/VERSION" "$ROOT/LICENSE" "$PKG/"
 install -m 0644 "$ROOT/host/deckdisplay_host/assets/icon.png" "$PKG/icon.png"
 cat "$ROOT/client/third_party/Inter-LICENSE.txt" >> "$PKG/THIRD-PARTY-NOTICES.txt"

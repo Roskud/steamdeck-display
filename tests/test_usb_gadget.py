@@ -1,12 +1,13 @@
 """Dry-run tests of deck/usb-gadget.sh against a fake /sys, /proc, /etc and /run.
 
 The script takes every kernel path from DECKDISPLAY_SYSROOT, and `ip`, `dnsmasq`, `pgrep`,
-`python3` and `mkdir` are replaced by small stand-ins: they record how they were called,
+`mkdir` and the packaged Rust DHCP helper use small stand-ins: they log how they were called,
 and `mkdir` fills a new USB function directory with the entries the kernel would put
 there. This checks the script's decisions (what it writes where, and when) on any Linux
 machine; tests/usb_link_e2e.sh then runs it for real against a virtual USB cable.
 """
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -31,6 +32,15 @@ class FakeSystem:
             (self.root / d).mkdir(parents=True)
         (self.root / "etc/machine-id").write_text("0123456789abcdef0123456789abcdef\n")
         self.bin.mkdir()
+        # Launch a staged package so the DHCP stub is next to the supervisor,
+        # exactly where the installed script expects the real executable.
+        package = tmp_path / "package"
+        package.mkdir()
+        self.script = package / "usb-gadget.sh"
+        shutil.copy2(SCRIPT, self.script)
+        self.dhcp = package / "deckdisplay-dhcp"
+        self.dhcp.write_text('#!/bin/sh\necho "deckdisplay-dhcp $*" >> "%s"\nexec sleep 60\n' % self.log)
+        self.dhcp.chmod(0o755)
         self.client_flag = tmp_path / "client-running"
         self.address_flag = tmp_path / "address-set"
         self.no_rndis_flag = tmp_path / "kernel-without-rndis"
@@ -50,7 +60,7 @@ class FakeSystem:
                               '[ -e "%s" ] || exit 1\n'
                               'for arg in "$@"; do case "$arg" in --pid-file=*) pidfile="${arg#--pid-file=}" ;; esac; done\n'
                               'sleep 60 > /dev/null 2>&1 & echo $! > "$pidfile"\nexit 0\n' % (self.log, self.dnsmasq_flag))
-        self._stub("python3", 'echo "python3 $*" >> "%s"\nexec sleep 60\n' % self.log)  # stands in for dhcp-mini.py
+        self._stub("python3", 'echo "python3 $*" >> "%s"\nexit 1\n' % self.log)  # not a release dependency
         # What the kernel does when a USB function directory is created.
         self._stub("mkdir", '/bin/mkdir "$@" || exit $?\n'
                             'for d in "$@"; do\n'
@@ -73,7 +83,7 @@ class FakeSystem:
 
     def run(self, *args, env=None):
         full = dict(os.environ, DECKDISPLAY_SYSROOT=str(self.root), PATH="%s:/usr/bin:/bin" % self.bin, **(env or {}))
-        return subprocess.run([SCRIPT, *args], env=full, capture_output=True, text=True, timeout=60)
+        return subprocess.run([self.script, *args], env=full, capture_output=True, text=True, timeout=60)
 
     def add_udc(self, state="not attached", name="dwc3.1.auto"):
         d = self.root / "sys/class/udc" / name
@@ -200,13 +210,14 @@ def test_network_and_dhcp_come_up_once_the_interface_exists(system):
     assert calls.index("addr replace 10.77.77.2/30") < calls.index("addr replace 169.254.77.2/16")
     assert read(system.root / "proc/sys/net/ipv6/conf/usb0/disable_ipv6") == "1", "the link is IPv4 only"
     # dnsmasq was unusable, so the built-in server takes over: Deck address, PC address, netmask
-    assert "dhcp-mini.py usb0 10.77.77.2 10.77.77.1 255.255.255.252" in calls
+    assert "deckdisplay-dhcp usb0 10.77.77.2 10.77.77.1 255.255.255.252" in calls
+    assert "python3 " not in calls
     assert "--dhcp-option=3" in calls and "--dhcp-option=6" in calls, "dnsmasq must be told not to offer a router or DNS"
     assert "--dhcp-host=%s,10.77.77.1" % PC_MAC in calls, "the address must be reserved for the adapter itself"
 
-    before = system.calls().count("dhcp-mini.py")
+    before = system.calls().count("deckdisplay-dhcp")
     system.run("start")                                # a later pass finds everything in place
-    assert system.calls().count("dhcp-mini.py") == before, "the DHCP server must not be started twice"
+    assert system.calls().count("deckdisplay-dhcp") == before, "the DHCP server must not be started twice"
     assert system.calls().count("addr replace") == 2, "the addresses must not be re-applied when they are already there"
     status = system.run("status").stdout
     assert "ready - plug the cable" in status and "usb0" in status
@@ -220,7 +231,7 @@ def test_dhcp_follows_the_interface_when_the_kernel_makes_a_new_one(system):
     system.run("start")
     run = system.root / "run/deckdisplay"
     first = read(run / "dnsmasq.pid")
-    assert system.calls().count("dnsmasq ") == 1 and "dhcp-mini.py" not in system.calls(), "dnsmasq is preferred"
+    assert system.calls().count("dnsmasq ") == 1 and "deckdisplay-dhcp" not in system.calls(), "dnsmasq is preferred"
 
     system.run("start")
     assert system.calls().count("dnsmasq ") == 1, "same interface: the server is left alone"
@@ -321,7 +332,7 @@ def test_the_gadget_is_built_anew_each_time_the_port_becomes_a_device_again(syst
     system.run("start")
     marker = system.gadget / "built-first"
     marker.touch()
-    assert "dhcp-mini.py" in system.calls()
+    assert "deckdisplay-dhcp" in system.calls()
     pid = read(system.root / "run/deckdisplay/dhcp.pid")
     assert running(pid)
 
@@ -347,7 +358,7 @@ def test_a_gadget_the_kernel_does_not_start_is_never_started_twice(system):
     assert "dmesg" in system.run("status").stdout
 
     # the service loop does not hammer the kernel with attempts
-    proc = subprocess.Popen([SCRIPT, "run"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    proc = subprocess.Popen([system.script, "run"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             env=dict(os.environ, DECKDISPLAY_SYSROOT=str(system.root), DECKDISPLAY_USB_INTERVAL="0.02",
                                      PATH="%s:/usr/bin:/bin" % system.bin))
     time.sleep(1.5)
@@ -425,11 +436,28 @@ def test_a_port_that_cannot_switch_is_not_poked_every_second(system):
     assert "asking the USB-C port" in system.run("start").stdout
 
 
+def test_missing_dhcp_helper_leaves_an_existing_service_intact(system):
+    etc = system.root / "etc/deckdisplay"
+    etc.mkdir()
+    existing = etc / "usb-gadget.sh"
+    existing.write_text("existing supervisor")
+    system.dhcp.unlink()
+    done = system.run("install")
+    assert done.returncode != 0 and "deckdisplay-dhcp" in done.stderr
+    assert existing.read_text() == "existing supervisor"
+
+
 def test_install_copies_root_owned_files_and_a_service(system):
+    etc = system.root / "etc/deckdisplay"
+    etc.mkdir()
+    legacy = etc / "dhcp-mini.py"
+    legacy.touch()
     done = system.run("install")
     assert done.returncode == 0, done.stderr
-    etc = system.root / "etc/deckdisplay"
-    assert os.access(etc / "usb-gadget.sh", os.X_OK) and (etc / "dhcp-mini.py").exists()
+    assert os.access(etc / "usb-gadget.sh", os.X_OK)
+    assert os.access(etc / "deckdisplay-dhcp", os.X_OK)
+    assert (etc / "deckdisplay-dhcp").read_bytes() == system.dhcp.read_bytes()
+    assert not legacy.exists()
     unit_file = system.root / "etc/systemd/system/deckdisplay-usb.service"
     unit = unit_file.read_text()
     # the service runs the copy in /etc, never the one in the user's home directory
@@ -448,7 +476,7 @@ def test_install_copies_root_owned_files_and_a_service(system):
 
 def test_service_loop_keeps_the_link_up(system):
     """`run` is what the service executes: it must notice the controller appearing later."""
-    proc = subprocess.Popen([SCRIPT, "run"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    proc = subprocess.Popen([system.script, "run"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             env=dict(os.environ, DECKDISPLAY_SYSROOT=str(system.root), DECKDISPLAY_USB_INTERVAL="0.1",
                                      PATH="%s:/usr/bin:/bin" % system.bin))
     try:

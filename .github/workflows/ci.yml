@@ -42,6 +42,10 @@ jobs:
           cp rust/target/release/deckdisplay-client client/build/
       - name: Rust client unit tests
         run: cargo test --manifest-path rust/Cargo.toml --release --locked --features openh264 --bin deckdisplay-client
+      - name: Rust SteamOS maintenance and USB helper tests
+        run: |
+          cargo test --manifest-path rust/Cargo.toml --release --locked --features deck-maintenance --bin deckdisplay-maintenance
+          cargo test --manifest-path rust-dhcp/Cargo.toml --release --locked
       - name: Tests (unit, streaming, end to end with the real client)
         run: python -m pytest tests -v -rs
 
@@ -147,8 +151,16 @@ jobs:
         with:
           name: DeckDisplay-Deck-preview
           path: waiting-*.png
-      - name: Package
-        run: deck/package.sh client/build/release/deckdisplay-client dist
+      - name: Package and verify no Python files are shipped
+        run: |
+          deck/package.sh client/build/release/deckdisplay-client dist
+          tar -tzf dist/DeckDisplay-SteamDeck.tar.gz > dist/contents.txt
+          grep -Fx DeckDisplay-SteamDeck/deckdisplay-maintenance dist/contents.txt
+          grep -Fx DeckDisplay-SteamDeck/deckdisplay-dhcp dist/contents.txt
+          if grep -Eq '\.py(c)?$' dist/contents.txt; then
+            echo "unexpected Python runtime file in Steam Deck archive" >&2
+            exit 1
+          fi
       - name: Upload the build
         uses: actions/upload-artifact@v4
         with:
@@ -182,6 +194,10 @@ jobs:
           cargo build --manifest-path rust/Cargo.toml --release --locked --features openh264 --bin deckdisplay-client
           mkdir -p client/build
           cp rust/target/release/deckdisplay-client client/build/
+      - name: Build the release DHCP helper used by USB
+        run: |
+          cargo build --manifest-path rust-dhcp/Cargo.toml --release --locked
+          install -D -m 0755 rust-dhcp/target/release/deckdisplay-dhcp client/build/release/deckdisplay-dhcp
       - name: Cable topology on a point-to-point link (the Deck's own setup script, DHCP, discovery, streaming)
         run: sudo env "PATH=$PATH" python -m pytest tests/test_link_namespace.py -v -rs
       - name: The real USB gadget over a virtual USB cable

@@ -56,6 +56,8 @@ Connect the Deck directly to your PC. For a manual connection try `10.77.77.2`, 
 
 ## Updates and removal
 
+For the first upgrade from SteamOS 2.x to 3.0, use the 3.0 installer manually. The old updater does not understand the Python-free package. Do not uninstall first; restart the client after updating. Do not use `--no-usb` if you also want to refresh an existing USB service.
+
 On Windows click **Check for updates**. When the download passes SHA-256 verification, disconnect, choose **Install and exit**, and approve the Windows prompt. With **Update on exit** enabled, close the application after the download.
 
 Launch the Deck app through its shortcut to check for updates in the background. Restart the client to use the new version. Automatic updates do not refresh the USB system service. Run `./install.sh --usb` manually to set it up or refresh it. The manual installer also refreshes an existing service when run without flags; use `--no-usb` to skip that step. Versions before 2.4.0 need one manual upgrade.

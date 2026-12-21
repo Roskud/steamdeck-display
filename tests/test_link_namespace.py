@@ -22,6 +22,7 @@ import pytest
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 CLIENT = os.environ.get("DECKDISPLAY_CLIENT") or os.path.join(ROOT, "client", "build", "deckdisplay-client")
 SCRIPT = os.path.join(ROOT, "deck", "usb-gadget.sh")
+DHCP = os.environ.get("DECKDISPLAY_DHCP_BIN") or os.path.join(ROOT, "client", "build", "release", "deckdisplay-dhcp")
 NS, DECK_IF, PC_IF = "ddtestpc", "ddl0", "ddl1"
 
 
@@ -47,6 +48,12 @@ class Link:
     """The veth pair, the PC's namespace and the Deck side as usb-gadget.sh sets it up."""
 
     def __init__(self, tmp_path):
+        assert os.access(DHCP, os.X_OK), "build the Rust DHCP helper before running the root veth suite"
+        package = tmp_path / "package"
+        package.mkdir()
+        self.script = package / "usb-gadget.sh"
+        shutil.copy2(SCRIPT, self.script)
+        shutil.copy2(DHCP, package / "deckdisplay-dhcp")
         self.root = tmp_path / "root"
         for d in ("sys/kernel/config/usb_gadget", "sys/class/udc/virtual.0", "proc/sys/net/ipv6", "etc", "run"):
             (self.root / d).mkdir(parents=True)
@@ -78,7 +85,7 @@ class Link:
     def deck(self, server):
         """One pass of the Deck's service: the same code that runs on a Steam Deck."""
         env = dict(os.environ, DECKDISPLAY_SYSROOT=str(self.root), DECKDISPLAY_DHCP=server)
-        done = subprocess.run([SCRIPT, "start"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        done = subprocess.run([self.script, "start"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         assert done.returncode == 0, done.stderr
 
     def up(self, server):
@@ -99,7 +106,7 @@ class Link:
     def close(self):
         for proc in self.processes:
             proc.kill()
-        subprocess.run([SCRIPT, "stop"], env=dict(os.environ, DECKDISPLAY_SYSROOT=str(self.root)), capture_output=True)
+        subprocess.run([self.script, "stop"], env=dict(os.environ, DECKDISPLAY_SYSROOT=str(self.root)), capture_output=True)
         sh("ip", "netns", "del", NS, check=False)
         sh("ip", "link", "del", DECK_IF, check=False)
 

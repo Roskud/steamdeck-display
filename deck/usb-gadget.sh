@@ -375,8 +375,8 @@ start_dhcp() { # interface
         echo dnsmasq > "$RUN/dhcp.server"
         return 0
     fi
-    if [ "$DHCP" != dnsmasq ] && command -v python3 >/dev/null 2>&1 && [ -r "$SELF_DIR/dhcp-mini.py" ]; then
-        python3 "$SELF_DIR/dhcp-mini.py" "$1" "$DECK_IP" "$PC_IP" "$NETMASK" > "$RUN/dhcp.log" 2>&1 &
+    if [ "$DHCP" != dnsmasq ] && [ -x "$SELF_DIR/deckdisplay-dhcp" ]; then
+        "$SELF_DIR/deckdisplay-dhcp" "$1" "$DECK_IP" "$PC_IP" "$NETMASK" > "$RUN/dhcp.log" 2>&1 &
         echo $! > "$RUN/dhcp.pid"
         echo built-in > "$RUN/dhcp.server"
         return 0
@@ -576,10 +576,13 @@ install_service() { # [--ncm | --rndis]
         "") ;;
         *) die "unknown option: $1" ;;
     esac
-    mkdir -p "$ETC" "$(dirname "$UNIT")"
+    [ -x "$SELF_DIR/deckdisplay-dhcp" ] || die "missing executable deckdisplay-dhcp next to $SELF"
+    mkdir -p "$ETC" "$(dirname "$UNIT")" || die "cannot create service directories"
     # Root-owned copies: the service must not run a file that an ordinary user can change.
-    install -m 0755 "$SELF" "$ETC/usb-gadget.sh"
-    [ -r "$SELF_DIR/dhcp-mini.py" ] && install -m 0644 "$SELF_DIR/dhcp-mini.py" "$ETC/dhcp-mini.py"
+    if [ "$SELF_DIR" != "$ETC" ]; then
+        install -m 0755 "$SELF_DIR/deckdisplay-dhcp" "$ETC/deckdisplay-dhcp" || die "cannot install deckdisplay-dhcp"
+        install -m 0755 "$SELF" "$ETC/usb-gadget.sh" || die "cannot install the USB supervisor"
+    fi
     cat > "$UNIT" <<UNITFILE
 [Unit]
 Description=DeckDisplay USB link (the Deck as a USB network adapter for the PC)
@@ -596,10 +599,14 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 UNITFILE
-    [ -n "$ROOT" ] && return 0
+    if [ -n "$ROOT" ]; then
+        rm -f -- "$ETC/dhcp-mini.py"
+        return 0
+    fi
     systemctl daemon-reload
     systemctl enable deckdisplay-usb.service >/dev/null 2>&1
     systemctl restart deckdisplay-usb.service || die "the service did not start: journalctl -u deckdisplay-usb.service"
+    rm -f -- "$ETC/dhcp-mini.py"
     sleep 2
     say "installed. The link comes up by itself after every boot."
     status

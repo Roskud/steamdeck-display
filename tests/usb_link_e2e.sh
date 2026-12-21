@@ -30,7 +30,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CLIENT="${DECKDISPLAY_CLIENT:-$ROOT/client/build/deckdisplay-client}"
 PYTHON="${PYTHON:-python3}"
 OUT="${OUT:-$(mktemp -d)}"
-GADGET_SCRIPT="$ROOT/deck/usb-gadget.sh"
+DHCP_BIN="${DECKDISPLAY_DHCP_BIN:-$ROOT/client/build/release/deckdisplay-dhcp}"
+GADGET_SCRIPT="$OUT/usb-helper/usb-gadget.sh"
 GADGET=/sys/kernel/config/usb_gadget/deckdisplay
 STATE=/run/deckdisplay/state
 NS=ddpc
@@ -59,6 +60,10 @@ ok() { echo "ok    $*"; }
 
 [ "$(id -u)" = "0" ] || { echo "run this as root (sudo)"; exit 1; }
 [ -x "$CLIENT" ] || { echo "client not built: $CLIENT"; exit 1; }
+[ -x "$DHCP_BIN" ] || { echo "DHCP helper not built: $DHCP_BIN"; exit 1; }
+# Use the shipped relative layout, without copying generated artifacts into the source tree.
+install -D -m 0755 "$ROOT/deck/usb-gadget.sh" "$GADGET_SCRIPT"
+install -m 0755 "$DHCP_BIN" "$(dirname "$GADGET_SCRIPT")/deckdisplay-dhcp"
 
 # ---- the virtual cable ---------------------------------------------------------------------
 
@@ -148,7 +153,7 @@ wait_state() { # regex [tries of 0.25 s]
 status_as_user() {
     if [ -z "$USER_COPY" ]; then
         USER_COPY="$(mktemp -d)"
-        cp "$GADGET_SCRIPT" "$ROOT/deck/dhcp-mini.py" "$USER_COPY/"
+        cp "$GADGET_SCRIPT" "$(dirname "$GADGET_SCRIPT")/deckdisplay-dhcp" "$USER_COPY/"
         chmod -R a+rX "$USER_COPY"
     fi
     if command -v setpriv >/dev/null 2>&1; then

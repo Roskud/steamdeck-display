@@ -100,7 +100,7 @@ def test_installer_installs_into_the_home_directory_and_uninstalls(tmp_path):
     """Runs the real installer against a fake home directory with a stand-in client binary."""
     package = tmp_path / "DeckDisplay-SteamDeck"
     package.mkdir()
-    for name in ("deckdisplay.sh", "install.sh", "uninstall.sh", "usb-gadget.sh", "dhcp-mini.py"):
+    for name in ("deckdisplay.sh", "install.sh", "uninstall.sh", "usb-gadget.sh"):
         target = package / name
         target.write_bytes(open(os.path.join(DECK, name), "rb").read())
         target.chmod(0o755)
@@ -108,7 +108,8 @@ def test_installer_installs_into_the_home_directory_and_uninstalls(tmp_path):
     client.write_text("#!/bin/sh\necho 9.9.9\n")
     client.chmod(0o755)
     (package / "icon.png").write_bytes(b"png")
-    (package / "update.py").write_text("# updatable package\n")
+    for helper in ("deckdisplay-maintenance", "deckdisplay-dhcp"):
+        (package / helper).write_text("#!/bin/sh\necho 9.9.9\n")
     (package / "VERSION").write_text("9.9.9\n")
     home = tmp_path / "home"
     (home / "Desktop").mkdir(parents=True)
@@ -161,7 +162,7 @@ def test_uninstalling_from_anywhere_and_in_russian(tmp_path):
         pytest.skip("the scripts refuse to run as root")
     package = tmp_path / "DeckDisplay-SteamDeck"
     package.mkdir()
-    for name in ("deckdisplay.sh", "install.sh", "uninstall.sh", "usb-gadget.sh", "dhcp-mini.py"):
+    for name in ("deckdisplay.sh", "install.sh", "uninstall.sh", "usb-gadget.sh"):
         target = package / name
         target.write_bytes(open(os.path.join(DECK, name), "rb").read())
         target.chmod(0o755)
@@ -169,7 +170,8 @@ def test_uninstalling_from_anywhere_and_in_russian(tmp_path):
     client.write_text("#!/bin/sh\necho 9.9.9\n")
     client.chmod(0o755)
     (package / "icon.png").write_bytes(b"png")
-    (package / "update.py").write_text("# updatable package\n")
+    for helper in ("deckdisplay-maintenance", "deckdisplay-dhcp"):
+        (package / helper).write_text("#!/bin/sh\necho 9.9.9\n")
     (package / "VERSION").write_text("9.9.9\n")
     home = tmp_path / "home"
     (home / "Desktop").mkdir(parents=True)
@@ -211,13 +213,14 @@ def test_failed_upgrade_leaves_working_deck_installation_untouched(tmp_path, bro
         pytest.skip("the installer refuses to run as root")
     package = tmp_path / "package"
     package.mkdir()
-    for name in ("deckdisplay.sh", "install.sh", "uninstall.sh", "usb-gadget.sh", "dhcp-mini.py"):
+    for name in ("deckdisplay.sh", "install.sh", "uninstall.sh", "usb-gadget.sh"):
         (package / name).write_bytes(open(os.path.join(DECK, name), "rb").read())
     (package / "deckdisplay-client").write_text(
         "#!/bin/sh\nexit 1\n" if broken == "not-runnable" else "#!/bin/sh\necho 9.9.9\n")
     (package / "icon.png").write_bytes(b"new icon")
+    (package / "deckdisplay-dhcp").write_text("#!/bin/sh\necho 9.9.9\n")
     if broken != "missing-updater":
-        (package / "update.py").write_bytes(b"new updater")
+        (package / "deckdisplay-maintenance").write_text("#!/bin/sh\necho 9.9.9\n")
     (package / "VERSION").write_text("9.9.8\n" if broken == "wrong-version" else "9.9.9\n")
 
     home = tmp_path / "home"
@@ -273,4 +276,7 @@ exec /bin/mv "$@"
                                text=True, stdin=subprocess.DEVNULL, start_new_session=True, timeout=30)
         assert retry.returncode == 0, retry.stdout + retry.stderr
         assert (prefix / "VERSION").read_text() == "9.9.9\n"
+        assert not (prefix / "update.py").exists()
+        assert os.access(prefix / "deckdisplay-maintenance", os.X_OK)
+        assert os.access(prefix / "deckdisplay-dhcp", os.X_OK)
         assert not list(prefix.glob(".deckdisplay-install.*"))

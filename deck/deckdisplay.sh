@@ -17,8 +17,8 @@ if [ ! -t 2 ]; then
 fi
 
 # Do not delay startup or interrupt an active stream. New binaries take effect next launch.
-if [ -f "$DIR/update.py" ] && [ -f "$DIR/VERSION" ] && command -v python3 >/dev/null 2>&1; then
-    python3 -I "$DIR/update.py" </dev/null >/dev/null &
+if [ -x "$DIR/deckdisplay-maintenance" ] && [ -f "$DIR/VERSION" ]; then
+    "$DIR/deckdisplay-maintenance" </dev/null >/dev/null &
 fi
 
 # Keep the session from being treated as idle while the picture is shown.

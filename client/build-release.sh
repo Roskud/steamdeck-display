@@ -59,8 +59,10 @@ export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
 export SDL2_STATIC=1
 export CARGO_TARGET_DIR="$HERE/build/cargo"
 cargo build --manifest-path "$HERE/../rust/Cargo.toml" --locked --release --features openh264,static-sdl --bin deckdisplay-client
+cargo build --manifest-path "$HERE/../rust/Cargo.toml" --locked --release --features deck-maintenance,static-sdl --bin deckdisplay-maintenance
+cargo build --manifest-path "$HERE/../rust-dhcp/Cargo.toml" --locked --release
 mkdir -p "$HERE/build/release"
-cp "$CARGO_TARGET_DIR/release/deckdisplay-client" "$HERE/build/release/"
+cp "$CARGO_TARGET_DIR/release/"{deckdisplay-client,deckdisplay-maintenance,deckdisplay-dhcp} "$HERE/build/release/"
 BIN="$HERE/build/release/deckdisplay-client"
 strip "$BIN"
 

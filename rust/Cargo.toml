@@ -9,13 +9,22 @@ name="deckdisplay-client"
 path="src/bin/deckdisplay-client.rs"
 required-features=["openh264"]
 
+[[bin]]
+name = "deckdisplay-maintenance"
+path = "src/bin/deckdisplay-maintenance.rs"
+required-features = ["deck-maintenance"]
+
 [features]
+deck-maintenance = ["dep:flate2", "dep:tar", "dep:tempfile", "dep:libc"]
 static-sdl = ["sdl2/static-link"]
 
 [dependencies]
 openh264 = {version='0.9.10',optional=true}
 serde_json = "1"
 sha2 = "0.10"
+flate2 = {version = "1", optional = true}
+tar = {version = "0.4", optional = true, default-features = false}
+tempfile = {version = "3", optional = true}
 serde = {version="1", features=["derive"]}
 
 [target.'cfg(windows)'.dependencies]
@@ -24,6 +33,7 @@ winreg='0.56'
 windows-sys = {version = "0.61", features=["Win32_System_ProcessStatus","Win32_System_Diagnostics_ToolHelp","Win32_Foundation","Win32_System_Threading","Win32_System_LibraryLoader","Win32_UI_WindowsAndMessaging","Win32_UI_HiDpi","Win32_UI_Input_KeyboardAndMouse","Win32_UI_Controls","Win32_UI_Shell","Win32_Graphics_Gdi","Win32_Devices_DeviceAndDriverInstallation","Win32_Storage_FileSystem","Win32_System_IO","Win32_Security","Win32_System_Power","Win32_UI_Input_Pointer","Win32_System_Registry","Win32_UI_Input_Touch"]}
 [target.'cfg(target_os = "linux")'.dependencies]
 sdl2 = {version="0.38",features=["use-pkgconfig"]}
+libc = {version = "0.2", optional = true}
 
 
 [profile.release]
