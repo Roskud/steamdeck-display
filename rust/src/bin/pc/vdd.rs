@@ -1,0 +1,362 @@
+// MttVDD 26.12.3 has no per-output lifetime command. Lease a dedicated,
+// explicitly selected, parked target. Never change the driver's global count.
+use super::*;
+use windows_sys::Win32::Devices::Display::*;
+type PathInfo = DISPLAYCONFIG_PATH_INFO;
+type Mode = DISPLAYCONFIG_MODE_INFO;
+type Node = (i32, u32, u32);
+fn node(a: LUID, id: u32) -> Node {
+    (a.HighPart, a.LowPart, id)
+}
+fn source(p: &PathInfo) -> Node {
+    node(p.sourceInfo.adapterId, p.sourceInfo.id)
+}
+fn target(p: &PathInfo) -> Node {
+    node(p.targetInfo.adapterId, p.targetInfo.id)
+}
+fn active(p: &PathInfo) -> bool {
+    p.flags & DISPLAYCONFIG_PATH_ACTIVE != 0
+}
+fn check(rc: i32, stage: &str) -> Result<()> {
+    if rc != 0 {
+        return Err(format!("VDD {stage}: {}", io::Error::from_raw_os_error(rc)).into());
+    }
+    Ok(())
+}
+fn topology() -> Result<(Vec<PathInfo>, Vec<Mode>)> {
+    for _ in 0..4 {
+        let (mut n, mut m) = (0, 0);
+        check(
+            unsafe { GetDisplayConfigBufferSizes(QDC_ALL_PATHS, &mut n, &mut m) } as i32,
+            "discovery",
+        )?;
+        let mut paths = vec![PathInfo::default(); n as usize];
+        let mut modes = vec![Mode::default(); m as usize];
+        let rc = unsafe {
+            QueryDisplayConfig(
+                QDC_ALL_PATHS,
+                &mut n,
+                paths.as_mut_ptr(),
+                &mut m,
+                modes.as_mut_ptr(),
+                null_mut(),
+            )
+        };
+        if rc == ERROR_INSUFFICIENT_BUFFER {
+            continue;
+        }
+        check(rc as i32, "discovery")?;
+        paths.truncate(n as usize);
+        modes.truncate(m as usize);
+        return Ok((paths, modes));
+    }
+    Err("VDD discovery: unstable topology".into())
+}
+macro_rules! info {
+    ($ty:ty,$kind:expr,$end:expr) => {{
+        let mut v = <$ty>::default();
+        v.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: $kind,
+            size: size_of::<$ty>() as u32,
+            adapterId: $end.adapterId,
+            id: $end.id,
+        };
+        check(
+            unsafe { DisplayConfigGetDeviceInfo(&mut v.header) },
+            "device identity",
+        )?;
+        v
+    }};
+}
+fn identity(p: &PathInfo) -> Result<String> {
+    let t = p.targetInfo;
+    let a = info!(
+        DISPLAYCONFIG_ADAPTER_NAME,
+        DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME, t
+    );
+    let path = string(&a.adapterDevicePath).to_ascii_lowercase();
+    let mut parts = path.strip_prefix(r"\\?\").ok_or("adapter path")?.split('#');
+    let instance = parts.by_ref().take(3).collect::<Vec<_>>().join("\\");
+    if !instance.starts_with("root\\") {
+        return Err("not a root device".into());
+    }
+    let key = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(format!(r"SYSTEM\CurrentControlSet\Enum\{instance}"))?;
+    let ids: Vec<String> = key.get_value("HardwareID")?;
+    if !ids
+        .iter()
+        .any(|id| id.eq_ignore_ascii_case(r"Root\MttVDD") || id.eq_ignore_ascii_case("MttVDD"))
+    {
+        return Err("not MttVDD".into());
+    }
+    let driver: String = key.get_value("Driver")?;
+    let class = RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(format!(r"SYSTEM\CurrentControlSet\Control\Class\{driver}"))?;
+    if class.get_value::<String, _>("DriverVersion")? != "26.12.3.103" {
+        return Err("untested VDD version".into());
+    }
+    let name = info!(
+        DISPLAYCONFIG_TARGET_DEVICE_NAME,
+        DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, t
+    );
+    let monitor = string(&name.monitorDevicePath);
+    if monitor.is_empty() {
+        return Err("missing monitor identity".into());
+    }
+    Ok(format!("{instance}|{}|{monitor}", name.connectorInstance))
+}
+pub(super) fn list() -> Result<()> {
+    for p in topology()?.0 {
+        if let Ok(id) = identity(&p) {
+            log(&format!(
+                "DECKDISPLAY_VDD_TARGET={id} active={}",
+                active(&p)
+            ))
+        }
+    }
+    Ok(())
+}
+fn selected(paths: &[PathInfo]) -> Result<PathInfo> {
+    let id = std::env::var("DECKDISPLAY_VDD_TARGET")
+        .map_err(|_| "VDD discovery: no dedicated target selected")?;
+    let mut found = paths
+        .iter()
+        .filter(|p| p.targetInfo.targetAvailable != 0 && identity(p).is_ok_and(|s| s == id));
+    let p = *found
+        .next()
+        .ok_or("VDD discovery: selected monitor unavailable")?;
+    if found.next().is_some() || source(&p).0 != target(&p).0 || source(&p).1 != target(&p).1 {
+        return Err("VDD discovery: ambiguous monitor".into());
+    }
+    Ok(p)
+}
+pub(super) fn installed() -> bool {
+    topology().and_then(|(p, _)| selected(&p)).is_ok()
+}
+fn apply(paths: &[PathInfo], modes: &[Mode], stage: &str) -> Result<()> {
+    if paths.is_empty() {
+        return Err("VDD: refusing to remove last screen".into());
+    }
+    for action in [SDC_VALIDATE, SDC_APPLY] {
+        check(
+            unsafe {
+                SetDisplayConfig(
+                    paths.len() as _,
+                    paths.as_ptr(),
+                    modes.len() as _,
+                    modes.as_ptr(),
+                    SDC_USE_SUPPLIED_DISPLAY_CONFIG | action,
+                )
+            },
+            stage,
+        )?;
+    }
+    Ok(())
+}
+fn activate() -> Result<PathInfo> {
+    let (mut paths, mut modes) = topology()?;
+    let mut p = selected(&paths)?;
+    paths.retain(active);
+    if paths.is_empty()
+        || paths
+            .iter()
+            .any(|a| target(a) == target(&p) || source(a) == source(&p))
+    {
+        return Err("VDD activation: target already in use or no primary".into());
+    }
+    let right = screens()
+        .iter()
+        .map(|d| d.x + d.w)
+        .max()
+        .filter(|x| *x > 0)
+        .ok_or("VDD: no desktop")?;
+    p.flags = DISPLAYCONFIG_PATH_ACTIVE;
+    p.sourceInfo.Anonymous.modeInfoIdx = modes.len() as _;
+    modes.push(Mode {
+        infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
+        id: p.sourceInfo.id,
+        adapterId: p.sourceInfo.adapterId,
+        Anonymous: DISPLAYCONFIG_MODE_INFO_0 {
+            sourceMode: DISPLAYCONFIG_SOURCE_MODE {
+                width: 1280,
+                height: 800,
+                pixelFormat: DISPLAYCONFIG_PIXELFORMAT_32BPP,
+                position: POINTL { x: right, y: 0 },
+            },
+        },
+    });
+    p.targetInfo.Anonymous.modeInfoIdx = u32::MAX;
+    p.targetInfo.rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
+    p.targetInfo.scaling = DISPLAYCONFIG_SCALING_IDENTITY;
+    p.targetInfo.refreshRate = DISPLAYCONFIG_RATIONAL {
+        Numerator: 60,
+        Denominator: 1,
+    };
+    p.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_PROGRESSIVE;
+    paths.push(p);
+    apply(&paths, &modes, "activation")?;
+    Ok(p)
+}
+fn screen(p: &PathInfo) -> Result<Screen> {
+    let name = info!(
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+        DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, p.sourceInfo
+    );
+    let device = string(&name.viewGdiDeviceName);
+    screens()
+        .into_iter()
+        .find(|s| s.name == device && !s.primary && s.id != 0)
+        .ok_or_else(|| "VDD: no secondary HMONITOR".into())
+}
+fn detach(owned: &PathInfo) -> Result<()> {
+    let (mut paths, modes) = topology()?;
+    let current = selected(&paths)?;
+    if target(&current) != target(owned) || source(&current) != source(owned) {
+        return Err("VDD cleanup: identity changed".into());
+    }
+    if !active(&current) {
+        return Ok(());
+    }
+    screen(&current)?;
+    paths.retain(|a| active(a) && target(a) != target(owned));
+    apply(&paths, &modes, "cleanup")?;
+    if active(&selected(&topology()?.0)?) {
+        return Err("VDD cleanup: still active".into());
+    }
+    Ok(())
+}
+pub(super) fn ready() -> Result<Screen> {
+    let p = selected(&topology()?.0)?;
+    if !active(&p) {
+        return Err("VDD activation pending".into());
+    }
+    let color = info!(
+        DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO,
+        DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, p.targetInfo
+    );
+    let mut d = screen(&p)?;
+    let rate = p.targetInfo.refreshRate;
+    if (d.w, d.h) != (1280, 800)
+        || rate.Denominator == 0
+        || rate.Denominator.checked_mul(60) != Some(rate.Numerator)
+        || unsafe { color.Anonymous.value } & 2 != 0
+    {
+        return Err("VDD: expected 1280x800 60 Hz SDR".into());
+    }
+    d.virtual_deck = true;
+    Ok(d)
+}
+pub(super) fn worker() -> Result<()> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    let handle =
+        unsafe { CreateMutexW(null(), 0, wide(r"Local\DeckDisplay.MttVDD.Lease").as_ptr()) };
+    let error = unsafe { GetLastError() };
+    if handle.is_null() {
+        return Err(io::Error::from_raw_os_error(error as i32).into());
+    }
+    let _guard = unsafe { OwnedHandle::from_raw_handle(handle) };
+    if error == ERROR_ALREADY_EXISTS {
+        return Err("VDD: another lease is in progress".into());
+    }
+    let mut input = io::stdin().lock();
+    let mut b = [0];
+    input.read_exact(&mut b)?;
+    if b != [1] {
+        return Ok(());
+    }
+    let owned = activate()?;
+    if io::stdout().write_all(b"1\n").is_ok() {
+        while input.read_exact(&mut b).is_ok() && b == [1] {}
+    }
+    detach(&owned)
+}
+
+fn probe(d: &Screen) -> Result<()> {
+    let mut child = hidden(stream::helper())
+        .args([
+            "monitor",
+            &d.id.to_string(),
+            "1280",
+            "800",
+            "60",
+            "18000000",
+            "1",
+            &d.w.to_string(),
+            &d.h.to_string(),
+        ])
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut out = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        if matches!(stream::packet(&mut out), Ok((0, _, _)))
+            && matches!(stream::packet(&mut out), Ok((2, _, _)))
+        {
+            let _ = tx.send(());
+        }
+    });
+    let result = rx.recv_timeout(Duration::from_secs(8));
+    let _ = child.kill();
+    if !stream::wait_for_encoder_exit(
+        || matches!(child.try_wait(), Ok(Some(_))),
+        Instant::now,
+        thread::sleep,
+    ) {
+        return Err("WGC failed to exit".into());
+    }
+    result.map_err(|_| "WGC: no configuration and keyframe".into())
+}
+pub(super) fn primary_probe() -> Result<()> {
+    probe(
+        &screens()
+            .into_iter()
+            .find(|d| d.primary)
+            .ok_or("no primary")?,
+    )
+}
+pub(super) fn cycles() -> Result<()> {
+    if rollback() {
+        return Err("MttVDD only".into());
+    }
+    let paths = topology()?.0;
+    let original = selected(&paths)?;
+    if active(&original) {
+        return Err("park the dedicated output first".into());
+    }
+    for i in 0..=30 {
+        let before = screens();
+        let state = Arc::new(Signals::default());
+        let mut display = Display::start(state.clone())?;
+        let d = virtual_screen(&before, &mut display, &state)?.ok_or("cancelled")?;
+        if i > 0 {
+            probe(&d)?
+        }
+        drop(display);
+        let after = topology()?.0;
+        if state.virtual_failure.load(Ordering::Acquire)
+            || active(&selected(&after)?)
+            || screens().len() != before.len()
+        {
+            return Err("VDD cleanup failed".into());
+        }
+        log(&format!("cycle {i} WGC={} cleanup verified", i > 0));
+    }
+    Ok(())
+}
+
+// Called exclusively by the disposable lab workflow after fresh provisioning.
+// The target must still match the path explicitly supplied by the caller.
+pub(super) fn park_lab() -> Result<()> {
+    if std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
+        || std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
+        || rollback()
+    {
+        return Err("initial parking requires a hosted lab".into());
+    }
+    let p = selected(&topology()?.0)?;
+    if active(&p) {
+        detach(&p)?
+    }
+    Ok(())
+}

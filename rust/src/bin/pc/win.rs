@@ -1,4 +1,16 @@
 use super::*;
+#[path = "vdd.rs"]
+pub(super) mod vdd;
+pub(super) fn rollback() -> bool {
+    std::env::var("DECKDISPLAY_DRIVER").as_deref() == Ok("parsec")
+}
+pub fn installed() -> bool {
+    if rollback() {
+        parsec_installed()
+    } else {
+        vdd::installed()
+    }
+}
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
@@ -81,6 +93,25 @@ pub(super) fn virtual_screen(
     state: &Signals,
 ) -> Result<Option<Screen>> {
     let deadline = Instant::now() + DISPLAY_SETUP_TIMEOUT;
+    if !rollback() {
+        let mut reason = String::from("VDD activation timeout");
+        while Instant::now() < deadline {
+            if state.done.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            display.progress()?;
+            if display.activated.load(Ordering::Acquire) {
+                match vdd::ready() {
+                    Ok(d) if !before.iter().any(|b| b.name == d.name) => return Ok(Some(d)),
+                    Ok(_) => reason = "VDD: existing source".into(),
+                    Err(e) => reason = e.to_string(),
+                }
+            }
+            sleep_ms(100);
+        }
+        mark_virtual_failure(state);
+        return Err(reason.into());
+    }
     let mut attempted = HashSet::new();
     while Instant::now() < deadline {
         if state.done.load(Ordering::Acquire) {
@@ -195,6 +226,9 @@ fn adapter() -> Result<HANDLE> {
     }
 }
 pub fn worker() -> Result<()> {
+    if !rollback() {
+        return vdd::worker();
+    }
     let h = adapter()?;
     let ctl = |code: u32, index: u16| -> io::Result<u32> {
         let mut data = [0u8; 32];
@@ -317,6 +351,7 @@ fn keep_display_alive(
 }
 
 pub(super) struct Display {
+    activated: Arc<AtomicBool>,
     child: Child,
     lease: Arc<Mutex<Lease>>,
     state: Arc<Signals>,
@@ -325,9 +360,21 @@ impl Display {
     pub(super) fn start(state: Arc<Signals>) -> Result<Self> {
         let mut child = hidden(std::env::current_exe()?)
             .arg("--display-worker")
+            .stdout(Stdio::piped())
             .stdin(Stdio::piped())
             .spawn()
             .inspect_err(|_| mark_virtual_failure(&state))?;
+        let activated = Arc::new(AtomicBool::new(false));
+        if !rollback() {
+            let signal = activated.clone();
+            let mut out = child.stdout.take().unwrap();
+            thread::spawn(move || {
+                let mut msg = [0; 2];
+                if out.read_exact(&mut msg).is_ok() && msg == *b"1\n" {
+                    signal.store(true, Ordering::Release)
+                }
+            });
+        }
         let pipe = child.stdin.take().unwrap();
         let lease = Arc::new(Mutex::new(Lease::Active(Instant::now())));
         let heartbeat = lease.clone();
@@ -336,6 +383,7 @@ impl Display {
             keep_display_alive(pipe, &heartbeat, &signals, Instant::now, || sleep_ms(80));
         });
         Ok(Self {
+            activated,
             child,
             lease,
             state,
@@ -345,14 +393,14 @@ impl Display {
     pub(super) fn progress(&mut self) -> Result<()> {
         if !self.lease.lock().unwrap().refresh(Instant::now()) {
             mark_virtual_failure(&self.state);
-            return Err("Parsec display lease expired; automatic reconnect stopped".into());
+            return Err("Display lease expired; automatic reconnect stopped".into());
         }
         match self.child.try_wait() {
             Ok(None) => Ok(()),
             status => {
                 mark_virtual_failure(&self.state);
                 status?;
-                Err("Parsec display helper stopped; automatic reconnect stopped".into())
+                Err("Display helper stopped; automatic reconnect stopped".into())
             }
         }
     }
@@ -373,7 +421,7 @@ impl Drop for Display {
             if let Ok(Some(status)) = self.child.try_wait() {
                 if !status.success() {
                     mark_virtual_failure(&self.state);
-                    log("Parsec display helper could not confirm a clean stop");
+                    log("Display helper could not confirm a clean stop");
                 }
                 return;
             }
@@ -385,7 +433,7 @@ impl Drop for Display {
         }
         mark_virtual_failure(&self.state);
         log(&format!(
-            "Parsec display helper did not exit after {} ms; forcing stop and disabling automatic reconnect",
+            "Display helper did not exit after {} ms; forcing stop and disabling automatic reconnect",
             DISPLAY_STOP_BUDGET.as_millis()
         ));
         let _ = self.child.kill();
@@ -404,7 +452,7 @@ fn checked(name: &str, digest: &str, args: &[&str]) -> Result<()> {
     }
     Ok(())
 }
-pub fn installed() -> bool {
+pub fn parsec_installed() -> bool {
     let lm = RegKey::predef(HKEY_LOCAL_MACHINE);
     [KEY_WOW64_32KEY, KEY_WOW64_64KEY].iter().any(|f| {
         lm.open_subkey_with_flags(
@@ -417,45 +465,16 @@ pub fn installed() -> bool {
 pub fn setup(install: bool) -> Result<&'static str> {
     let (key, _) = RegKey::predef(HKEY_LOCAL_MACHINE).create_subkey(r"SOFTWARE\DeckDisplay")?;
     let has = |s: &str| key.get_value::<u32, _>(s).unwrap_or_default() != 0;
-    if has("VirtualDisplay") {
-        checked(
-            "vdd/nefconc.exe",
-            "99ED0D588A1EB7C4306AC59AA5BC47F7458FB70D2870957829962203C7FB989D",
-            &[
-                "--remove-device-node",
-                "--hardware-id",
-                r"Root\MttVDD",
-                "--class-guid",
-                "4d36e968-e325-11ce-bfc1-08002be10318",
-            ],
-        )?;
-        if has("VirtualDisplaySettings") {
-            for ext in ["", ".deckdisplay-backup"] {
-                let _ =
-                    std::fs::remove_file(format!(r"C:\VirtualDisplayDriver\vdd_settings.xml{ext}"));
-            }
-        }
-        for mark in key
-            .get_value::<Vec<String>, _>("VirtualDisplayCertificates")
-            .unwrap_or_default()
-        {
-            if mark.len() == 40 && mark.bytes().all(|c| c.is_ascii_hexdigit()) {
-                hidden(r"C:\Windows\System32\certutil.exe")
-                    .args(["-delstore", "TrustedPublisher", &mark])
-                    .status()?;
-            }
-        }
-        for k in [
-            "VirtualDisplay",
-            "VirtualDisplayCertificates",
-            "VirtualDisplaySettings",
-        ] {
-            let _ = key.delete_value(k);
-        }
+    if !rollback() && !(install && flag("--parsec-rollback")) {
+        return if install {
+            Err("VDD requires explicit lab provisioning".into())
+        } else {
+            Ok("preserved")
+        };
     }
     let k = "ParsecVirtualDisplay";
     if install {
-        if installed() {
+        if parsec_installed() {
             return Ok("present");
         }
         checked(
@@ -463,7 +482,7 @@ pub fn setup(install: bool) -> Result<&'static str> {
             "E23332448FDAF5AA017CB308DB5EF6855FAC526A7DED05D80C039404126D5362",
             &["/S"],
         )?;
-        if !installed() {
+        if !parsec_installed() {
             return Err("Parsec installation failed".into());
         }
         log("Verified pinned package signed by Parsec Cloud");
@@ -473,17 +492,17 @@ pub fn setup(install: bool) -> Result<&'static str> {
         if !has(k) {
             return Ok("not_ours");
         }
-        if installed() {
+        if parsec_installed() {
             let path = PathBuf::from(std::env::var_os("ProgramFiles").ok_or("ProgramFiles")?)
                 .join(r"Parsec Virtual Display Driver\uninstall.exe");
             hidden(path).arg("/S").status()?;
             for _ in 0..100 {
-                if !installed() {
+                if !parsec_installed() {
                     break;
                 }
                 sleep_ms(200)
             }
-            if installed() {
+            if parsec_installed() {
                 return Err("Parsec uninstall failed".into());
             }
         }

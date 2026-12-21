@@ -48,10 +48,10 @@ fn log(msg: &str) {
 }
 #[path = "pc/input.rs"]
 mod input;
-#[path = "pc/win.rs"]
-mod win;
 #[path = "pc/progress.rs"]
 mod progress;
+#[path = "pc/win.rs"]
+mod win;
 #[derive(Default)]
 struct Signals {
     progress: std::sync::Mutex<progress::Progress>,
@@ -119,6 +119,18 @@ fn run() -> Result<()> {
         log(&format!("RESULT {status}"));
         return Ok(());
     }
+    if flag("--park-fresh-lab-vdd") {
+        return win::vdd::park_lab();
+    }
+    if flag("--lab-vdd-cycles") {
+        return win::vdd::cycles();
+    }
+    if flag("--lab-wgc") {
+        return win::vdd::primary_probe();
+    }
+    if flag("--list-vdd") {
+        return win::vdd::list();
+    }
     if flag("--list-displays") {
         for (i, d) in win::screens().iter().enumerate() {
             log(&format!(
@@ -172,7 +184,8 @@ mod capture_recovery_tests {
     #[test]
     fn legacy_pending_capture_and_guard_both_disable_automatic_and_virtual_capture() {
         for key in ["capture_guard", "virtual_session_open"] {
-            let mut cfg = json!({"auto_connect": true, "virtual_display": true, "display": "old monitor"});
+            let mut cfg =
+                json!({"auto_connect": true, "virtual_display": true, "display": "old monitor"});
             cfg[key] = true.into();
             assert!(apply_capture_recovery(&mut cfg));
             assert_eq!(cfg["capture_guard"], true);
@@ -185,7 +198,8 @@ mod capture_recovery_tests {
 
     #[test]
     fn clean_capture_configuration_is_not_modified() {
-        let before = json!({"auto_connect": true, "virtual_display": true, "virtual_session_open": false});
+        let before =
+            json!({"auto_connect": true, "virtual_display": true, "virtual_session_open": false});
         let mut cfg = before.clone();
         assert!(!apply_capture_recovery(&mut cfg));
         assert_eq!(cfg, before);

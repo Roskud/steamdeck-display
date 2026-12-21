@@ -61,14 +61,7 @@ def toggle(d, active):
         mode.dmPelsWidth, mode.dmPelsHeight = 1280, 800
     code = winapi.user32.ChangeDisplaySettingsExW(d.device, ctypes.byref(mode), None, 1, None)
     print("toggle", active, code)
-    if active and code != 0:
-        # Lab only: a global Extend would disrupt real multi-monitor layouts.
-        # Finish measuring the alternative, recording the targeted attach failure.
-        assert os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
-        assert len(winapi.display_adapters()) == 2 and not screen()
-        code = winapi.user32.SetDisplayConfig(0, None, 0, None, 0x80 | 0x04)
-        print("VM-only global extend", code)
-    assert code == 0
+    assert code == 0, ("activation" if active else "detach", d.device, code)
     wait(active)
 
 

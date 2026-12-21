@@ -32,7 +32,7 @@ fn encoder_ready<T>(slot: &mut Option<T>, mut exited: impl FnMut(&mut T) -> bool
     true
 }
 
-fn wait_for_encoder_exit(
+pub(super) fn wait_for_encoder_exit(
     mut exited: impl FnMut() -> bool,
     mut now: impl FnMut() -> Instant,
     mut pause: impl FnMut(Duration),
@@ -86,7 +86,7 @@ impl Drop for Link {
 pub fn helper() -> PathBuf {
     directory().join("deckdisplay-video.exe")
 }
-fn packet(input: &mut impl Read) -> io::Result<(u8, u32, Vec<u8>)> {
+pub(super) fn packet(input: &mut impl Read) -> io::Result<(u8, u32, Vec<u8>)> {
     let mut h = [0; 9];
     input.read_exact(&mut h)?;
     let n = le32(&h[5..]) as usize;
@@ -451,10 +451,7 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
             h: 800,
             ..Default::default()
         }
-    } else if settings["virtual_display"]
-        .as_bool()
-        .unwrap_or_else(win::installed)
-    {
+    } else if settings["virtual_display"].as_bool().unwrap_or(false) {
         let mut driver = win::Display::start(state.clone())?;
         let Some(d) = win::virtual_screen(&before, &mut driver, &state)? else {
             return Ok(());
@@ -538,9 +535,10 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
             log("Retained virtual desktop: Deck identity changed");
             return Ok(());
         }
-        if !win::screens()
-            .iter()
-            .any(|screen| same_virtual_screen(&d, screen))
+        if win::rollback()
+            && !win::screens()
+                .iter()
+                .any(|screen| same_virtual_screen(&d, screen))
         {
             state.virtual_failure.store(true, Ordering::Release);
             state.no_retry.store(true, Ordering::Release);
@@ -555,7 +553,7 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
         resumed_at_deadline = Some(deadline);
         state.retryable.store(false, Ordering::Release);
         connection = next;
-        log("Resuming existing Parsec virtual display after TCP loss");
+        log("Resuming existing virtual display after TCP loss");
     }
 }
 
@@ -578,7 +576,11 @@ fn run_link(
         return Ok(());
     }
     let s = &mut connection.0;
-    let fps = negotiated_fps(settings, val(hello, "refresh"));
+    let fps = if display.is_some() && !win::rollback() {
+        60
+    } else {
+        negotiated_fps(settings, val(hello, "refresh"))
+    };
     let bitrate = settings["bitrate_mbps"].as_u64().unwrap_or(18).clamp(2, 80) * 1000000;
     let cursor = if settings["draw_cursor"] == false {
         "0"
@@ -639,6 +641,14 @@ fn run_link(
         }
         if let Some(driver) = display.as_mut() {
             driver.progress()?;
+        }
+        if display.is_some()
+            && !win::rollback()
+            && !win::vdd::ready().is_ok_and(|new| same_virtual_screen(d, &new))
+        {
+            owner.virtual_failure.store(true, Ordering::Release);
+            owner.no_retry.store(true, Ordering::Release);
+            return Err("VDD identity or mode changed before WGC".into());
         }
         owner.progress.lock().unwrap().capturing(w, h, us());
         let mut worker = Encoder {
