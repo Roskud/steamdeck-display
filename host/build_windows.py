@@ -1,7 +1,7 @@
 """Builds the Windows release of DeckDisplay.
 
-    python -m pip install -r requirements.txt pyinstaller
-    python build_windows.py
+    # Install the Rust toolchain, then from the repository root:
+    python host/build_windows.py
 
 Result: dist/DeckDisplay/ (run DeckDisplay.exe from there), dist/DeckDisplay-Windows-x64.zip
 (the same folder, to unpack anywhere) and - when Inno Setup is installed -
@@ -137,16 +137,6 @@ The MIT License, under which nefcon is provided:
   CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE
   OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-Python packages (inside _internal)
-----------------------------------
-  Python            PSF License             https://www.python.org
-  customtkinter     MIT License             https://github.com/TomSchimansky/CustomTkinter
-  pystray           LGPL-3.0                https://github.com/moses-palmer/pystray
-  Pillow            MIT-CMU License         https://python-pillow.org
-  psutil            BSD-3-Clause            https://github.com/giampaolo/psutil
-  darkdetect        BSD-3-Clause            https://github.com/albertosottile/darkdetect
-  PyInstaller       GPL-2.0 with a bootloader exception that permits distributing
-                    the bundled program under any license   https://pyinstaller.org
 """
 
 

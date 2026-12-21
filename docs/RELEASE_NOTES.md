@@ -1,3 +1,20 @@
+## DeckDisplay 3.0.0
+
+- Приложения Windows и Steam Deck перенесены на Rust. Windows использует Windows Graphics Capture и системный кодировщик Media Foundation H.264. Клиент Steam Deck декодирует через OpenH264 и показывает кадры через SDL2. Для запуска обоих приложений FFmpeg не нужен.
+- Если кодировщик занят, перед ним ждёт только самый свежий необработанный кадр. Протокол v1 сохраняется. Виртуальный экран по-прежнему использует драйвер Parsec.
+- **Windows:** запустите `DeckDisplay-Setup-x64.exe` или распакуйте портативный `DeckDisplay-Windows-x64.zip`. Драйвер Parsec нужен для отдельного виртуального рабочего стола, но не для дублирования физического монитора.
+- **Steam Deck:** в режиме рабочего стола распакуйте `DeckDisplay-SteamDeck.tar.gz`. Для установки только по сети запустите `./install.sh --no-usb`, для настройки кабеля — `./install.sh --usb`. Автообновление клиента не обновляет USB-службу; вручную установщик обновляет уже настроенную службу даже без параметров.
+- Тесты с виртуальным USB-кабелем не заменяют проверку на физическом Steam Deck. Причина ранее наблюдавшегося зависания рабочего стола Windows на AMD не подтверждена; если оно повторяется, оставьте виртуальный экран выключенным и используйте дублирование.
+
+### English
+
+- Both applications now use Rust. Windows Graphics Capture feeds Microsoft Media Foundation H.264, and the Steam Deck client uses OpenH264 to decode and SDL2 to display frames. Neither application requires FFmpeg at runtime.
+- When the encoder is busy, only the newest raw frame waits. Protocol v1 is unchanged. The separate virtual desktop still uses the Parsec driver.
+- On **Windows**, run `DeckDisplay-Setup-x64.exe` or extract `DeckDisplay-Windows-x64.zip` for portable use. Parsec is optional for mirroring a physical display. On **Steam Deck**, extract `DeckDisplay-SteamDeck.tar.gz` in Desktop Mode and run `./install.sh --no-usb` for network-only setup or `./install.sh --usb` to set up a cable connection. The client auto-updater does not refresh the USB service; a manual installer refreshes an existing service even without flags.
+- Virtual USB testing does not verify physical Steam Deck hardware. The cause of the earlier AMD desktop freeze is unconfirmed. If it recurs, leave the virtual display off and mirror a physical display instead.
+
+---
+
 ## DeckDisplay 2.5.5 — Steam Deck как второй монитор для ПК
 
 ### Что скачать

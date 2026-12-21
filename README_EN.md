@@ -18,17 +18,18 @@ Move a chat window, music player or map to your Deck. Extend the desktop or mirr
 |:---:|:---:|
 | ![Connection window](docs/images/pc-en.png) | ![Waiting for a PC](docs/images/waiting-en.png) |
 
-> This guide covers 3.0 on `main`. Downloads point to the latest stable release. For 2.5.4, see [the previous guide](https://github.com/Roskud/steamdeck-display/blob/v2.5.4/README_EN.md).
+> This README describes the Rust 3.0 code on `main`. The download buttons point to the [latest published stable release](https://github.com/Roskud/steamdeck-display/releases/latest), not a build from `main`. If your controls differ, refer to the instructions for your installed release.
 
 ## Connect for the first time
 
 1. **On Windows**, run the [installer](https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-Setup-x64.exe). Keep the Parsec virtual display option enabled for an extended desktop. Mirroring works without it.
-2. **On Steam Deck**, switch to Desktop Mode. Extract the [archive](https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-SteamDeck.tar.gz), open a terminal in the `DeckDisplay-SteamDeck` folder, run `./install.sh` and launch DeckDisplay.
+2. **On Steam Deck**, switch to Desktop Mode. Extract the [archive](https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-SteamDeck.tar.gz), open a terminal in the `DeckDisplay-SteamDeck` folder, run `./install.sh --no-usb` for a network-only setup, and launch DeckDisplay.
 3. **On the same Wi-Fi or Ethernet network**, open DeckDisplay on your PC, choose a screen mode and click **Connect**. If discovery fails, click **Enter IP address**, type the Deck's address and press Enter.
 4. In **Windows Settings → System → Display**, drag the second display to match the position of your Deck. The cursor will cross at the corresponding edge.
 
 Use a trusted network. Protocol v1 sends video and input without encryption or device authentication. Keep port 47800 off the public internet.
 
+<a name="usb-c"></a>
 <details>
 <summary><b>Direct USB-C connection</b></summary>
 
@@ -57,7 +58,7 @@ Connect the Deck directly to your PC. For a manual connection try `10.77.77.2`, 
 
 On Windows click **Check for updates**. When the download passes SHA-256 verification, disconnect, choose **Install and exit**, and approve the Windows prompt. With **Update on exit** enabled, close the application after the download.
 
-Launch the Deck app through its shortcut to check for updates in the background. Restart the client to use the new version. Run the installer with `--usb` again to update the system service. Versions before 2.4.0 need one manual upgrade.
+Launch the Deck app through its shortcut to check for updates in the background. Restart the client to use the new version. Automatic updates do not refresh the USB system service. Run `./install.sh --usb` manually to set it up or refresh it. The manual installer also refreshes an existing service when run without flags; use `--no-usb` to skip that step. Versions before 2.4.0 need one manual upgrade.
 
 Remove the PC app from Windows Installed Apps. On the Deck run `~/.local/share/deckdisplay/uninstall.sh`.
 

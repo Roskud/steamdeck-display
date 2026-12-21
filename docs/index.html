@@ -167,7 +167,7 @@
           <button type="button" aria-pressed="false" aria-controls="setup-steps" data-link="usb"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="7" rx="3"/><path d="M6 10v4q0 3 3 3h6q3 0 3-3v-4M12 17v5M9 6.5h6"/></svg>USB-C</button>
         </div>
       </div>
-      <noscript><p class="setup-note">Ниже — подключение по Wi-Fi. Для кабеля откройте <a href="https://github.com/Roskud/steamdeck-display#подключение-кабелем-usbc">инструкцию USB-C</a>.</p></noscript>
+      <noscript><p class="setup-note">Ниже — подключение по Wi-Fi. Для кабеля откройте <a href="https://github.com/Roskud/steamdeck-display#usb-c">инструкцию USB-C</a>.</p></noscript>
       <div class="steps" id="setup-steps">
         <article class="glass">
           <div class="top"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M1 2h10v10H1zm11.4 0H23v10H12.4zM1 13.4h10V23H1zm11.4 0H23V23H12.4z"/></svg><span>01</span></div>
@@ -179,9 +179,9 @@
         <article class="glass">
           <div class="top"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2a10 10 0 0 1 0 20" stroke-width="2.7"/><circle fill="currentColor" stroke="none" cx="10" cy="12" r="6.8"/></svg><span>02</span></div>
           <h3>На Steam Deck</h3>
-          <p>Перейдите в режим рабочего стола, распакуйте архив и откройте Konsole в папке <code>DeckDisplay-SteamDeck</code>. Выполните <code>./install.sh</code>. После установки ярлык появится в Steam в разделе «Сторонние».</p>
-          <p data-view="wifi">На вопрос о подключении по USB ответьте «Нет».</p>
-          <p data-view="usb" hidden>Для кабеля сначала включите <strong>USB Dual‑Role Device → DRD</strong> в BIOS и задайте пароль пользователя командой <code>passwd</code>, если его нет. Затем включите USB при установке.</p>
+          <p>Перейдите в режим рабочего стола, распакуйте архив и откройте Konsole в папке <code>DeckDisplay-SteamDeck</code>. После установки запустите DeckDisplay с рабочего стола или из списка сторонних игр в Steam.</p>
+          <p data-view="wifi">Для подключения только по сети выполните <code>./install.sh --no-usb</code>.</p>
+          <p data-view="usb" hidden>Для кабеля сначала включите <strong>USB Dual‑Role Device → DRD</strong> в BIOS и задайте пароль пользователя командой <code>passwd</code>, если его нет. Затем выполните <code>./install.sh --usb</code>.</p>
           <a class="textlink" href="https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-SteamDeck.tar.gz">Скачать архив <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a>
         </article>
         <article class="glass">
@@ -189,8 +189,8 @@
           <h3>Соедините устройства</h3>
           <p data-view="wifi">Подключите ПК и Deck к одной домашней сети и запустите DeckDisplay на обоих. Если автопоиск не сработал, введите в окне ПК адрес из карточки «Сеть» на Deck и нажмите «Подключить».</p>
           <p data-view="usb" hidden>Подключите Deck кабелем с передачей данных и запустите обе программы. Для проверки выберите «Кабель USB» в окне Windows: так приложение не переключится на Wi-Fi. Если USB-C ↔ USB-C не сработал, попробуйте USB-A ↔ USB-C.</p>
-          <a class="textlink" data-view="wifi" href="https://github.com/Roskud/steamdeck-display#быстрый-старт">Подробная инструкция <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
-          <a class="textlink" data-view="usb" hidden href="https://github.com/Roskud/steamdeck-display#подключение-кабелем-usbc">Настройка USB-C <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+          <a class="textlink" data-view="wifi" href="https://github.com/Roskud/steamdeck-display#первое-подключение">Подробная инструкция <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+          <a class="textlink" data-view="usb" hidden href="https://github.com/Roskud/steamdeck-display#usb-c">Настройка USB-C <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
         </article>
       </div>
     </section>
@@ -198,11 +198,11 @@
       <div><small>Помощь</small><h2>Вопросы</h2><a class="guide" href="https://github.com/Roskud/steamdeck-display/issues">Сообщить о проблеме <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></a></div>
       <div>
         <details><summary>Можно просто повторить экран компьютера?</summary><p>Да. Выберите физический монитор в разделе «Что показывать». Для отдельного рабочего стола нужен виртуальный дисплей или второй монитор.</p></details>
-        <details><summary>Какая видеокарта нужна?</summary><p>DeckDisplay выбирает способ захвата и кодирования автоматически. Поддерживаются NVIDIA, AMD и Intel. Если аппаратное кодирование недоступно, программа использует процессор. Для виртуального дисплея на AMD по умолчанию используются программный захват и кодирование x264.</p></details>
+        <details><summary>Какая видеокарта нужна?</summary><p>DeckDisplay работает на ПК с NVIDIA, AMD и Intel. Способы захвата и кодирования зависят от версии программы, Windows и драйвера. Если виртуальный экран работает нестабильно, попробуйте дублировать физический монитор.</p></details>
         <details><summary>Что делать, если ПК не видит Deck?</summary><p>Откройте DeckDisplay на Deck и проверьте, что оба устройства в одной сети. Введите адрес из карточки «Сеть» на Deck и нажмите «Подключить» на ПК. По кабелю проверьте карточку «USB‑кабель» и убедитесь, что кабель передаёт данные, а не только заряжает.</p></details>
         <details><summary>Как открыть меню на Steam Deck?</summary><p>Коснитесь экрана тремя пальцами или нажмите одновременно Start и Select. В меню можно включить статистику, отключиться или выйти.</p></details>
         <details id="flicker"><summary>Что делать, если мигает курсор или окна?</summary><p>В Windows нажмите «Проверить обновления» и установите последнюю версию. Если мерцание осталось, отметьте, где оно видно: на мониторе ПК, на Deck или на обоих. В разделе «Журнал» запишите время, способ подключения и режим захвата, затем <a href="https://github.com/Roskud/steamdeck-display/issues">сообщите о проблеме</a>. Если при подключении зависает сам рабочий стол Windows, не воспроизводите это снова: отключите виртуальный экран и используйте дублирование физического монитора.</p></details>
-        <details><summary>Как получать обновления?</summary><p>В Windows нажмите «Проверить обновления» внизу окна. В установленной версии нажмите «Установить и выйти» после загрузки; трансляция остановится. В портативной версии кнопка откроет страницу релиза. На Deck обновление применяется при следующем запуске. Версии ниже 2.4.0 обновите вручную. Службу USB обновляет только установка с <code>--usb</code>.</p></details>
+        <details><summary>Как получать обновления?</summary><p>В Windows нажмите «Проверить обновления» внизу окна. В установленной версии нажмите «Установить и выйти» после загрузки; трансляция остановится. В портативной версии кнопка откроет страницу релиза. На Deck обновление применяется при следующем запуске. Версии ниже 2.4.0 обновите вручную. Автообновление на Deck не меняет системную службу USB. Для её настройки или обновления запустите установщик вручную с <code>--usb</code>. Если служба уже настроена, установщик обновит её и без параметров. Чтобы пропустить этот шаг, используйте <code>--no-usb</code>.</p></details>
       </div>
     </section>
   </main>
