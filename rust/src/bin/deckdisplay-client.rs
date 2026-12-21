@@ -116,8 +116,9 @@ fn session(mut stream: TcpStream, shared: &Shared, info: &str) -> io::Result<()>
     let mut extra = vec![];
     let mut decoder = None;
     let mut first = true;
+    let mut packet = Vec::new();
     loop {
-        let (t, flags, mut bytes) = recv(&mut stream)?;
+        let (t, flags, bytes) = recv_into(&mut stream, &mut packet)?;
         match t {
             DD_MSG_VIDEO_CONFIG if bytes.len() >= DD_VIDEO_CONFIG_FIXED && bytes[0] == 1 => {
                 let n = le16(&bytes[12..]) as usize;
@@ -180,7 +181,7 @@ fn session(mut stream: TcpStream, shared: &Shared, info: &str) -> io::Result<()>
                 a.rtt = le32(&bytes[4..]);
                 bytes[4..8].fill(0);
                 bytes[16..].copy_from_slice(&us().to_le_bytes());
-                a.write(DD_MSG_PONG, &bytes);
+                a.write(DD_MSG_PONG, bytes);
             }
             DD_MSG_BYE => return Ok(()),
             _ => {}

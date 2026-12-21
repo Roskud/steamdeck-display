@@ -68,14 +68,28 @@ pub fn send(s: &mut TcpStream, t: u8, flags: u8, data: &[u8]) -> io::Result<()> 
     s.write_all(&buf)
 }
 pub fn recv(s: &mut TcpStream) -> io::Result<(u8, u8, Vec<u8>)> {
+    let mut data = Vec::new();
+    let (kind, flags, _) = recv_into(s, &mut data)?;
+    Ok((kind, flags, data))
+}
+
+/// Keep initialized storage across packets, exposing only the current payload.
+/// A small ping between video frames must not force zeroing the next frame.
+pub fn recv_into<'a>(
+    s: &mut impl Read,
+    storage: &'a mut Vec<u8>,
+) -> io::Result<(u8, u8, &'a mut [u8])> {
     let mut h = [0; DD_HEADER_SIZE];
     s.read_exact(&mut h)?;
     let n = le32(&h) as usize;
     if n > 8388608 {
         return Err(io::Error::other("packet too long"));
     }
-    let mut data = vec![0; n];
-    s.read_exact(&mut data)?;
+    if storage.len() < n {
+        storage.resize(n, 0);
+    }
+    let data = &mut storage[..n];
+    s.read_exact(data)?;
     Ok((h[4], h[5], data))
 }
 pub fn screenshot(c: &mut sdl2::render::WindowCanvas, p: &str) -> Result<(), String> {
@@ -83,4 +97,45 @@ pub fn screenshot(c: &mut sdl2::render::WindowCanvas, p: &str) -> Result<(), Str
     let fmt = sdl2::pixels::PixelFormatEnum::RGB24;
     let mut pixels = c.read_pixels(None, fmt)?;
     sdl2::surface::Surface::from_data(&mut pixels, w, h, w * 3, fmt)?.save_bmp(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn smaller_packets_never_expose_old_bytes_or_discard_frame_storage() {
+        let mut storage = Vec::new();
+        let mut growths = 0;
+        for (i, n) in [65536usize, DD_PING_SIZE, 0, 17000, 65536]
+            .into_iter()
+            .enumerate()
+        {
+            let mut wire = (n as u32).to_le_bytes().to_vec();
+            wire.extend([DD_MSG_VIDEO_FRAME, i as u8, 0, 0]);
+            wire.resize(DD_HEADER_SIZE + n, i as u8);
+            let before = storage.capacity();
+            let (kind, flags, data) = recv_into(&mut wire.as_slice(), &mut storage).unwrap();
+            assert_eq!((kind, flags), (DD_MSG_VIDEO_FRAME, i as u8));
+            assert_eq!(data, &wire[DD_HEADER_SIZE..]);
+            assert_eq!(storage.len(), 65536);
+            growths += usize::from(before != storage.capacity());
+        }
+        assert_eq!(growths, 1);
+    }
+
+    #[test]
+    fn invalid_length_or_partial_read_cannot_replay_previous_payload() {
+        let mut storage = vec![42; 32];
+        let mut wire = [0xff; DD_HEADER_SIZE];
+        assert!(recv_into(&mut wire.as_slice(), &mut storage).is_err());
+        assert_eq!(storage.len(), 32);
+        wire[..4].copy_from_slice(&32u32.to_le_bytes());
+        assert_eq!(
+            recv_into(&mut wire.as_slice(), &mut storage)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
 }
