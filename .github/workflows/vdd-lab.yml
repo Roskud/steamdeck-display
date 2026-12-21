@@ -45,7 +45,7 @@ jobs:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: python -u tests/rust_touch_windows.py rust/target/release/DeckDisplay.exe
       - name: Verify signed package and explicitly provision clean VM
-        timeout-minutes: 4
+        timeout-minutes: 3
         if: env.VDD_PROVISION == 'true' && runner.environment == 'github-hosted'
         run: |
           function Stop-Lab([string]$Message) {

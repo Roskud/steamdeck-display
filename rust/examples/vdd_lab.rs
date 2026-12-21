@@ -103,6 +103,15 @@ fn consent_matches(title: &str, controls: &[(String, String)]) -> bool {
             .any(|(class, text)| class == "Static" && text.contains("SignPath Foundation"))
 }
 
+#[cfg(windows)]
+fn consent_trace(message: &str) {
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        println!("::notice title=VDD consent::{message}");
+    } else {
+        eprintln!("VDD consent: {message}");
+    }
+}
+
 #[cfg(any(test, windows))]
 fn install_button(class: &str, text: &str) -> bool {
     if class != "Button" {
@@ -174,6 +183,9 @@ impl OneTimeConsent {
             let approved = approved.clone();
             std::thread::spawn(move || {
                 let deadline = Instant::now() + Duration::from_secs(120);
+                let mut title_seen = false;
+                let mut publisher_seen = false;
+                let mut button_seen = false;
                 while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
                     let mut windows = Vec::new();
                     unsafe { EnumWindows(Some(top), &mut windows as *mut _ as LPARAM) };
@@ -182,6 +194,10 @@ impl OneTimeConsent {
                         if !matches!(title.as_str(), "Windows Security" | "Безопасность Windows")
                         {
                             continue;
+                        }
+                        if !title_seen {
+                            title_seen = true;
+                            consent_trace("security window found");
                         }
                         let mut controls: Vec<(HWND, String, String)> = Vec::new();
                         unsafe {
@@ -194,10 +210,18 @@ impl OneTimeConsent {
                         if !consent_matches(&title, &descriptions) {
                             continue;
                         }
+                        if !publisher_seen {
+                            publisher_seen = true;
+                            consent_trace("SignPath Foundation matched");
+                        }
                         if let Some((button, _, _)) = controls
                             .iter()
                             .find(|(_, class, label)| install_button(class, label))
                         {
+                            if !button_seen {
+                                button_seen = true;
+                                consent_trace("Install button found");
+                            }
                             // Approve this exact publisher once. Never touch Always trust or
                             // the different dialog used for unsigned driver software.
                             let mut result = 0;
@@ -213,12 +237,16 @@ impl OneTimeConsent {
                                 )
                             };
                             if sent != 0 {
+                                consent_trace("BM_CLICK delivered");
                                 approved.store(true, Ordering::Release);
                                 return;
                             }
                         }
                     }
                     std::thread::sleep(Duration::from_millis(100));
+                }
+                if !stop.load(Ordering::Acquire) && !approved.load(Ordering::Acquire) {
+                    consent_trace("watch expired without approval");
                 }
             })
         };
