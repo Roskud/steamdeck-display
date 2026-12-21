@@ -200,7 +200,12 @@ fn usb(ru: bool) -> &'static str {
         "no-controller" => ("no device-capable controller", "нет контроллера"),
         _ => ("not set up", "не настроено"),
     };
-    eprintln!("USB cable link: {en}");
+    static PREV: std::sync::Mutex<&str> = std::sync::Mutex::new("");
+    let mut prev = PREV.lock().unwrap();
+    if *prev != en {
+        eprintln!("USB cable link: {en}");
+        *prev = en
+    }
     if ru { r } else { en }
 }
 fn main() -> Result<(), String> {
@@ -559,7 +564,7 @@ fn main() -> Result<(), String> {
                     16,
                     if choice == i { BLUE } else { FIELD },
                 );
-                font.draw(&mut c, label, 640, y + 15, 26, WHITE, true);
+                font.draw(&mut c, label, 398, y + 15, 26, WHITE, false);
             }
         }
         if let Some(path) = &shot {

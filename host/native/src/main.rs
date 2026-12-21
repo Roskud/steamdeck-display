@@ -5,7 +5,10 @@ use fast_image_resize::{
 };
 use std::io::Read;
 use std::{
-    sync::mpsc::{SyncSender, sync_channel},
+    sync::{
+        Arc, Mutex,
+        mpsc::{SyncSender, sync_channel},
+    },
     time::Instant,
 };
 use windows_capture::{
@@ -27,19 +30,25 @@ struct Config {
     sw: u32,
     sh: u32,
 }
+// WGC must never wait for a slow transform. Only replace unencoded images.
+type Latest = Arc<Mutex<Option<(i64, Vec<u8>)>>>;
 struct Capture {
     cfg: Config,
-    tx: SyncSender<(i64, Vec<u8>)>,
+    tx: SyncSender<()>,
+    latest: Latest,
+    next_tick: i64,
     start: Instant,
     resize: Resizer,
 }
 impl GraphicsCaptureApiHandler for Capture {
-    type Flags = (Config, SyncSender<(i64, Vec<u8>)>);
+    type Flags = (Config, SyncSender<()>, Latest);
     type Error = Box<dyn std::error::Error + Send + Sync>;
     fn new(ctx: Context<Self::Flags>) -> Result<Self> {
         Ok(Self {
             cfg: ctx.flags.0,
             tx: ctx.flags.1,
+            latest: ctx.flags.2,
+            next_tick: 0,
             start: Instant::now(),
             resize: Resizer::new(),
         })
@@ -49,12 +58,20 @@ impl GraphicsCaptureApiHandler for Capture {
         if (fw, fh) != (self.cfg.sw, self.cfg.sh) {
             return Err(format!("size changed {fw}x{fh}").into());
         }
+        let ticks = (self.start.elapsed().as_nanos() / 100) as i64;
+        if ticks + 5000 < self.next_tick {
+            return Ok(());
+        }
+        let period = 10_000_000 / self.cfg.fps as i64;
+        self.next_tick = (self.next_tick + period).max(ticks + period / 2);
         let mut buffer = frame.buffer()?;
         let stride = buffer.row_pitch();
         let pixels = convert(self.cfg, buffer.as_raw_buffer(), stride, &mut self.resize)?;
         drop(buffer);
-        let ticks = (self.start.elapsed().as_nanos() / 100) as i64;
-        self.tx.send((ticks, pixels))?;
+        *self.latest.lock().unwrap() = Some((ticks, pixels));
+        if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = self.tx.try_send(()) {
+            return Err("encoder stopped".into());
+        }
         Ok(())
     }
 }
@@ -179,8 +196,15 @@ fn main() -> Result<()> {
     if handle.is_null() {
         return Err("invalid display".into());
     }
+    drop((tx, rx));
+    let latest = Latest::default();
+    let pending = latest.clone();
+    let (tx, rx) = sync_channel(1);
     std::thread::spawn(move || {
-        if let Err(err) = mf::run(cfg, rx) {
+        let frames = rx
+            .into_iter()
+            .filter_map(move |()| pending.lock().unwrap().take());
+        if let Err(err) = mf::run(cfg, frames) {
             eprintln!("H264: {err:?}");
             std::process::exit(1);
         }
@@ -195,7 +219,7 @@ fn main() -> Result<()> {
         "window" => Window::from_raw_hwnd(handle).try_into()?,
         _ => return Err("unknown source".into()),
     };
-    let settings=Settings::new(item,cursor,DrawBorderSettings::WithoutBorder,SecondaryWindowSettings::Default,if cfg.fps<60 && windows_capture::graphics_capture_api::GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false) { MinimumUpdateIntervalSettings::Custom(std::time::Duration::from_secs_f64(1.0/cfg.fps as f64)) } else {MinimumUpdateIntervalSettings::Default},DirtyRegionSettings::Default,ColorFormat::Bgra8,(cfg,tx));
+    let settings=Settings::new(item,cursor,DrawBorderSettings::WithoutBorder,SecondaryWindowSettings::Default,if cfg.fps<60 && windows_capture::graphics_capture_api::GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false) { MinimumUpdateIntervalSettings::Custom(std::time::Duration::from_secs_f64(1.0/cfg.fps as f64)) } else {MinimumUpdateIntervalSettings::Default},DirtyRegionSettings::Default,ColorFormat::Bgra8,(cfg,tx,latest));
     Capture::start(settings).map_err(|e| format!("{e:?}"))?;
     Ok(())
 }

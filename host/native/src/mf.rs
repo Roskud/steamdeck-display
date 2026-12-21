@@ -23,7 +23,7 @@ fn packet(kind: u8, pts: u32, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub fn run(cfg: Config, rx: std::sync::mpsc::Receiver<(i64, Vec<u8>)>) -> Result<()> {
+pub fn run(cfg: Config, rx: impl IntoIterator<Item = (i64, Vec<u8>)>) -> Result<()> {
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
@@ -34,7 +34,7 @@ pub fn run(cfg: Config, rx: std::sync::mpsc::Receiver<(i64, Vec<u8>)>) -> Result
     }
 }
 
-fn encode(cfg: Config, rx: std::sync::mpsc::Receiver<(i64, Vec<u8>)>) -> Result<()> {
+fn encode(cfg: Config, rx: impl IntoIterator<Item = (i64, Vec<u8>)>) -> Result<()> {
     unsafe {
         let enc: IMFTransform =
             CoCreateInstance(&CLSID_MSH264EncoderMFT, None, CLSCTX_INPROC_SERVER)?;

@@ -83,7 +83,7 @@ DeckDisplay {version} - Steam Deck как второй монитор
    нажмите в программе «Установить виртуальный дисплей» (драйвер
    виртуального дисплея Parsec лежит в папке drivers).
 
-Не разделяйте папку: DeckDisplay.exe нужны deckdisplay-video.exe, _internal и drivers.
+Не разделяйте папку: DeckDisplay.exe нужны deckdisplay-video.exe, drivers.
 
 Страница проекта, инструкция, решение проблем:
   https://github.com/Roskud/steamdeck-display
@@ -232,13 +232,14 @@ def main() -> int:
         return 1
 
     os.makedirs(os.path.join(HERE, "build"), exist_ok=True)
-    numbers = ", ".join((version.split(".") + ["0", "0", "0"])[:3])
-    with open(os.path.join(HERE, "build", "version_info.txt"), "w", encoding="utf-8") as fh:
-        fh.write(VERSION_INFO.format(v=numbers, version=version))
-
     shutil.rmtree(APP_DIR, ignore_errors=True)
-    run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--distpath", DIST,
-         "--workpath", os.path.join(HERE, "build"), os.path.join(HERE, "DeckDisplay.spec")], cwd=HERE)
+    os.makedirs(APP_DIR)
+    rust = os.path.join(ROOT, "rust")
+    os.environ.setdefault("CMAKE_POLICY_VERSION_MINIMUM", "3.5")
+    run(["cargo", "build", "--release", "--locked", "--bin", "DeckDisplay"], cwd=rust)
+    target = os.environ.get("CARGO_TARGET_DIR", os.path.join(rust, "target"))
+    shutil.copy2(os.path.join(target, "release", "DeckDisplay.exe"), APP_DIR)
+    shutil.copy2(os.path.join(ROOT, "client", "third_party", "Inter-LICENSE.txt"), APP_DIR)
 
     native = os.path.join(HERE, "native")
     run(["cargo", "build", "--release", "--locked"], cwd=native)
