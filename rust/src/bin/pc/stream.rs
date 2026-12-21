@@ -725,6 +725,12 @@ fn run_link(
                 log(&format!(
                     "Stopping capture after display helper loss: {error}"
                 ));
+                // Parsec releases its display on handle loss. Complete the normal
+                // shutdown path while keeping the supervisor's no-retry guard.
+                // A lost CCD owner cannot attest that it parked the output.
+                if win::rollback() {
+                    break 'restart;
+                }
                 return Err(error);
             }
             // A new helper will start with an IDR. Repeated IDR requests
