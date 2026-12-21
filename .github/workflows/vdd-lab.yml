@@ -48,6 +48,12 @@ jobs:
         timeout-minutes: 4
         if: env.VDD_PROVISION == 'true' && runner.environment == 'github-hosted'
         run: |
+          function Stop-Lab([string]$Message) {
+            $Message = $Message -replace '%', '%25' -replace "`r?`n", ' | '
+            Write-Host "::error title=MttVDD provisioning::$Message"
+            exit 1
+          }
+          trap { Stop-Lab $_.Exception.Message }
           Invoke-WebRequest https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/26.12.3/VirtualDisplayDriver-x64.Driver.Only.zip -OutFile driver.zip
           if ((Get-FileHash driver.zip).Hash -ne '9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066') { throw 'Driver digest mismatch' }
           Expand-Archive driver.zip driver
@@ -59,12 +65,18 @@ jobs:
           $output = @(& rust/target/release/examples/vdd_lab.exe --install-in-disposable-vm driver 2>&1 | Out-String)
           $code = $LASTEXITCODE
           $output | Write-Host
-          if ($code -ne 0) { throw "MttVDD SetupAPI provisioning failed (${code}): $($output.Trim())" }
+          if ($code -ne 0) { Stop-Lab "MttVDD SetupAPI failed (${code}): $($output.Trim())" }
       - name: Check one display-only cycle and thirty first-frame cycles
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         if: env.VDD_PROVISION == 'true' && runner.environment == 'github-hosted'
         run: |
+          function Stop-Lab([string]$Message) {
+            $Message = $Message -replace '%', '%25' -replace "`r?`n", ' | '
+            Write-Host "::error title=MttVDD cycles::$Message"
+            exit 1
+          }
+          trap { Stop-Lab $_.Exception.Message }
           $exe = 'rust/target/release/DeckDisplay.exe'
           for ($i=0; $i -lt 15; $i++) {
             Start-Sleep 1
@@ -78,7 +90,7 @@ jobs:
             $output = @(& $exe $mode --log-file lab.log 2>&1 | Out-String)
             $code = $LASTEXITCODE
             $output | Write-Host
-            if ($code -ne 0) { throw "$mode failed (${code}): $($output.Trim())" }
+            if ($code -ne 0) { Stop-Lab "$mode failed (${code}): $($output.Trim())" }
           }
           python -u tests/rust_touch_windows.py $exe --extend
       - if: always()
