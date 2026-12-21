@@ -11,6 +11,14 @@ on:
         description: Exact SHA the Windows package must have been built from
         type: string
         required: true
+      native_compare:
+        description: Compare against the published native DeckDisplay 3.0.0 encoder
+        type: boolean
+        default: false
+      touch_probe:
+        description: Exercise the packaged host's native touch input on this disposable runner
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -60,8 +68,13 @@ jobs:
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: python -u tests/rust_cursor.py candidate/DeckDisplay/DeckDisplay.exe
+      - name: Validate packaged native touch in mirror mode
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' && inputs.touch_probe }}
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python -u tests/rust_touch_windows.py candidate/DeckDisplay/DeckDisplay.exe
       - name: Fetch and verify the actual v2.5.4 portable encoder
-        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' && !inputs.native_compare }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -74,5 +87,50 @@ jobs:
           }
           Expand-Archive -LiteralPath 'stable.zip' -DestinationPath 'stable'
       - name: Compare encoding speed, CPU, RSS and reconstructed picture
-        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' && !inputs.native_compare }}
         run: python -u tests/encoder_compare.py stable/DeckDisplay/ffmpeg.exe candidate/DeckDisplay/deckdisplay-video.exe --quality
+      - name: Fetch and verify the published native 3.0.0 portable encoder
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' && inputs.native_compare }}
+        id: native_baseline
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $asset = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/v3.0.0" --jq '.assets[] | select(.name == "DeckDisplay-Windows-x64.zip") | {browser_download_url,digest}' | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $asset.digest -notmatch '^sha256:[a-f0-9]{64}$') { throw 'Baseline digest unavailable' }
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile 'native-baseline.zip'
+          if (('sha256:' + (Get-FileHash -LiteralPath 'native-baseline.zip' -Algorithm SHA256).Hash.ToLowerInvariant()) -ne $asset.digest) {
+            throw 'Unexpected v3.0.0 portable ZIP digest'
+          }
+          Expand-Archive -LiteralPath 'native-baseline.zip' -DestinationPath 'native-baseline'
+      - name: Compare native encoders across three deterministic scenes
+        if: ${{ !cancelled() && steps.native_baseline.outcome == 'success' }}
+        shell: pwsh
+        env:
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+          CANDIDATE_RUN: ${{ inputs.candidate_run }}
+        run: |
+          python -m unittest discover -s tests -p test_encoder_compare.py -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $decoder = python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $decoder)) { throw 'Decoder unavailable' }
+          New-Item -ItemType Directory -Force 'native-report' | Out-Null
+          @{
+            baseline = 'v3.0.0'
+            candidate_sha = $env:CANDIDATE_SHA
+            candidate_run = $env:CANDIDATE_RUN
+            test_sha = $env:GITHUB_SHA
+            os_version = [Environment]::OSVersion.Version.ToString()
+            processors = [Environment]::ProcessorCount
+          } | ConvertTo-Json | Set-Content -LiteralPath 'native-report/provenance.json' -Encoding utf8
+          foreach ($scene in @('pattern', 'text-scroll', 'textured-motion')) {
+            python -u tests/encoder_compare.py native-baseline/DeckDisplay/deckdisplay-video.exe candidate/DeckDisplay/deckdisplay-video.exe --baseline-mode native --decoder-ffmpeg $decoder --scenario $scene --rounds 2 --quality --json-out "native-report/$scene.json"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Upload native performance reports
+        if: ${{ !cancelled() && steps.native_baseline.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeckDisplay-native-performance
+          path: native-report/*.json
+          if-no-files-found: error
