@@ -111,12 +111,26 @@ fn main() -> Result<()> {
     for (name, bytes) in files {
         fs::File::create_new(dir.join(name))?.write_all(&bytes)?;
     }
-    let status = Command::new(dir.join("nefconc.exe"))
+    let mut child = Command::new(dir.join("nefconc.exe"))
         .current_dir(dir)
         .arg("install")
         .arg(dir.join("MttVDD.inf"))
         .arg(r"Root\MttVDD")
-        .status()?;
+        .spawn()?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            return Err(
+                "VDD creation timed out. Discard VM. No changes to publisher trust are permitted."
+                    .into(),
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    };
     match status.code() {
         Some(0) => println!("Installer finished. Verify the adapter and SDR mode before testing."),
         Some(3010) => return Err("Restart the VM before verification".into()),

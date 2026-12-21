@@ -39,6 +39,7 @@ jobs:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: python -u tests/rust_touch_windows.py rust/target/release/DeckDisplay.exe
       - name: Verify signed package and explicitly provision clean VM
+        timeout-minutes: 4
         if: inputs.provision && runner.environment == 'github-hosted'
         run: |
           Invoke-WebRequest https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/26.12.3/VirtualDisplayDriver-x64.Driver.Only.zip -OutFile driver.zip
@@ -52,6 +53,7 @@ jobs:
           if ((Get-FileHash tool.zip).Hash -ne 'a15557da24a9efca203158de3b43b0eaf982db231f0194031f1ed428bc13e669') { throw 'Tool digest mismatch' }
           Expand-Archive tool.zip tool
           Copy-Item tool/x64/nefconc.exe driver/
+          Write-Host "Verified Windows signatures and package hashes. Starting VM provisioning."
           rust/target/release/examples/vdd_lab.exe --install-in-disposable-vm driver
       - name: Check one display-only cycle and thirty first-frame cycles
         env:
