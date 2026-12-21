@@ -236,8 +236,11 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
         .as_bool()
         .unwrap_or_else(win::installed)
     {
-        display = Some(win::Display::start()?);
-        let d = win::virtual_screen(&before)?;
+        let mut driver = win::Display::start(state.clone())?;
+        let Some(d) = win::virtual_screen(&before, &mut driver, &state)? else {
+            return Ok(());
+        };
+        display = Some(driver);
         log("Virtual display plugged in");
         d
     } else {
@@ -300,6 +303,12 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
         if pattern { "test pattern" } else { "WGC" }
     ));
     'restart: loop {
+        if state.done.load(Ordering::Acquire) {
+            break;
+        }
+        if let Some(driver) = display.as_mut() {
+            driver.progress()?;
+        }
         let mut worker = Encoder(
             hidden(helper())
                 .args([
@@ -342,14 +351,18 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
             if first_frame.expired(Instant::now()) {
                 state.no_retry.store(true, Ordering::Release);
                 log("Stopping capture: no first video frame from WGC within 8 s");
-                return Err("capture did not send its first video frame; automatic reconnect stopped".into());
+                return Err(
+                    "capture did not send its first video frame; automatic reconnect stopped"
+                        .into(),
+                );
             }
-            if let Some(proc) = display.as_mut() {
-                if proc.0.try_wait()?.is_some() {
-                    state.no_retry.store(true, Ordering::Release);
-                    log("Stopping capture after display helper loss");
-                    break 'restart;
-                }
+            if let Some(driver) = display.as_mut()
+                && let Err(error) = driver.progress()
+            {
+                log(&format!(
+                    "Stopping capture after display helper loss: {error}"
+                ));
+                break 'restart;
             }
             // A new helper will start with an IDR. Repeated IDR requests
             // must not keep restarting a worker that has never sent a frame.

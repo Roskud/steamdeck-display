@@ -1,6 +1,11 @@
 use super::*;
 use sha2::{Digest, Sha256};
-use std::ptr::{null, null_mut};
+use std::{
+    collections::HashSet,
+    ptr::{null, null_mut},
+    sync::Mutex,
+    time::Instant,
+};
 use windows_sys::{
     Win32::{
         Devices::DeviceAndDriverInstallation::*, Foundation::*, Graphics::Gdi::*,
@@ -68,37 +73,65 @@ pub fn screens() -> Vec<Screen> {
     }
     v
 }
-pub fn virtual_screen(before: &[Screen]) -> Result<Screen> {
-    for _ in 0..80 {
+const DISPLAY_SETUP_TIMEOUT: Duration = Duration::from_secs(12);
+
+pub(super) fn virtual_screen(
+    before: &[Screen],
+    display: &mut Display,
+    state: &Signals,
+) -> Result<Option<Screen>> {
+    let deadline = Instant::now() + DISPLAY_SETUP_TIMEOUT;
+    let mut attempted = HashSet::new();
+    while Instant::now() < deadline {
+        if state.done.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        display.progress()?;
         if let Some(d) = screens()
             .into_iter()
             .find(|d| d.virtual_deck && !d.primary && !before.iter().any(|b| b.name == d.name))
         {
+            if state.done.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            display.progress()?;
             let name = wide(&d.name);
-            unsafe {
-                let mut m = DEVMODEW::default();
-                m.dmSize = size_of::<DEVMODEW>() as u16;
-                if EnumDisplaySettingsW(name.as_ptr(), ENUM_CURRENT_SETTINGS, &mut m) != 0 {
-                    if (m.dmPelsWidth, m.dmPelsHeight, m.dmDisplayFrequency) == (1280, 800, 60) {
-                        sleep_ms(350);
-                        if let Some(new) = screens()
-                            .into_iter()
-                            .find(|s| s.name == d.name && s.w == 1280 && s.h == 800)
-                        {
-                            return Ok(new);
-                        }
-                    } else {
-                        m.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
-                        m.dmPelsWidth = 1280;
-                        m.dmPelsHeight = 800;
-                        m.dmDisplayFrequency = 60;
-                        let result =
-                            ChangeDisplaySettingsExW(name.as_ptr(), &m, null_mut(), 0, null());
-                        if result != 0 {
-                            log(&format!("mode change: {result}"))
-                        }
-                        sleep_ms(350);
+            let mut m = DEVMODEW::default();
+            m.dmSize = size_of::<DEVMODEW>() as u16;
+            if unsafe { EnumDisplaySettingsW(name.as_ptr(), ENUM_CURRENT_SETTINGS, &mut m) } != 0 {
+                if state.done.load(Ordering::Acquire) {
+                    return Ok(None);
+                }
+                display.progress()?;
+                if (m.dmPelsWidth, m.dmPelsHeight, m.dmDisplayFrequency) == (1280, 800, 60) {
+                    sleep_ms(350);
+                    if state.done.load(Ordering::Acquire) {
+                        return Ok(None);
                     }
+                    display.progress()?;
+                    if let Some(new) = screens()
+                        .into_iter()
+                        .find(|s| s.name == d.name && s.w == 1280 && s.h == 800)
+                    {
+                        if state.done.load(Ordering::Acquire) {
+                            return Ok(None);
+                        }
+                        display.progress()?;
+                        return Ok(Some(new));
+                    }
+                } else if attempted.insert(d.name) {
+                    m.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+                    m.dmPelsWidth = 1280;
+                    m.dmPelsHeight = 800;
+                    m.dmDisplayFrequency = 60;
+                    let result = unsafe {
+                        ChangeDisplaySettingsExW(name.as_ptr(), &m, null_mut(), 0, null())
+                    };
+                    if result != 0 {
+                        log(&format!("mode change: {result}"));
+                        return Err("Parsec rejected the 1280x800 display mode".into());
+                    }
+                    sleep_ms(350);
                 }
             }
         }
@@ -106,6 +139,7 @@ pub fn virtual_screen(before: &[Screen]) -> Result<Screen> {
     }
     Err("Parsec 1280x800 unavailable".into())
 }
+
 fn adapter() -> Result<HANDLE> {
     unsafe {
         let guid = GUID::from_u128(0x00b41627_04c4_429e_a26e_0265cf50c8fa);
@@ -193,37 +227,126 @@ pub fn worker() -> Result<()> {
     }
     Ok(())
 }
-pub struct Display(pub Child, Arc<AtomicBool>);
+// The plug-in worker is only kept alive while its owning session advances.
+const LEASE_TIMEOUT: Duration = Duration::from_secs(10);
+
+enum Lease {
+    Active(Instant),
+    Expired,
+    Closed,
+}
+impl Lease {
+    fn alive(&mut self, now: Instant) -> bool {
+        match self {
+            Self::Active(last) if now.saturating_duration_since(*last) < LEASE_TIMEOUT => true,
+            Self::Active(_) => {
+                *self = Self::Expired;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn refresh(&mut self, now: Instant) -> bool {
+        if !self.alive(now) {
+            return false;
+        }
+        *self = Self::Active(now);
+        true
+    }
+}
+
+fn keep_display_alive(
+    mut pipe: impl Write,
+    lease: &Mutex<Lease>,
+    state: &Signals,
+    mut now: impl FnMut() -> Instant,
+    mut pause: impl FnMut(),
+) {
+    loop {
+        // Do not hold the lease mutex across potentially blocking pipe I/O.
+        let alive = {
+            let mut lease = lease.lock().unwrap();
+            let alive = lease.alive(now());
+            if matches!(*lease, Lease::Expired) {
+                state.no_retry.store(true, Ordering::Release);
+            }
+            alive
+        };
+        if !alive || pipe.write_all(&[1]).is_err() {
+            break;
+        }
+        pause();
+    }
+    // EOF tells the helper to unplug, even if the session thread is stalled.
+    drop(pipe);
+}
+
+pub(super) struct Display {
+    child: Child,
+    lease: Arc<Mutex<Lease>>,
+    state: Arc<Signals>,
+}
 impl Display {
-    pub fn start() -> Result<Self> {
+    pub(super) fn start(state: Arc<Signals>) -> Result<Self> {
         let mut child = hidden(std::env::current_exe()?)
             .arg("--display-worker")
             .stdin(Stdio::piped())
             .spawn()?;
-        let mut pipe = child.stdin.take().unwrap();
-        let flag = Arc::new(AtomicBool::new(false));
-        let stop = flag.clone();
+        let pipe = child.stdin.take().unwrap();
+        let lease = Arc::new(Mutex::new(Lease::Active(Instant::now())));
+        let heartbeat = lease.clone();
+        let signals = state.clone();
         thread::spawn(move || {
-            while !stop.load(Ordering::Acquire) && pipe.write_all(&[1]).is_ok() {
-                sleep_ms(80)
-            }
+            keep_display_alive(pipe, &heartbeat, &signals, Instant::now, || sleep_ms(80));
         });
-        Ok(Self(child, flag))
+        Ok(Self {
+            child,
+            lease,
+            state,
+        })
+    }
+
+    pub(super) fn progress(&mut self) -> Result<()> {
+        if !self.lease.lock().unwrap().refresh(Instant::now()) {
+            self.state.no_retry.store(true, Ordering::Release);
+            return Err("Parsec display lease expired; automatic reconnect stopped".into());
+        }
+        match self.child.try_wait() {
+            Ok(None) => Ok(()),
+            status => {
+                self.state.no_retry.store(true, Ordering::Release);
+                status?;
+                Err("Parsec display helper stopped; automatic reconnect stopped".into())
+            }
+        }
     }
 }
 impl Drop for Display {
     fn drop(&mut self) {
-        self.1.store(true, Ordering::Release);
+        {
+            let mut lease = self.lease.lock().unwrap();
+            lease.alive(Instant::now());
+            if matches!(*lease, Lease::Expired) {
+                self.state.no_retry.store(true, Ordering::Release);
+            } else {
+                *lease = Lease::Closed;
+            }
+        }
         for _ in 0..30 {
-            if let Ok(Some(_)) = self.0.try_wait() {
+            if let Ok(Some(_)) = self.child.try_wait() {
                 return;
             }
-            sleep_ms(50)
+            sleep_ms(50);
         }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        self.state.no_retry.store(true, Ordering::Release);
+        log("Parsec display helper did not exit; forcing stop and disabling automatic reconnect");
+        let _ = self.child.kill();
+        // Windows might not complete a process termination until pending driver I/O
+        // returns. Never wait indefinitely for that on the stream supervisor.
     }
 }
+
 fn checked(name: &str, digest: &str, args: &[&str]) -> Result<()> {
     let exe = directory().join("drivers").join(name);
     if format!("{:X}", Sha256::digest(std::fs::read(&exe)?)) != digest {
@@ -319,5 +442,75 @@ pub fn setup(install: bool) -> Result<&'static str> {
         }
         key.delete_value(k)?;
         Ok("removed")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expired_display_lease_cannot_be_revived() {
+        let start = Instant::now();
+        let mut lease = Lease::Active(start);
+        assert!(lease.alive(start + LEASE_TIMEOUT - Duration::from_millis(1)));
+        assert!(!lease.alive(start + LEASE_TIMEOUT));
+        assert!(!lease.refresh(start + LEASE_TIMEOUT + Duration::from_secs(1)));
+        assert!(matches!(lease, Lease::Expired));
+    }
+
+    #[test]
+    fn healthy_idle_loop_progress_keeps_display_lease_open() {
+        let start = Instant::now();
+        let mut lease = Lease::Active(start);
+        for tick in 1..=60 {
+            let now = start + Duration::from_secs(tick);
+            assert!(lease.refresh(now));
+            assert!(lease.alive(now));
+        }
+        lease = Lease::Closed;
+        assert!(!lease.refresh(start + Duration::from_secs(61)));
+    }
+
+    #[test]
+    fn stalled_owner_stops_keepalives_and_closes_pipe_without_retry() {
+        struct TestPipe<'a> {
+            writes: &'a std::cell::Cell<u32>,
+            closed: &'a std::cell::Cell<bool>,
+        }
+        impl Write for TestPipe<'_> {
+            fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+                assert_eq!(data, [1]);
+                self.writes.set(self.writes.get() + 1);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        impl Drop for TestPipe<'_> {
+            fn drop(&mut self) {
+                self.closed.set(true);
+            }
+        }
+        let start = Instant::now();
+        let clock = std::cell::Cell::new(start);
+        let writes = std::cell::Cell::new(0);
+        let closed = std::cell::Cell::new(false);
+        let lease = Mutex::new(Lease::Active(start));
+        let state = Signals::default();
+        keep_display_alive(
+            TestPipe {
+                writes: &writes,
+                closed: &closed,
+            },
+            &lease,
+            &state,
+            || clock.get(),
+            || clock.set(clock.get() + Duration::from_secs(2)),
+        );
+        assert_eq!(writes.get(), 5);
+        assert!(closed.get());
+        assert!(state.no_retry.load(Ordering::Acquire));
     }
 }
