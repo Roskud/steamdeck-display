@@ -19,6 +19,10 @@ on:
         description: Exercise the packaged host's native touch input on this disposable runner
         type: boolean
         default: false
+      touch_extend:
+        description: In addition, explicitly install Parsec in the disposable VM and verify touch on its virtual screen
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -73,6 +77,31 @@ jobs:
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: python -u tests/rust_touch_windows.py candidate/DeckDisplay/DeckDisplay.exe
+      - name: Validate native touch on an opted-in virtual display
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' && inputs.touch_extend }}
+        shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+              throw 'Driver install is restricted to a disposable GitHub runner'
+          }
+          $app = Join-Path $env:ProgramFiles 'DeckDisplay'
+          $uninstaller = Join-Path $app 'unins000.exe'
+          if (Test-Path -LiteralPath $app) { throw 'Expected a clean VM without DeckDisplay' }
+          $setup = (Resolve-Path 'candidate-files/DeckDisplay-Setup-x64.exe').Path
+          $common = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-')
+          try {
+              $install = Start-Process -FilePath $setup -ArgumentList ($common + '/MERGETASKS=virtualdisplay') -Wait -PassThru -WindowStyle Hidden
+              if ($install.ExitCode -ne 0) { throw "Hosted setup exit $($install.ExitCode)" }
+              python -u tests/rust_touch_windows.py (Join-Path $app 'DeckDisplay.exe') --extend
+              if ($LASTEXITCODE -ne 0) { throw "Virtual native touch probe exited $LASTEXITCODE" }
+          } finally {
+              if (Test-Path -LiteralPath $uninstaller) {
+                  $remove = Start-Process -FilePath $uninstaller -ArgumentList $common -Wait -PassThru -WindowStyle Hidden
+                  if ($remove.ExitCode -ne 0) { throw "Hosted uninstall exit $($remove.ExitCode)" }
+              }
+          }
       - name: Fetch and verify the actual v2.5.4 portable encoder
         if: ${{ !cancelled() && steps.unpack.outcome == 'success' && !inputs.native_compare }}
         shell: pwsh
