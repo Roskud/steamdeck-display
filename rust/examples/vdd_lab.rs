@@ -123,6 +123,35 @@ fn main() -> Result<()> {
             break status;
         }
         if std::time::Instant::now() >= deadline {
+            // Detect an interactive security prompt without touching it. Do not
+            // collect window titles, device instance paths, or raw SetupAPI logs.
+            use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+            let title: Vec<u16> = "Windows Security".encode_utf16().chain([0]).collect();
+            let prompt = unsafe { !FindWindowW(std::ptr::null(), title.as_ptr()).is_null() };
+            eprintln!("Windows Security window detected: {prompt}");
+            if let Ok(bytes) = fs::read(r"C:\Windows\INF\setupapi.dev.log") {
+                let log = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+                if let Some((_, tail)) = log.rsplit_once("mttvdd.inf") {
+                    for marker in [
+                        "untrusted publisher",
+                        "not trusted",
+                        "0x800b0109",
+                        "0x800b0100",
+                        "0xe0000247",
+                        "0xe0000242",
+                        "0xe000024b",
+                        "0xe000022f",
+                        "0x800b010c",
+                        "authenticode",
+                        "interactive",
+                        "prompt",
+                    ] {
+                        if tail.contains(marker) {
+                            eprintln!("SetupAPI marker: {marker}")
+                        }
+                    }
+                }
+            }
             let _ = child.kill();
             return Err(
                 "VDD creation timed out. Discard VM. No changes to publisher trust are permitted."
