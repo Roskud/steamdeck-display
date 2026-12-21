@@ -6,14 +6,20 @@ on:
         description: Install pinned MttVDD on a disposable hosted runner
         type: boolean
         default: false
+  push:
+    branches: [main]
 permissions:
   contents: read
 jobs:
   lab:
+    # An authorized pusher can opt in without an Actions token. Ordinary pushes
+    # never install a driver; the explicit marker is required in the HEAD commit.
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[vdd-provision]')
     runs-on: windows-latest
     timeout-minutes: 25
     env:
       CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      VDD_PROVISION: ${{ inputs.provision || (github.event_name == 'push' && contains(github.event.head_commit.message, '[vdd-provision]')) }}
     steps:
       - uses: actions/checkout@v4
       - name: Build and test Rust host
@@ -40,7 +46,7 @@ jobs:
         run: python -u tests/rust_touch_windows.py rust/target/release/DeckDisplay.exe
       - name: Verify signed package and explicitly provision clean VM
         timeout-minutes: 4
-        if: inputs.provision && runner.environment == 'github-hosted'
+        if: env.VDD_PROVISION == 'true' && runner.environment == 'github-hosted'
         run: |
           Invoke-WebRequest https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/26.12.3/VirtualDisplayDriver-x64.Driver.Only.zip -OutFile driver.zip
           if ((Get-FileHash driver.zip).Hash -ne '9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066') { throw 'Driver digest mismatch' }
@@ -54,7 +60,7 @@ jobs:
       - name: Check one display-only cycle and thirty first-frame cycles
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
-        if: inputs.provision && runner.environment == 'github-hosted'
+        if: env.VDD_PROVISION == 'true' && runner.environment == 'github-hosted'
         run: |
           $exe = 'rust/target/release/DeckDisplay.exe'
           for ($i=0; $i -lt 15; $i++) {
