@@ -49,11 +49,7 @@ jobs:
             $sig = Get-AuthenticodeSignature $file
             if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'SignPath Foundation') { throw "Signature rejected $file" }
           }
-          Invoke-WebRequest https://github.com/nefarius/nefcon/releases/download/v1.14.0/nefcon_v1.14.0.zip -OutFile tool.zip
-          if ((Get-FileHash tool.zip).Hash -ne 'a15557da24a9efca203158de3b43b0eaf982db231f0194031f1ed428bc13e669') { throw 'Tool digest mismatch' }
-          Expand-Archive tool.zip tool
-          Copy-Item tool/x64/nefconc.exe driver/
-          Write-Host "Verified Windows signatures and package hashes. Starting VM provisioning."
+          Write-Host "Verified Windows signatures and package hashes. Starting noninteractive SetupAPI provisioning."
           rust/target/release/examples/vdd_lab.exe --install-in-disposable-vm driver
       - name: Check one display-only cycle and thirty first-frame cycles
         env:

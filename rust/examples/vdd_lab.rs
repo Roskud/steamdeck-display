@@ -17,6 +17,32 @@ fn checked(path: &Path, expected: &str) -> Result<Vec<u8>> {
 }
 
 #[cfg(any(test, windows))]
+fn check_inf_version(bytes: &[u8]) -> Result<()> {
+    let bom = bytes
+        .strip_prefix(&[0xff, 0xfe])
+        .ok_or("INF must be UTF-16LE")?;
+    if bytes.len() % 2 != 0 {
+        return Err("Truncated UTF-16LE INF".into());
+    }
+    let utf16: Vec<u16> = bom
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let inf = String::from_utf16(&utf16)?;
+    let expected = "DriverVer=12/03/2026,26.12.3.103";
+    let versions: Vec<_> = inf
+        .lines()
+        .map(|line| line.split(';').next().unwrap_or_default())
+        .map(|line| line.split_whitespace().collect::<String>())
+        .filter(|line| line.to_ascii_lowercase().starts_with("driverver="))
+        .collect();
+    if versions.len() != 1 || versions[0] != expected {
+        return Err("Unexpected or ambiguous MttVDD DriverVer".into());
+    }
+    Ok(())
+}
+
+#[cfg(any(test, windows))]
 fn add_mode(xml: &str) -> Result<String> {
     let marker = "<resolutions>";
     if xml.matches(marker).count() != 1 {
@@ -70,8 +96,106 @@ fn require_clean_vm() -> Result<()> {
 }
 
 #[cfg(windows)]
+fn install_driver(inf: &Path) -> Result<bool> {
+    use std::{
+        io,
+        mem::size_of,
+        ptr::{null, null_mut},
+    };
+    use windows_sys::Win32::{
+        Devices::DeviceAndDriverInstallation::{
+            DICD_GENERATE_ID, DIF_REGISTERDEVICE, HDEVINFO, INSTALLFLAG_NONINTERACTIVE,
+            SP_DEVINFO_DATA, SPDRP_HARDWAREID, SetupDiCallClassInstaller,
+            SetupDiCreateDeviceInfoList, SetupDiCreateDeviceInfoW, SetupDiDestroyDeviceInfoList,
+            SetupDiGetINFClassW, SetupDiSetDeviceRegistryPropertyW,
+            UpdateDriverForPlugAndPlayDevicesW,
+        },
+        Foundation::INVALID_HANDLE_VALUE,
+    };
+
+    fn wide(value: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+        use std::os::windows::ffi::OsStrExt;
+        value.as_ref().encode_wide().chain([0]).collect()
+    }
+    fn error(stage: &str) -> Box<dyn std::error::Error> {
+        format!("{stage}: {}", io::Error::last_os_error()).into()
+    }
+    struct DeviceSet(HDEVINFO);
+    impl Drop for DeviceSet {
+        fn drop(&mut self) {
+            unsafe { SetupDiDestroyDeviceInfoList(self.0) };
+        }
+    }
+
+    // This is the documented root-enumerated devcon sequence, without FORCE.
+    // NONINTERACTIVE makes Windows fail instead of waiting for a security prompt.
+    // It does not alter publisher trust, driver-signature policy, or Secure Boot.
+    let inf = wide(inf.as_os_str());
+    let mut class = [0u16; 256];
+    let mut guid = unsafe { std::mem::zeroed() };
+    if unsafe { SetupDiGetINFClassW(inf.as_ptr(), &mut guid, class.as_mut_ptr(), 256, null_mut()) }
+        == 0
+    {
+        return Err(error("SetupDiGetINFClassW"));
+    }
+    let raw = unsafe { SetupDiCreateDeviceInfoList(&guid, null_mut()) };
+    if raw == INVALID_HANDLE_VALUE as isize {
+        return Err(error("SetupDiCreateDeviceInfoList"));
+    }
+    let set = DeviceSet(raw);
+    let mut device: SP_DEVINFO_DATA = unsafe { std::mem::zeroed() };
+    device.cbSize = size_of::<SP_DEVINFO_DATA>() as u32;
+    if unsafe {
+        SetupDiCreateDeviceInfoW(
+            set.0,
+            class.as_ptr(),
+            &guid,
+            null(),
+            null_mut(),
+            DICD_GENERATE_ID,
+            &mut device,
+        )
+    } == 0
+    {
+        return Err(error("SetupDiCreateDeviceInfoW"));
+    }
+    let hardware_id: Vec<u16> = r"Root\MttVDD".encode_utf16().chain([0, 0]).collect();
+    if unsafe {
+        SetupDiSetDeviceRegistryPropertyW(
+            set.0,
+            &mut device,
+            SPDRP_HARDWAREID,
+            hardware_id.as_ptr().cast(),
+            (hardware_id.len() * size_of::<u16>()) as u32,
+        )
+    } == 0
+    {
+        return Err(error("SetupDiSetDeviceRegistryPropertyW"));
+    }
+    if unsafe { SetupDiCallClassInstaller(DIF_REGISTERDEVICE, set.0, &device) } == 0 {
+        return Err(error("SetupDiCallClassInstaller(DIF_REGISTERDEVICE)"));
+    }
+    let mut reboot = 0;
+    if unsafe {
+        UpdateDriverForPlugAndPlayDevicesW(
+            null_mut(),
+            hardware_id.as_ptr(),
+            inf.as_ptr(),
+            INSTALLFLAG_NONINTERACTIVE,
+            &mut reboot,
+        )
+    } == 0
+    {
+        return Err(error(
+            "UpdateDriverForPlugAndPlayDevicesW(NONINTERACTIVE); restore the VM snapshot",
+        ));
+    }
+    Ok(reboot != 0)
+}
+
+#[cfg(windows)]
 fn main() -> Result<()> {
-    use std::{io::Write, process::Command};
+    use std::io::Write;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() != 2 || args[0] != "--install-in-disposable-vm" || !cfg!(target_arch = "x86_64") {
         return Err("Usage on x64: vdd_lab --install-in-disposable-vm <package-directory>".into());
@@ -83,12 +207,13 @@ fn main() -> Result<()> {
         "f2d9d56cb62ab7f406b47b0c351aebe8b22486e7567953d591f69d439e03a535",
     )?;
     let xml = add_mode(std::str::from_utf8(&xml)?)?;
+    let inf = checked(
+        &package.join("MttVDD.inf"),
+        "2cb2bbf71a3174bc37e5e12be245eb8b767b6b3aac0ab2b36da55ccc61f943b9",
+    )?;
+    check_inf_version(&inf)?;
     let mut files = Vec::new();
     for (name, hash) in [
-        (
-            "nefconc.exe",
-            "99ed0d588a1eb7c4306ac59aa5bc47f7458fb70d2870957829962203c7fb989d",
-        ),
         (
             "MttVDD.cat",
             "ee3501e3120210e16cf198b57cac55b23f4ad41a58f597199d99c47d6a5f5ac8",
@@ -97,13 +222,10 @@ fn main() -> Result<()> {
             "MttVDD.dll",
             "b0e39e6ea01171f1dca7b047d09100400f40883ce6a4fe1b37eb80ac095d7828",
         ),
-        (
-            "MttVDD.inf",
-            "2cb2bbf71a3174bc37e5e12be245eb8b767b6b3aac0ab2b36da55ccc61f943b9",
-        ),
     ] {
         files.push((name, checked(&package.join(name), hash)?));
     }
+    files.push(("MttVDD.inf", inf));
     let dir = Path::new(r"C:\VirtualDisplayDriver");
     fs::create_dir(dir)?;
     eprintln!("Provisioning lab VM. Restore its snapshot after testing or any failure.");
@@ -111,60 +233,10 @@ fn main() -> Result<()> {
     for (name, bytes) in files {
         fs::File::create_new(dir.join(name))?.write_all(&bytes)?;
     }
-    let mut child = Command::new(dir.join("nefconc.exe"))
-        .current_dir(dir)
-        .arg("install")
-        .arg(dir.join("MttVDD.inf"))
-        .arg(r"Root\MttVDD")
-        .spawn()?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        if std::time::Instant::now() >= deadline {
-            // Detect an interactive security prompt without touching it. Do not
-            // collect window titles, device instance paths, or raw SetupAPI logs.
-            use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
-            let title: Vec<u16> = "Windows Security".encode_utf16().chain([0]).collect();
-            let prompt = unsafe { !FindWindowW(std::ptr::null(), title.as_ptr()).is_null() };
-            eprintln!("Windows Security window detected: {prompt}");
-            if let Ok(bytes) = fs::read(r"C:\Windows\INF\setupapi.dev.log") {
-                let log = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
-                if let Some((_, tail)) = log.rsplit_once("mttvdd.inf") {
-                    for marker in [
-                        "untrusted publisher",
-                        "not trusted",
-                        "0x800b0109",
-                        "0x800b0100",
-                        "0xe0000247",
-                        "0xe0000242",
-                        "0xe000024b",
-                        "0xe000022f",
-                        "0x800b010c",
-                        "authenticode",
-                        "interactive",
-                        "prompt",
-                    ] {
-                        if tail.contains(marker) {
-                            eprintln!("SetupAPI marker: {marker}")
-                        }
-                    }
-                }
-            }
-            let _ = child.kill();
-            return Err(
-                "VDD creation timed out. Discard VM. No changes to publisher trust are permitted."
-                    .into(),
-            );
-        }
-        std::thread::sleep(std::time::Duration::from_millis(250));
-    };
-    match status.code() {
-        Some(0) => println!("Installer finished. Verify the adapter and SDR mode before testing."),
-        Some(3010) => return Err("Restart the VM before verification".into()),
-        _ => return Err(format!("Driver installation failed ({status})").into()),
+    if install_driver(&dir.join("MttVDD.inf"))? {
+        return Err("Restart the VM before verification".into());
     }
+    println!("Installer finished. Verify the adapter and SDR mode before testing.");
     Ok(())
 }
 
@@ -172,6 +244,14 @@ fn main() -> Result<()> {
 fn main() {
     eprintln!("Windows x64 disposable VM required");
     std::process::exit(1);
+}
+
+#[cfg(test)]
+fn utf16le(text: &str) -> Vec<u8> {
+    [0xff, 0xfe]
+        .into_iter()
+        .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect()
 }
 
 #[test]
@@ -195,4 +275,18 @@ fn rejects_unpinned_input() {
             .to_string()
             .contains("SHA-256")
     );
+}
+
+#[test]
+fn accepts_only_the_selected_inf_version() {
+    let selected = utf16le("[Version]\r\nDriverVer = 12/03/2026,26.12.3.103\r\n");
+    assert!(check_inf_version(&selected).is_ok());
+    assert!(check_inf_version(&utf16le("DriverVer=12/03/2026,26.12.2.100")).is_err());
+    assert!(
+        check_inf_version(&utf16le(
+            "DriverVer=12/03/2026,26.12.3.103\nDriverVer=12/03/2026,26.12.3.103"
+        ))
+        .is_err()
+    );
+    assert!(check_inf_version(b"[Version]").is_err());
 }
