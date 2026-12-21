@@ -80,7 +80,7 @@ Name: "{autodesktop}\DeckDisplay"; Filename: "{app}\DeckDisplay.exe"; Tasks: des
 [Run]
 Filename: "{app}\DeckDisplay.exe"; Parameters: "--install-virtual-display --log-file ""{app}\virtual-display.log"""; \
     StatusMsg: "{cm:InstallingVirtualDisplay}"; Flags: runhidden waituntilterminated; Tasks: virtualdisplay
-Filename: "{app}\DeckDisplay.exe"; Description: "{cm:StartProgram}"; Flags: nowait postinstall skipifsilent runasoriginaluser
+Filename: "{app}\DeckDisplay.exe"; Description: "{cm:StartProgram}"; Flags: nowait postinstall skipifsilent runasoriginaluser unchecked
 
 [UninstallRun]
 ; Takes the virtual display away again - but only if this program installed it.
