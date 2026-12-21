@@ -74,6 +74,11 @@ jobs:
         run: rustup default stable
       - name: Rust capture unit tests
         run: cargo test --manifest-path host/native/Cargo.toml --release --locked --bin deckdisplay-video
+      - name: Rust host reconnection tests
+        shell: pwsh
+        run: |
+          $env:CMAKE_POLICY_VERSION_MINIMUM = "3.5"
+          cargo test --manifest-path rust/Cargo.toml --release --locked --bin DeckDisplay
       - name: Build DeckDisplay.exe and the installer
         run: python host/build_windows.py --installer
       - name: Rust host and receiver over loopback

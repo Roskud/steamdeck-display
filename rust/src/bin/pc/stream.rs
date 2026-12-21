@@ -1,5 +1,8 @@
 use super::*;
-use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+use std::{
+    sync::mpsc::{RecvTimeoutError, sync_channel},
+    time::Instant,
+};
 use windows_sys::Win32::System::Power::*;
 struct Awake;
 impl Drop for Awake {
@@ -60,33 +63,163 @@ pub fn selftest() -> Result<()> {
     log("RESULT PASS");
     Ok(())
 }
-pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Result<()> {
-    let mut connection = Link(TcpStream::connect_timeout(
-        &address,
-        Duration::from_secs(3),
-    )?);
-    let s = &mut connection.0;
-    s.set_nodelay(true)?;
-    s.set_read_timeout(Some(Duration::from_secs(8)))?;
-    s.set_write_timeout(Some(Duration::from_secs(2)))?;
-    send(
-        s,
-        1,
-        0,
-        format!(
-            "proto=1\nrole=host\nname={}\nversion={VERSION}\n",
-            text(&std::env::var("COMPUTERNAME").unwrap_or("PC".into()))
-        )
-        .as_bytes(),
-    )?;
-    let (kind, _, data) = recv(s)?;
-    let hello = String::from_utf8_lossy(&data);
-    if kind != 1 || val(&hello, "role") != "client" || val(&hello, "proto") != "1" {
-        return Err("incompatible Deck".into());
+const CANCEL_POLL: Duration = Duration::from_millis(200);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const HELLO_TIMEOUT: Duration = Duration::from_secs(8);
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(8);
+
+struct FirstFrame {
+    deadline: Instant,
+    sent: bool,
+}
+impl FirstFrame {
+    fn new(now: Instant) -> Self {
+        Self {
+            deadline: now + FIRST_FRAME_TIMEOUT,
+            sent: false,
+        }
     }
+
+    fn expired(&self, now: Instant) -> bool {
+        !self.sent && now >= self.deadline
+    }
+}
+
+pub(super) fn retry_bye(reason: &str) -> bool {
+    !matches!(reason, "user" | "protocol")
+}
+
+fn canceled() -> io::Error {
+    io::Error::other("connection canceled")
+}
+
+fn timeout(what: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::TimedOut, what)
+}
+
+fn soft_timeout(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+    )
+}
+
+fn connect_until(addr: SocketAddr, state: &Signals) -> io::Result<TcpStream> {
+    if state.done.load(Ordering::Acquire) {
+        return Err(canceled());
+    }
+    // A single attempt preserves the 3 s TCP deadline on routes with slow SYN delivery.
+    TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+}
+
+fn read_until(
+    stream: &mut TcpStream,
+    mut buffer: &mut [u8],
+    state: &Signals,
+    deadline: Instant,
+) -> io::Result<()> {
+    while !buffer.is_empty() {
+        if state.done.load(Ordering::Acquire) {
+            return Err(canceled());
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(timeout("Deck greeting timed out"));
+        }
+        stream.set_read_timeout(Some(remaining.min(CANCEL_POLL)))?;
+        match stream.read(buffer) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => buffer = &mut buffer[n..],
+            Err(e) if soft_timeout(&e) || e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn read_greeting(s: &mut TcpStream, state: &Signals) -> io::Result<(u8, Vec<u8>)> {
+    let deadline = Instant::now() + HELLO_TIMEOUT;
+    let mut header = [0; DD_HEADER_SIZE];
+    read_until(s, &mut header, state, deadline)?;
+    let len = le32(&header) as usize;
+    if !matches!(header[4], DD_MSG_HELLO | DD_MSG_BYE) || len > 8388608 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid Deck greeting",
+        ));
+    }
+    let mut body = vec![0; len];
+    read_until(s, &mut body, state, deadline)?;
+    Ok((header[4], body))
+}
+
+fn transport<T>(state: &Signals, result: io::Result<T>) -> io::Result<T> {
+    if let Err(e) = &result {
+        if !state.done.load(Ordering::Acquire) && e.kind() != io::ErrorKind::InvalidData {
+            state.retryable.store(true, Ordering::Release);
+        }
+    }
+    result
+}
+
+struct InputReader {
+    socket: TcpStream,
+    worker: Option<thread::JoinHandle<()>>,
+    state: Arc<Signals>,
+}
+impl Drop for InputReader {
+    fn drop(&mut self) {
+        self.state.done.store(true, Ordering::Release);
+        let _ = self.socket.shutdown(Shutdown::Both);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Result<()> {
+    let mut connection = match transport(&state, connect_until(address, &state)) {
+        Ok(stream) => Link(stream),
+        Err(_) if state.done.load(Ordering::Acquire) => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
     if state.done.load(Ordering::Acquire) {
         return Ok(());
     }
+    let s = &mut connection.0;
+    s.set_nodelay(true)?;
+    s.set_write_timeout(Some(Duration::from_secs(2)))?;
+    transport(
+        &state,
+        send(
+            s,
+            1,
+            0,
+            format!(
+                "proto=1\nrole=host\nname={}\nversion={VERSION}\n",
+                text(&std::env::var("COMPUTERNAME").unwrap_or("PC".into()))
+            )
+            .as_bytes(),
+        ),
+    )?;
+    let (kind, data) = match transport(&state, read_greeting(s, &state)) {
+        Ok(v) => v,
+        Err(_) if state.done.load(Ordering::Acquire) => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    if state.done.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let hello = String::from_utf8_lossy(&data);
+    if kind == DD_MSG_BYE {
+        let reason = hello.trim();
+        state.retryable.store(retry_bye(reason), Ordering::Release);
+        return Err(format!("Deck declined the connection: {reason:?}").into());
+    }
+    if val(&hello, "role") != "client" || val(&hello, "proto") != "1" {
+        return Err("incompatible Deck".into());
+    }
+    s.set_read_timeout(Some(Duration::from_secs(8)))?;
     let pattern = flag("--test-pattern");
     if pattern && !address.ip().is_loopback() {
         return Err("only loopback".into());
@@ -134,9 +267,16 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
         settings["allow_input"] = false.into();
     }
     let reader = s.try_clone()?;
+    let mut input_reader = InputReader {
+        socket: s.try_clone()?,
+        worker: None,
+        state: state.clone(),
+    };
     let signals = state.clone();
     let target = d.clone();
-    thread::spawn(move || input::Input::run(reader, target, settings, signals));
+    input_reader.worker = Some(thread::spawn(move || {
+        input::Input::run(reader, target, settings, signals)
+    }));
     let _awake = Awake;
     if !pattern
         && unsafe {
@@ -182,6 +322,7 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
                 )
                 .spawn()?,
         );
+        let mut first_frame = FirstFrame::new(Instant::now());
         let mut meter = meter::Meter::start(&worker.0);
         let mut stdout = worker.0.stdout.take().unwrap();
         let (tx, rx) = sync_channel(1);
@@ -198,13 +339,24 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
             {
                 break 'restart;
             }
+            if first_frame.expired(Instant::now()) {
+                state.no_retry.store(true, Ordering::Release);
+                log("Stopping capture: no first video frame from WGC within 8 s");
+                return Err("capture did not send its first video frame; automatic reconnect stopped".into());
+            }
             if let Some(proc) = display.as_mut() {
                 if proc.0.try_wait()?.is_some() {
+                    state.no_retry.store(true, Ordering::Release);
                     log("Stopping capture after display helper loss");
                     break 'restart;
                 }
             }
-            if state.idr.swap(false, Ordering::AcqRel) && us() - restarted >= 1500000 {
+            // A new helper will start with an IDR. Repeated IDR requests
+            // must not keep restarting a worker that has never sent a frame.
+            if state.idr.swap(false, Ordering::AcqRel)
+                && first_frame.sent
+                && us() - restarted >= 1500000
+            {
                 restarted = us();
                 continue 'restart;
             }
@@ -218,12 +370,15 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
                 buf.extend(rtt.to_le_bytes());
                 buf.extend(ping.to_le_bytes());
                 buf.extend([0; 8]);
-                send(s, DD_MSG_PING, 0, &buf)?;
+                transport(&state, send(s, DD_MSG_PING, 0, &buf))?;
             }
             let (kind, ts, mut p) = match rx.recv_timeout(Duration::from_millis(40)) {
                 Ok(p) => p,
                 Err(RecvTimeoutError::Timeout) => continue,
-                Err(_) => return Err("WGC encoder stopped".into()),
+                Err(_) => {
+                    state.no_retry.store(true, Ordering::Release);
+                    return Err("WGC encoder stopped".into());
+                }
             };
             if kind == 0 {
                 let name = b"Windows H.264";
@@ -236,7 +391,7 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
                 cfg.extend((name.len() as u16).to_le_bytes());
                 cfg.extend(p);
                 cfg.extend(name);
-                send(s, DD_MSG_VIDEO_CONFIG, 0, &cfg)?;
+                transport(&state, send(s, DD_MSG_VIDEO_CONFIG, 0, &cfg))?;
             } else {
                 let t = us();
                 let len = (p.len() - 8) as u32;
@@ -246,9 +401,10 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
                 p[8..12].copy_from_slice(&index.to_le_bytes());
                 p[12..16].copy_from_slice(&ts.to_le_bytes());
                 p[16..24].copy_from_slice(&t.to_le_bytes());
-                s.write_all(&p)?;
+                transport(&state, s.write_all(&p))?;
                 meter.peak = meter.peak.max(us() - t);
                 index = index.wrapping_add(1);
+                first_frame.sent = true;
                 state.live.store(true, Ordering::Release);
             }
         }
@@ -256,4 +412,112 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
     log(&format!("Stopping capture after {index} frames"));
     let _ = send(s, 7, 0, b"disconnect");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{net::TcpListener, sync::mpsc::channel};
+
+    #[test]
+    fn first_frame_deadline_does_not_limit_a_healthy_idle_capture() {
+        let started = Instant::now();
+        let mut first = FirstFrame::new(started);
+        assert!(!first.expired(started + FIRST_FRAME_TIMEOUT - Duration::from_millis(1)));
+        assert!(first.expired(started + FIRST_FRAME_TIMEOUT));
+        first.sent = true;
+        assert!(!first.expired(started + Duration::from_secs(600)));
+        // A newly spawned capture worker must send its own first frame.
+        let restarted = started + Duration::from_secs(10);
+        let next = FirstFrame::new(restarted);
+        assert!(next.expired(restarted + FIRST_FRAME_TIMEOUT));
+    }
+
+    #[test]
+    fn stop_interrupts_partial_hello_without_starting_capture() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = Arc::new(Signals::default());
+        let client_state = state.clone();
+        let (tx, rx) = channel();
+        let worker = thread::spawn(move || {
+            let _ = tx.send(start(addr, json!({}), client_state));
+        });
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        assert_eq!(recv(&mut peer).unwrap().0, DD_MSG_HELLO);
+        peer.write_all(&[10, 0, 0]).unwrap();
+        state.done.store(true, Ordering::Release);
+        let stopped = rx.recv_timeout(Duration::from_secs(1));
+        drop(peer);
+        worker.join().unwrap();
+        assert!(stopped.expect("Stop waited on incomplete HELLO").is_ok());
+        assert!(!state.live.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn fragmented_busy_greeting_survives_read_timeouts_and_retries() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = Arc::new(Signals::default());
+        let client_state = state.clone();
+        let worker = thread::spawn(move || start(addr, json!({}), client_state));
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        assert_eq!(recv(&mut peer).unwrap().0, DD_MSG_HELLO);
+        peer.write_all(&[4, 0, 0]).unwrap();
+        thread::sleep(CANCEL_POLL + Duration::from_millis(50));
+        peer.write_all(&[0, DD_MSG_BYE, 0, 0, 0, b'b', b'u'])
+            .unwrap();
+        thread::sleep(CANCEL_POLL + Duration::from_millis(50));
+        peer.write_all(b"sy").unwrap();
+        let message = worker.join().unwrap().unwrap_err().to_string();
+        assert!(message.contains("busy"));
+        assert!(state.retryable.load(Ordering::Acquire));
+        assert!(!state.live.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn protocol_bye_does_not_retry() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = Arc::new(Signals::default());
+        let client_state = state.clone();
+        let worker = thread::spawn(move || start(addr, json!({}), client_state));
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        assert_eq!(recv(&mut peer).unwrap().0, DD_MSG_HELLO);
+        send(&mut peer, DD_MSG_BYE, 0, b"protocol").unwrap();
+        assert!(worker.join().unwrap().is_err());
+        assert!(!state.retryable.load(Ordering::Acquire));
+        assert!(!state.live.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn eof_retries_but_explicit_deck_disconnect_does_not() {
+        for explicit in [false, true] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let peer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let (socket, _) = listener.accept().unwrap();
+            let state = Arc::new(Signals::default());
+            let client_state = state.clone();
+            let worker = thread::spawn(move || {
+                input::Input::run(
+                    socket,
+                    win::Screen::default(),
+                    json!({"touch_mode": "off", "allow_input": false}),
+                    client_state,
+                );
+            });
+            let mut peer = peer;
+            if explicit {
+                send(&mut peer, DD_MSG_BYE, 0, b"user").unwrap();
+            }
+            drop(peer);
+            worker.join().unwrap();
+            assert!(state.done.load(Ordering::Acquire));
+            assert_eq!(state.no_retry.load(Ordering::Acquire), explicit);
+            assert!(!state.live.load(Ordering::Acquire));
+        }
+    }
 }

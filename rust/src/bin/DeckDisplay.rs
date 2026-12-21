@@ -54,6 +54,8 @@ mod win;
 struct Signals {
     live: AtomicBool,
     done: AtomicBool,
+    retryable: AtomicBool,
+    no_retry: AtomicBool,
     idr: AtomicBool,
     rtt: std::sync::atomic::AtomicU32,
 }

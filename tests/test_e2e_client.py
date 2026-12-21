@@ -142,8 +142,11 @@ def test_test_pattern_is_shown_with_correct_colours_and_touch_comes_back(client_
 
     # the client's synthetic drag (25%,25%) -> (50%,50%) arrives as host pixel coordinates
     touches = [a for a in actions if a[0] == "touch"]
-    assert touches == [["touch", "down", 0, 320, 200], ["touch", "move", 0, 512, 320],
-                       ["touch", "move", 0, 640, 400], ["touch", "up", 0, 640, 400]]
+    down, intermediate = ["touch", "down", 0, 320, 200], ["touch", "move", 0, 512, 320]
+    final, up = ["touch", "move", 0, 640, 400], ["touch", "up", 0, 640, 400]
+    # The asynchronous writer may coalesce the two consecutive moves, but it
+    # must preserve the final position and both edges of the drag in order.
+    assert touches in ([down, intermediate, final, up], [down, final, up]), touches
 
 
 def test_real_x11_screen_is_captured_and_mouse_and_keys_come_back(client_screen, tmp_path):
@@ -314,3 +317,80 @@ def test_native_media_foundation_frames_reach_deck(client_screen, tmp_path):
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+def test_busy_reply_preserves_the_active_stream_and_allows_reconnect(client_screen, tmp_path):
+    """A competing protocol-v1 host must not displace a healthy stream or wait for its timeout."""
+    import socket
+    from pathlib import Path
+    from deckdisplay_host import protocol as P
+    from deckdisplay_host.native_video import NativeReader
+
+    stream = Path(__file__).with_name("native-red.ddvideo").read_bytes()
+    cfg, first_frame, *_ = NativeReader().feed(stream)
+    assert first_frame.keyframe
+    config = P.pack_video_config(320, 200, 30, 2000, cfg.extradata, "Media Foundation")
+    log_path = tmp_path / "client.log"
+
+    def connect():
+        return socket.create_connection(("127.0.0.1", PORT), timeout=5)
+
+    def greet(sock, name):
+        sock.sendall(P.pack_message(P.MSG_HELLO, P.pack_kv({
+            "proto": P.PROTO_VERSION, "role": "host", "name": name,
+        })))
+
+    def expect(sock, reader, kind, timeout=4):
+        deadline = time.monotonic() + timeout
+        while (remaining := deadline - time.monotonic()) > 0:
+            sock.settimeout(remaining)
+            try:
+                data = sock.recv(4096)
+            except socket.timeout:
+                break
+            assert data, f"client closed before message {kind}: {log_path.read_text()}"
+            for actual, _, payload in reader.feed(data):
+                if actual == kind:
+                    return payload
+                assert actual != P.MSG_BYE, f"unexpected BYE: {payload!r}"
+        pytest.fail(f"client did not send message {kind} in {timeout}s: {log_path.read_text()}")
+
+    def video_and_ping(sock, reader, seq):
+        sock.sendall(P.pack_video_frame(seq, seq * 33, 1, first_frame.data, True)
+                     + P.pack_ping(seq, 0, seq, 0))
+        assert P.PONG.unpack(expect(sock, reader, P.MSG_PONG))[:3] == (seq, 0, seq)
+
+    proc = start_client(client_screen.display, tmp_path, "--local-test")
+    try:
+        with connect() as active:
+            greet(active, "First host")
+            active_reader = P.MessageReader()
+            assert P.parse_kv(expect(active, active_reader, P.MSG_HELLO))["role"] == "client"
+            active.sendall(config)
+            video_and_ping(active, active_reader, seq=1)
+
+            with connect() as competing:
+                greet(competing, "Competing host")
+                # A healthy and recently active session stays in control; do not allow
+                # this greeting to wait for the established session's idle timeout.
+                assert expect(competing, P.MessageReader(), P.MSG_BYE, timeout=1.5) == b"busy"
+
+            video_and_ping(active, active_reader, seq=2)
+            active.shutdown(socket.SHUT_WR)
+            active.settimeout(4)
+            while active.recv(4096):
+                pass
+
+        with connect() as replacement:
+            greet(replacement, "Replacement host")
+            replacement_reader = P.MessageReader()
+            assert P.parse_kv(expect(replacement, replacement_reader, P.MSG_HELLO))["role"] == "client"
+            replacement.sendall(config)
+            video_and_ping(replacement, replacement_reader, seq=3)
+
+        log = log_path.read_text()
+        assert "picture from First host" in log and "picture from Replacement host" in log, log
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=5)

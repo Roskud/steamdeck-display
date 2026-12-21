@@ -105,7 +105,13 @@ impl Input {
                     us().saturating_sub(le64(&bytes[8..])).min(10000000) as u32,
                     Ordering::Relaxed,
                 ),
-                7 => break,
+                DD_MSG_BYE => {
+                    let reason = String::from_utf8_lossy(&bytes);
+                    if !stream::retry_bye(reason.trim()) {
+                        state.no_retry.store(true, Ordering::Release);
+                    }
+                    break;
+                }
                 10 => state.idr.store(true, Ordering::Release),
                 8 if bytes.len() <= 12 * 256 => {
                     for p in bytes.chunks_exact(12) {
@@ -169,7 +175,9 @@ impl Input {
                 _ => {}
             }
         }
-        state.done.store(true, Ordering::Release);
+        if !state.done.swap(true, Ordering::AcqRel) {
+            state.retryable.store(true, Ordering::Release);
+        }
     }
 }
 impl Drop for Input {

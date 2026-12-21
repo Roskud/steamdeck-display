@@ -52,10 +52,53 @@ fn discover(settings: &Value) -> Result<Option<SocketAddr>> {
     Ok(found)
 }
 enum Msg {
-    Found(Option<SocketAddr>),
+    Found(u64, Option<SocketAddr>),
     End(Result<()>),
     Update(Result<Option<(PathBuf, String)>>),
 }
+const DISCOVER_INTERVAL_US: u64 = 1_800_000;
+
+fn retry_delay_us(attempt: u32) -> u64 {
+    DISCOVER_INTERVAL_US << attempt.min(3)
+}
+
+#[derive(Default)]
+struct Intent {
+    generation: u64,
+    blocked: bool,
+    retries: u32,
+}
+impl Intent {
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+    fn allow(&mut self) {
+        self.invalidate();
+        self.blocked = false;
+        self.retries = 0;
+    }
+    fn stop(&mut self) {
+        self.invalidate();
+        self.blocked = true;
+        self.retries = 0;
+    }
+    fn accepts(&self, discovery: u64) -> bool {
+        !self.blocked && self.generation == discovery
+    }
+    fn end(&mut self, retryable: bool, no_retry: bool, had_frames: bool) -> u64 {
+        if self.blocked || no_retry || !retryable {
+            self.stop();
+            return 0;
+        }
+        if had_frames {
+            self.retries = 0;
+        }
+        let delay = retry_delay_us(self.retries);
+        self.retries = self.retries.saturating_add(1);
+        delay
+    }
+}
+
 fn update(tx: Sender<Msg>) {
     thread::spawn(move || {
         let _ = tx.send(Msg::Update(ota::check()));
@@ -95,7 +138,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
     let mut next = 0;
     let mut device = None;
     let mut active: Option<Arc<Signals>> = None;
-    let mut blocked = false;
+    let mut intent = Intent::default();
     let mut failed = false;
     let mut editing = false;
     let mut advanced = flag("--settings");
@@ -136,8 +179,9 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 busy = true;
                 let tx = tx.clone();
                 let opts = cfg.clone();
+                let generation = intent.generation;
                 thread::spawn(move || {
-                    let _ = tx.send(Msg::Found(discover(&opts).unwrap_or(None)));
+                    let _ = tx.send(Msg::Found(generation, discover(&opts).unwrap_or(None)));
                 });
             }
             if now >= next_check && updater != 1 && ready.is_none() {
@@ -148,14 +192,23 @@ pub fn run(mut cfg: Value) -> Result<()> {
             }
         }
         let mut connect = None;
+        let main_was_active = active.is_some();
         for msg in rx.try_iter() {
             dirty = true;
             match msg {
-                Msg::Found(addr) => {
-                    device = addr;
+                Msg::Found(generation, addr) => {
                     busy = false;
-                    next = now + 1800000;
-                    if auto && !blocked && active.is_none() && addr.is_some() && !editing && !close
+                    if generation != intent.generation {
+                        continue;
+                    }
+                    device = addr;
+                    next = now + DISCOVER_INTERVAL_US;
+                    if auto
+                        && intent.accepts(generation)
+                        && active.is_none()
+                        && addr.is_some()
+                        && !editing
+                        && !close
                     {
                         let trusted = addr.is_some_and(|a| {
                             link(a.ip()) == "usb"
@@ -168,13 +221,18 @@ pub fn run(mut cfg: Value) -> Result<()> {
                     }
                 }
                 Msg::End(result) => {
-                    active = None;
-                    blocked = true;
-                    failed = result.is_err();
+                    let state = active.take().expect("only an active stream can end");
+                    failed = !intent.blocked && result.is_err();
                     if let Err(e) = result {
                         log(&format!("session: {e}"))
                     }
-                    next = 0;
+                    device = None;
+                    next = now
+                        + intent.end(
+                            state.retryable.load(Ordering::Acquire),
+                            state.no_retry.load(Ordering::Acquire),
+                            state.live.load(Ordering::Acquire),
+                        );
                 }
                 Msg::Update(result) => match result {
                     Ok(Some(data)) => {
@@ -269,20 +327,30 @@ pub fn run(mut cfg: Value) -> Result<()> {
                             }
                         }
                     } else if at(main) {
-                        if let Some(s) = &active {
-                            s.done.store(true, Ordering::Release)
+                        if main_was_active || active.is_some() {
+                            intent.stop();
+                            connect = None;
+                            if let Some(s) = &active {
+                                s.done.store(true, Ordering::Release);
+                            }
                         } else {
+                            intent.allow();
                             connect = device.or_else(|| address(&ip));
                             if connect.is_none() {
                                 next = 0;
-                                blocked = false;
                                 failed = false;
                             }
                         }
                     } else if at(toggle) {
                         auto = !auto;
                         cfg["auto_connect"] = auto.into();
-                        blocked = false;
+                        connect = None;
+                        if auto {
+                            intent.allow();
+                            next = 0;
+                        } else {
+                            intent.stop();
+                        }
                         save(&cfg)?
                     } else if active.is_none() {
                         if at(mode) || at(copy) {
@@ -292,6 +360,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                         }
                         if at(edit) {
                             editing = true;
+                            connect = None;
                             video.text_input().start()
                         }
                     }
@@ -303,7 +372,8 @@ pub fn run(mut cfg: Value) -> Result<()> {
             editing = false;
             cfg["manual_address"] = ip.clone().into();
             device = None;
-            blocked = false;
+            connect = None;
+            intent.invalidate();
             next = 0;
             video.text_input().stop();
             save(&cfg)?;
@@ -315,7 +385,8 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 break;
             }
         }
-        if let Some(addr) = connect.filter(|_| active.is_none() && !close) {
+        if let Some(addr) = connect.filter(|_| active.is_none() && !editing && !close) {
+            intent.invalidate();
             failed = false;
             cfg["last_address"] = addr.to_string().into();
             cfg["virtual_display"] = extend.into();
@@ -570,4 +641,43 @@ pub fn run(mut cfg: Value) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transient_loss_retries_with_capped_backoff() {
+        let mut intent = Intent::default();
+        for attempt in 0..10 {
+            assert_eq!(intent.end(true, false, false), retry_delay_us(attempt));
+            assert!(intent.accepts(intent.generation));
+        }
+        assert_eq!(intent.end(true, false, true), retry_delay_us(0));
+    }
+
+    #[test]
+    fn manual_stop_and_terminal_failure_do_not_restart() {
+        for end in [(true, false), (true, true), (false, false)] {
+            let mut intent = Intent::default();
+            if end == (true, false) {
+                intent.stop();
+            }
+            assert_eq!(intent.end(end.0, end.1, true), 0);
+            assert!(!intent.accepts(intent.generation));
+            intent.allow();
+            assert!(intent.accepts(intent.generation));
+        }
+    }
+
+    #[test]
+    fn newer_intent_rejects_an_in_flight_discovery() {
+        let mut intent = Intent::default();
+        let stale = intent.generation;
+        intent.stop();
+        intent.allow();
+        assert!(!intent.accepts(stale));
+        assert!(intent.accepts(intent.generation));
+    }
 }

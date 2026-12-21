@@ -9,8 +9,12 @@ use sdl2::{
 };
 use std::{
     io,
-    net::{TcpListener, TcpStream, UdpSocket},
-    sync::{Arc, Mutex},
+    net::{Shutdown, TcpListener, TcpStream, UdpSocket},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{SyncSender, sync_channel},
+    },
     thread,
     time::Duration,
 };
@@ -151,6 +155,61 @@ fn session(mut stream: TcpStream, shared: &Shared, info: &str) -> io::Result<()>
         }
     }
 }
+fn reject_busy(mut stream: TcpStream) {
+    use io::Read;
+    use std::time::Instant;
+
+    let budget = Duration::from_millis(150);
+    let deadline = Instant::now() + budget;
+    if stream.set_write_timeout(Some(budget)).is_err()
+        || send(&mut stream, DD_MSG_BYE, 0, b"busy").is_err()
+    {
+        return;
+    }
+    let _ = stream.shutdown(Shutdown::Write);
+
+    // Hosts send HELLO immediately. Closing with unread bytes can reset
+    // TCP before the host observes our BYE. Drain ordinary greeting bytes
+    // with an aggregate time and byte bound, on the reject worker only.
+    let mut buffer = [0; 1024];
+    let mut remaining = 4096;
+    while remaining > 0 {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
+            break;
+        }
+        let count = buffer.len().min(remaining);
+        match stream.read(&mut buffer[..count]) {
+            Ok(0) => break,
+            Ok(n) => remaining -= n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+}
+
+fn dispatch_incoming(
+    stream: TcpStream,
+    busy: &AtomicBool,
+    sessions: &SyncSender<TcpStream>,
+    rejects: &SyncSender<TcpStream>,
+) -> bool {
+    if busy
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        // A single rejection worker plus a small bounded queue keeps the
+        // acceptor responsive and avoids a new thread for every busy reply.
+        let _ = rejects.try_send(stream);
+        return true;
+    }
+    if sessions.try_send(stream).is_err() {
+        busy.store(false, Ordering::Release);
+        return false;
+    }
+    true
+}
+
 fn listen(a: Shared, refresh: i32) -> io::Result<()> {
     let port = arg("--port").and_then(|x| x.parse().ok()).unwrap_or(PORT);
     let listener = TcpListener::bind((
@@ -170,15 +229,16 @@ fn listen(a: Shared, refresh: i32) -> io::Result<()> {
         "name={name}\nversion={VERSION}\ninstance={:x}\nmodel=Steam Deck\nwidth=1280\nheight=800\nrefresh={refresh}\n",
         std::process::id()
     );
+    let busy = Arc::new(AtomicBool::new(false));
     if !flag("--no-discovery") {
         let sock = UdpSocket::bind(("0.0.0.0", port))?;
-        let b = a.clone();
+        let busy = busy.clone();
         let info = info.clone();
         thread::spawn(move || {
             let mut buf = [0; 512];
             while let Ok((n, peer)) = sock.recv_from(&mut buf) {
                 if buf[..n].starts_with(DD_DISCOVERY_PROBE.as_bytes()) {
-                    let state = if b.lock().unwrap().tx.is_some() {
+                    let state = if busy.load(Ordering::Acquire) {
                         "busy"
                     } else {
                         "idle"
@@ -191,21 +251,47 @@ fn listen(a: Shared, refresh: i32) -> io::Result<()> {
             }
         });
     }
-    thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            if let Ok(peer) = stream.peer_addr() {
-                eprintln!("incoming connection from {}", peer.ip())
+    // One session worker for the lifetime of the listener; a pending HELLO
+    // also reserves the slot. Competing connections never accumulate.
+    let (sessions, incoming) = sync_channel::<TcpStream>(1);
+    let (rejects, rejected) = sync_channel::<TcpStream>(4);
+    thread::Builder::new()
+        .name("deck-busy-reply".into())
+        .spawn(move || {
+            for stream in rejected {
+                reject_busy(stream);
             }
-            if let Err(e) = session(stream, &a, &info) {
-                eprintln!("session ended: {e}")
+        })?;
+    let active = busy.clone();
+    thread::Builder::new()
+        .name("deck-session".into())
+        .spawn(move || {
+            for stream in incoming {
+                if let Ok(peer) = stream.peer_addr() {
+                    eprintln!("incoming connection from {}", peer.ip())
+                }
+                if let Err(e) = session(stream, &a, &info) {
+                    eprintln!("session ended: {e}")
+                }
+                {
+                    let mut s = a.lock().unwrap();
+                    s.frame = None;
+                    s.tx = None;
+                    s.input_ready = false;
+                    s.retry = tx::IdrRetry::default();
+                }
+                active.store(false, Ordering::Release);
             }
-            let mut s = a.lock().unwrap();
-            s.frame = None;
-            s.tx = None;
-            s.input_ready = false;
-            s.retry = tx::IdrRetry::default();
-        }
-    });
+        })?;
+    thread::Builder::new()
+        .name("deck-listener".into())
+        .spawn(move || {
+            for stream in listener.incoming().flatten() {
+                if !dispatch_incoming(stream, &busy, &sessions, &rejects) {
+                    break;
+                }
+            }
+        })?;
     Ok(())
 }
 fn input(a: &Shared, k: u8, id: u8, state: bool, x: i32, y: i32) {
@@ -634,6 +720,57 @@ fn hit(x: i32, y: i32) -> Option<usize> {
 #[cfg(test)]
 mod input_transport_tests {
     use super::*;
+
+    #[test]
+    fn listener_rejects_competing_host_without_replacing_active_session() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let busy = AtomicBool::new(false);
+        let (sessions, incoming) = sync_channel::<TcpStream>(1);
+        let (rejects, rejected) = sync_channel::<TcpStream>(4);
+        let worker = thread::spawn(move || {
+            for stream in rejected {
+                reject_busy(stream);
+            }
+        });
+        let first = TcpStream::connect(address).unwrap();
+        let (accepted, peer) = listener.accept().unwrap();
+        assert_eq!(peer, first.local_addr().unwrap());
+        assert!(dispatch_incoming(accepted, &busy, &sessions, &rejects));
+        let active = incoming.try_recv().unwrap();
+        for _ in 0..50 {
+            let mut competing = TcpStream::connect(address).unwrap();
+            competing
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            send(
+                &mut competing,
+                DD_MSG_HELLO,
+                0,
+                b"proto=1\nrole=host\nname=competing host\n",
+            )
+            .unwrap();
+            let (accepted, _) = listener.accept().unwrap();
+            assert!(dispatch_incoming(accepted, &busy, &sessions, &rejects));
+            assert_eq!(
+                recv(&mut competing).unwrap(),
+                (DD_MSG_BYE, 0, b"busy".to_vec())
+            );
+            assert!(incoming.try_recv().is_err());
+            assert_eq!(active.peer_addr().unwrap(), first.local_addr().unwrap());
+        }
+        drop(active);
+        busy.store(false, Ordering::Release);
+        let replacement = TcpStream::connect(address).unwrap();
+        let (accepted, _) = listener.accept().unwrap();
+        assert!(dispatch_incoming(accepted, &busy, &sessions, &rejects));
+        assert_eq!(
+            incoming.try_recv().unwrap().peer_addr().unwrap(),
+            replacement.local_addr().unwrap()
+        );
+        drop(rejects);
+        worker.join().unwrap();
+    }
 
     #[test]
     fn loopback_does_not_send_unconfigured_input_and_drains_controls_before_bye() {
