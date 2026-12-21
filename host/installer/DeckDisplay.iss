@@ -54,8 +54,8 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [CustomMessages]
-en.VirtualDisplay=Install the virtual display (Parsec driver), so that the Steam Deck is a separate second screen
-ru.VirtualDisplay=Установить виртуальный дисплей (драйвер Parsec), чтобы Steam Deck стал отдельным вторым экраном
+en.VirtualDisplay=Rollback only — install Parsec (requires DECKDISPLAY_DRIVER=parsec to use)
+ru.VirtualDisplay=Только для отката — установить Parsec (для запуска нужен DECKDISPLAY_DRIVER=parsec)
 en.DesktopIcon=Create a shortcut on the desktop
 ru.DesktopIcon=Создать ярлык на рабочем столе
 en.InstallingVirtualDisplay=Installing the Parsec virtual display driver...
@@ -64,7 +64,7 @@ en.StartProgram=Start DeckDisplay
 ru.StartProgram=Запустить DeckDisplay
 
 [Tasks]
-Name: "virtualdisplay"; Description: "{cm:VirtualDisplay}"; Flags: unchecked checkedonce
+Name: "parsecrollback"; Description: "{cm:VirtualDisplay}"; Flags: unchecked checkedonce
 Name: "desktopicon"; Description: "{cm:DesktopIcon}"
 
 [InstallDelete]
@@ -78,8 +78,8 @@ Name: "{autoprograms}\DeckDisplay"; Filename: "{app}\DeckDisplay.exe"
 Name: "{autodesktop}\DeckDisplay"; Filename: "{app}\DeckDisplay.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\DeckDisplay.exe"; Parameters: "--install-virtual-display --log-file ""{app}\virtual-display.log"""; \
-    StatusMsg: "{cm:InstallingVirtualDisplay}"; Flags: runhidden waituntilterminated; Tasks: virtualdisplay
+Filename: "{app}\DeckDisplay.exe"; Parameters: "--install-virtual-display --parsec-rollback --log-file ""{app}\virtual-display.log"""; \
+    StatusMsg: "{cm:InstallingVirtualDisplay}"; Flags: runhidden waituntilterminated; Tasks: parsecrollback
 Filename: "{app}\DeckDisplay.exe"; Description: "{cm:StartProgram}"; Flags: nowait postinstall skipifsilent runasoriginaluser unchecked
 
 [UninstallRun]

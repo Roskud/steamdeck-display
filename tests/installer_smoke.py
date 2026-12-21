@@ -3,11 +3,9 @@
     python tests/installer_smoke.py host/dist/DeckDisplay-Setup-x64.exe
 
 On hosted Windows, the fresh default installs the app without a virtual driver,
-then uninstalls cleanly. The previous release then goes in, with the virtual
-display driver it used (MttVDD). This installer goes in over it with the virtual
-display task explicitly selected: the old driver must be gone and Parsec's virtual display driver installed - and
-still no extra monitor, because the virtual screen exists only while a Steam Deck is
-connected. The installed program then streams to a client: the virtual screen appears in
+then uninstalls cleanly. For rollback testing install 3.0.0 without a driver,
+then opt into Parsec explicitly and exercise its original lifecycle.
+The installed program then streams to a client: the virtual screen appears in
 the Deck's 1280x800 at 60 Hz, and when the program is killed outright, the driver takes the
 screen away by itself. Then the program runs the way a person runs it - window, tray icon,
 search - and streams the virtual screen for a few minutes while the picture on it keeps
@@ -37,8 +35,8 @@ from fake_client import FakeClient  # noqa: E402
 APP_ID = "{6B1F3C52-7B0A-4E0B-9D5C-DECCD15B1A20}_is1"
 UNINSTALL_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall" + "\\" + APP_ID
 SILENT = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"]
-VIRTUAL_DISPLAY_OPT_IN = "/MERGETASKS=virtualdisplay"
-PREVIOUS = "https://github.com/Roskud/steamdeck-display/releases/download/v2.1.3/DeckDisplay-Setup-x64.exe"
+VIRTUAL_DISPLAY_OPT_IN = "/MERGETASKS=parsecrollback"
+PREVIOUS = "https://github.com/Roskud/steamdeck-display/releases/download/v3.0.0/DeckDisplay-Setup-x64.exe"
 
 
 def check(condition, message):
@@ -267,7 +265,7 @@ def soak(exe, work):
     # The program is started first: the virtual screen exists only once it has found the client.
     client = FakeClient(width=1280, height=800, refresh=60).__enter__()
     with open(os.path.join(config, "settings.json"), "w", encoding="utf-8") as fh:
-        json.dump({"manual_address": "127.0.0.1:%d" % client.udp_port, "bitrate_mbps": 12, "fps": 30}, fh)
+        json.dump({"manual_address": "127.0.0.1:%d" % client.udp_port, "virtual_display": True, "bitrate_mbps": 12, "fps": 30}, fh)
     proc = subprocess.Popen([exe, "--lang", "en"], env=env)
     screen = wait_for(lambda: next(iter(virtual_screens()), None), 120)
     if screen is None:
@@ -690,9 +688,9 @@ def install_previous_release(work):
     path = os.path.join(work, "previous-setup.exe")
     with urllib.request.urlopen(PREVIOUS, timeout=300) as response, open(path, "wb") as out:
         out.write(response.read())
-    done = subprocess.run([path, *SILENT, "/LOG=" + os.path.join(work, "previous.log")], timeout=900)
+    done = subprocess.run([path, *SILENT, "/TASKS=desktopicon", "/LOG=" + os.path.join(work, "previous.log")], timeout=900)
     check(done.returncode == 0, "the previous release (%s) installs" % PREVIOUS.split("/")[-2])
-    check(vdisplay.driver_installed() and vdisplay.installed_by_us(), "with its virtual display driver (MttVDD)")
+    check(not vdisplay.driver_installed() and not parsecvdd.driver_installed(), "3.0.0 installed without drivers")
 
 
 def main():
@@ -716,6 +714,10 @@ def main():
 
         # ---- upgrade the previous release and opt into the new virtual display ----------------------
         install_previous_release(work)
+        os.environ["DECKDISPLAY_DRIVER"] = "parsec"
+        os.makedirs(os.environ["DECKDISPLAY_CONFIG_DIR"], exist_ok=True)
+        with open(os.path.join(os.environ["DECKDISPLAY_CONFIG_DIR"], "settings.json"), "w") as cfg:
+            json.dump({"virtual_display": True}, cfg)
         log = os.path.join(work, "setup.log")
         done = subprocess.run([setup, *SILENT, VIRTUAL_DISPLAY_OPT_IN, "/LOG=" + log], timeout=900)
         if done.returncode != 0:
