@@ -50,8 +50,11 @@ fn log(msg: &str) {
 mod input;
 #[path = "pc/win.rs"]
 mod win;
+#[path = "pc/progress.rs"]
+mod progress;
 #[derive(Default)]
 struct Signals {
+    progress: std::sync::Mutex<progress::Progress>,
     live: AtomicBool,
     done: AtomicBool,
     retryable: AtomicBool,

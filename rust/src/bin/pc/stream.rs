@@ -442,6 +442,7 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
         state.no_retry.store(true, Ordering::Release);
         return Err(ENCODER_STILL_RUNNING.into());
     }
+    state.progress.lock().unwrap().preparing();
     let before = if pattern { vec![] } else { win::screens() };
     let mut display = None;
     let d = if pattern {
@@ -511,6 +512,7 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
             return result;
         }
         state.live.store(false, Ordering::Release);
+        *state.progress.lock().unwrap() = progress::Progress::default();
         state.rtt.store(0, Ordering::Relaxed);
         driver.progress()?;
         let Some(mut next) = resume_socket(address, &state, deadline)? else {
@@ -638,6 +640,7 @@ fn run_link(
         if let Some(driver) = display.as_mut() {
             driver.progress()?;
         }
+        owner.progress.lock().unwrap().capturing(w, h, us());
         let mut worker = Encoder {
             child: Some(
                 hidden(helper())
@@ -712,7 +715,7 @@ fn run_link(
                 log(&format!(
                     "Stopping capture after display helper loss: {error}"
                 ));
-                break 'restart;
+                return Err(error);
             }
             // A new helper will start with an IDR. Repeated IDR requests
             // must not keep restarting a worker that has never sent a frame.
@@ -774,7 +777,9 @@ fn run_link(
                 p[12..16].copy_from_slice(&ts.to_le_bytes());
                 p[16..24].copy_from_slice(&t.to_le_bytes());
                 transport(state, s.write_all(&p))?;
-                meter.peak = meter.peak.max(us() - t);
+                let sent = us();
+                meter.peak = meter.peak.max(sent - t);
+                owner.progress.lock().unwrap().sent(sent);
                 index = index.wrapping_add(1);
                 if !first_frame.sent && resume_before.take().is_some() {
                     // Future IDR-driven encoder restarts are normal; the
