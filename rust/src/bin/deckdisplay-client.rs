@@ -49,8 +49,25 @@ impl State {
             tx.enqueue(kind, p);
         }
     }
+    fn publish_picture(&mut self, frame: Frame) -> bool {
+        // The socket reader can finish decoding a frame while the UI sends BYE.
+        if self.tx.is_none() {
+            return false;
+        }
+        if let Some(old) = self.frame.replace(frame) {
+            self.spare = Some(old);
+            self.drop += 1;
+        }
+        self.retry = tx::IdrRetry::default();
+        true
+    }
+    fn take_picture(&mut self) -> Option<Frame> {
+        let frame = self.frame.take();
+        if self.tx.is_some() { frame } else { None }
+    }
     fn bye(&mut self, reason: &str) -> Option<thread::JoinHandle<()>> {
         self.input_ready = false;
+        self.frame = None;
         self.tx.take().and_then(|tx| tx.finish(reason))
     }
 }
@@ -90,7 +107,8 @@ fn session(mut stream: TcpStream, shared: &Shared, info: &str) -> io::Result<()>
                 }
                 extra = bytes[16..16 + n].to_vec();
                 decoder = Some(Decoder::new().map_err(io::Error::other)?);
-                shared.lock().unwrap().input_ready = true;
+                let mut a = shared.lock().unwrap();
+                a.input_ready = a.tx.is_some();
             }
             DD_MSG_VIDEO_FRAME if bytes.len() > DD_VIDEO_FRAME_FIXED => {
                 let Some(d) = decoder.as_mut() else { continue };
@@ -130,16 +148,11 @@ fn session(mut stream: TcpStream, shared: &Shared, info: &str) -> io::Result<()>
                 a.bytes += bytes.len() as u64;
                 a.decode = us() - start;
                 if let Some(frame) = frame {
-                    if first {
+                    if a.publish_picture(frame) && first {
                         eprintln!("picture from {host} over {link}");
                         first = false;
                     }
-                    if let Some(old) = a.frame.replace(frame) {
-                        a.spare = Some(old);
-                        a.drop += 1
-                    }
-                    a.retry = tx::IdrRetry::default();
-                } else if a.retry.failed(us()) {
+                } else if a.tx.is_some() && a.retry.failed(us()) {
                     a.write(DD_MSG_REQUEST_IDR, &[]);
                 }
             }
@@ -565,7 +578,7 @@ fn main() -> Result<(), String> {
                     cable = usb(ru)
                 }
             }
-            s.frame.take()
+            s.take_picture()
         };
         if let Some(f) = frame {
             if tex.is_none() || size != (f.w, f.h) {
@@ -770,6 +783,44 @@ mod input_transport_tests {
         );
         drop(rejects);
         worker.join().unwrap();
+    }
+
+    fn picture() -> Frame {
+        Frame {
+            w: 2,
+            h: 2,
+            p: [vec![16; 4], vec![128], vec![128]],
+            stride: (2, 1, 1),
+        }
+    }
+
+    #[test]
+    fn local_disconnect_discards_queued_picture_before_returning_to_idle() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .set_write_timeout(Some(Duration::from_millis(250)))
+            .unwrap();
+        let (mut host, _) = listener.accept().unwrap();
+        host.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut state = State {
+            tx: Some(tx::Tx::start(&client).unwrap()),
+            input_ready: true,
+            ..State::default()
+        };
+        assert!(state.publish_picture(picture()));
+        assert!(state.frame.is_some());
+        let writer = state.bye("user").unwrap();
+        assert_eq!(recv(&mut host).unwrap(), (DD_MSG_BYE, 0, b"user".to_vec()));
+        writer.join().unwrap();
+        assert!(state.frame.is_none());
+        assert!(!state.publish_picture(picture()), "late decode after BYE");
+        assert!(state.take_picture().is_none());
+
+        // The UI handoff also refuses a queued picture if its connection ended.
+        state.frame = Some(picture());
+        assert!(state.take_picture().is_none());
+        assert!(state.frame.is_none());
     }
 
     #[test]

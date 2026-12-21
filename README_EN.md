@@ -22,7 +22,9 @@ Move a chat window, music player or map to your Deck. Extend the desktop or mirr
 
 ## Connect for the first time
 
-1. **On Windows**, run the [installer](https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-Setup-x64.exe). Keep the Parsec virtual display option enabled for an extended desktop. Mirroring works without it.
+Requires Windows 10 version 2004 or later or Windows 11 (x64), and SteamOS on Deck.
+
+1. **On Windows**, run the [installer](https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-Setup-x64.exe). Select the Parsec virtual display option for an extended desktop. If Windows has previously frozen with a virtual display, uncheck that option and try Mirror first; it does not need the driver.
 2. **On Steam Deck**, switch to Desktop Mode. Extract the [archive](https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-SteamDeck.tar.gz), open a terminal in the `DeckDisplay-SteamDeck` folder, run `./install.sh --no-usb` for a network-only setup, and launch DeckDisplay.
 3. **On the same Wi-Fi or Ethernet network**, open DeckDisplay on your PC, choose a screen mode and click **Connect**. If discovery fails, click **Enter IP address**, type the Deck's address and press Enter.
 4. In **Windows Settings → System → Display**, drag the second display to match the position of your Deck. The cursor will cross at the corresponding edge.
@@ -56,11 +58,11 @@ Connect the Deck directly to your PC. For a manual connection try `10.77.77.2`, 
 
 ## Updates and removal
 
-For the first upgrade from SteamOS 2.x to 3.0, use the 3.0 installer manually. The old updater does not understand the Python-free package. Do not uninstall first; restart the client after updating. Do not use `--no-usb` if you also want to refresh an existing USB service.
+If DeckDisplay is already installed on Steam Deck, run the installer from the new archive manually once. Do not uninstall first; restart the client after updating. Do not use `--no-usb` if you also want to refresh an existing USB service.
 
-On Windows click **Check for updates**. When the download passes SHA-256 verification, disconnect, choose **Install and exit**, and approve the Windows prompt. With **Update on exit** enabled, close the application after the download.
+On Windows click **Check for updates**. When the download passes SHA-256 verification, disconnect, choose **Install and exit**, and approve the Windows prompt. Closing the app normally does not start installation. Portable copies open the releases page.
 
-Launch the Deck app through its shortcut to check for updates in the background. Restart the client to use the new version. Automatic updates do not refresh the USB system service. Run `./install.sh --usb` manually to set it up or refresh it. The manual installer also refreshes an existing service when run without flags; use `--no-usb` to skip that step. Versions before 2.4.0 need one manual upgrade.
+Launch the Deck app through its shortcut to check for updates in the background. Restart the client to use the new version. Automatic updates do not refresh the USB system service. Run `./install.sh --usb` manually to set it up or refresh it. The manual installer also refreshes an existing service when run without flags; use `--no-usb` to skip that step.
 
 Remove the PC app from Windows Installed Apps. On the Deck run `~/.local/share/deckdisplay/uninstall.sh`.
 

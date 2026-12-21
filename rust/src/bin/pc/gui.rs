@@ -8,6 +8,35 @@ fn save(cfg: &Value) -> Result<()> {
     fs::rename(path, config().join("settings.json"))?;
     Ok(())
 }
+fn save_before_virtual_capture(cfg: &Value) -> Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    use std::os::windows::ffi::OsStrExt;
+    let path = config().join("settings.tmp");
+    let mut file = fs::File::create(&path)?;
+    file.write_all(&serde_json::to_vec_pretty(cfg)?)?;
+    file.sync_all()?;
+    drop(file);
+    let destination = config().join("settings.json");
+    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let destination: Vec<u16> = destination.as_os_str().encode_wide().chain([0]).collect();
+    if unsafe {
+        MoveFileExW(
+            path.as_ptr(),
+            destination.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    } == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+fn guard_ended_virtual_capture(extend: bool, failure: bool, errored: bool, no_retry: bool) -> bool {
+    extend && (failure || (errored && no_retry))
+}
+
 fn discover(settings: &Value) -> Result<Option<SocketAddr>> {
     let sock = UdpSocket::bind("0.0.0.0:0")?;
     sock.set_broadcast(true)?;
@@ -149,9 +178,12 @@ pub fn run(mut cfg: Value) -> Result<()> {
     let mut auto = cfg["auto_connect"].as_bool().unwrap_or(!ip.is_empty());
     let has_driver = win::installed();
     let mut extend = has_driver && cfg["virtual_display"].as_bool().unwrap_or(true);
+    let mut recovery_pending = cfg["capture_guard"] == true;
     let mut updater = 0;
     let mut ready = None;
-    let mut updates = cfg["auto_update"].as_bool().unwrap_or(true);
+    let installed = ota::installed();
+    let mut install_requested = false;
+    let mut updates = installed && cfg["auto_update"].as_bool().unwrap_or(true);
     let mut next_check = if updates { 3000000 } else { u64::MAX };
     let mut dirty = true;
     let mut painted = 0;
@@ -223,6 +255,28 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 Msg::End(result) => {
                     let state = active.take().expect("only an active stream can end");
                     failed = !intent.blocked && result.is_err();
+                    if extend {
+                        if guard_ended_virtual_capture(
+                            extend,
+                            state.virtual_failure.load(Ordering::Acquire),
+                            result.is_err(),
+                            state.no_retry.load(Ordering::Acquire),
+                        ) {
+                            // Persist deliberate recovery after an unsafe virtual attempt.
+                            cfg["capture_guard"] = true.into();
+                            apply_capture_recovery(&mut cfg);
+                            recovery_pending = true;
+                            auto = false;
+                            extend = false;
+                            intent.stop();
+                            connect = None;
+                            save(&cfg)?;
+                        } else {
+                            // End follows the stream's complete driver teardown.
+                            cfg["virtual_session_open"] = false.into();
+                            save(&cfg)?;
+                        }
+                    }
                     if let Err(e) = result {
                         log(&format!("session: {e}"))
                     }
@@ -293,9 +347,13 @@ pub fn run(mut cfg: Value) -> Result<()> {
                     if at(settings) {
                         advanced = !advanced
                     } else if at(check) {
-                        if ready.is_some() && active.is_none() {
+                        if !installed {
+                            if let Err(e) = ota::open_releases() {
+                                log(&format!("update: {e}"));
+                            }
+                        } else if ready.is_some() && active.is_none() {
+                            install_requested = true;
                             close = true;
-                            updates = true
                         } else if updater != 1 && ready.is_none() {
                             updater = 1;
                             update(tx.clone());
@@ -316,6 +374,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                                             _ => "mouse",
                                         })
                                     }
+                                    "auto_update" if !installed => continue,
                                     "auto_update" => {
                                         updates = !updates;
                                         cfg[*key] = updates.into();
@@ -333,7 +392,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                             if let Some(s) = &active {
                                 s.done.store(true, Ordering::Release);
                             }
-                        } else {
+                        } else if !recovery_pending {
                             intent.allow();
                             connect = device.or_else(|| address(&ip));
                             if connect.is_none() {
@@ -341,7 +400,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                                 failed = false;
                             }
                         }
-                    } else if at(toggle) {
+                    } else if at(toggle) && !recovery_pending {
                         auto = !auto;
                         cfg["auto_connect"] = auto.into();
                         connect = None;
@@ -353,9 +412,14 @@ pub fn run(mut cfg: Value) -> Result<()> {
                         }
                         save(&cfg)?
                     } else if active.is_none() {
-                        if at(mode) || at(copy) {
-                            extend = at(mode) && has_driver;
+                        if (at(mode) && has_driver) || at(copy) {
+                            extend = at(mode);
                             cfg["virtual_display"] = extend.into();
+                            if recovery_pending {
+                                recovery_pending = false;
+                                cfg["capture_guard"] = false.into();
+                                cfg["virtual_session_open"] = false.into();
+                            }
                             save(&cfg)?
                         }
                         if at(edit) {
@@ -385,12 +449,20 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 break;
             }
         }
-        if let Some(addr) = connect.filter(|_| active.is_none() && !editing && !close) {
+        if let Some(addr) =
+            connect.filter(|_| active.is_none() && !editing && !close && !recovery_pending)
+        {
             intent.invalidate();
             failed = false;
             cfg["last_address"] = addr.to_string().into();
             cfg["virtual_display"] = extend.into();
-            save(&cfg)?;
+            if extend {
+                cfg["virtual_session_open"] = true.into();
+                // If this cannot be saved, do not start a Parsec attachment.
+                save_before_virtual_capture(&cfg)?;
+            } else {
+                save(&cfg)?;
+            }
             let state = Arc::new(Signals::default());
             active = Some(state.clone());
             let opt = cfg.clone();
@@ -446,7 +518,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 tr("Show cursor", "Показывать курсор"),
                 tr("Touchscreen", "Касания"),
                 tr("Keyboard and mouse", "Клавиатура и мышь"),
-                tr("Update on exit", "Обновлять при выходе"),
+                tr("Check updates automatically", "Автопроверка обновлений"),
                 tr("Language", "Язык"),
             ]
             .iter()
@@ -461,6 +533,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                         Some("mouse") => tr("Mouse", "Мышь"),
                         _ => "Windows",
                     },
+                    3 if !installed => tr("Manual", "Вручную"),
                     4 => tr("English", "Русский"),
                     _ => on(cfg[rows[i]].as_bool().unwrap_or(true)),
                 };
@@ -468,7 +541,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
             }
         } else {
             panel(&mut c, Rect::new(40, 106, 680, 132), 22, PANEL);
-            let color = if failed {
+            let color = if failed || recovery_pending {
                 WARN
             } else if live {
                 MINT
@@ -510,7 +583,10 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 WHITE,
                 false,
             );
-            let detail = if failed {
+            let detail = if recovery_pending {
+                tr("Choose a screen mode before reconnecting", "Выбери режим экрана перед соединением")
+                    .to_string()
+            } else if failed {
                 tr("Check the log and retry", "Проверь журнал и повтори").to_string()
             } else if let Some(d) = device {
                 let net = if link(d.ip()) == "usb" {
@@ -580,7 +656,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 &mut f,
                 copy,
                 tr("Mirror", "Дублировать"),
-                if !extend { BLUE } else { FIELD },
+                if !extend && !recovery_pending { BLUE } else { FIELD },
             );
             button(
                 &mut c,
@@ -617,9 +693,10 @@ pub fn run(mut cfg: Value) -> Result<()> {
             &mut f,
             check,
             match updater {
+                _ if !installed => tr("Open releases", "Открыть релизы"),
                 1 => tr("Checking...", "Проверка..."),
                 2 => tr("Up to date", "Версия актуальна"),
-                3 if active.is_some() => tr("Ready on exit", "Готово к установке"),
+                3 if active.is_some() => tr("Ready to install", "Готово к установке"),
                 3 => tr("Install and exit", "Установить и выйти"),
                 4 => tr("Retry update", "Повторить проверку"),
                 _ => tr("Check for updates", "Проверить обновления"),
@@ -635,10 +712,8 @@ pub fn run(mut cfg: Value) -> Result<()> {
     unsafe {
         CloseHandle(mutex);
     }
-    if updates {
-        if let Some((path, digest)) = ready {
-            ota::install(path, digest)?
-        }
+    if let Some((path, digest)) = ota::requested_update(install_requested, installed, ready) {
+        ota::install(path, digest)?
     }
     Ok(())
 }
@@ -679,5 +754,23 @@ mod tests {
         intent.allow();
         assert!(!intent.accepts(stale));
         assert!(intent.accepts(intent.generation));
+    }
+}
+
+#[cfg(test)]
+mod capture_guard_tests {
+    use super::*;
+
+    #[test]
+    fn intentional_disconnect_and_network_retries_do_not_require_capture_recovery() {
+        assert!(!guard_ended_virtual_capture(true, false, false, true));
+        assert!(!guard_ended_virtual_capture(true, false, true, false));
+        assert!(!guard_ended_virtual_capture(false, true, true, true));
+    }
+
+    #[test]
+    fn unclean_virtual_capture_requires_explicit_mode_selection() {
+        assert!(guard_ended_virtual_capture(true, true, false, false));
+        assert!(guard_ended_virtual_capture(true, false, true, true));
     }
 }

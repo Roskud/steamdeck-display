@@ -129,6 +129,7 @@ pub(super) fn virtual_screen(
                     };
                     if result != 0 {
                         log(&format!("mode change: {result}"));
+                        mark_virtual_failure(state);
                         return Err("Parsec rejected the 1280x800 display mode".into());
                     }
                     sleep_ms(350);
@@ -137,6 +138,7 @@ pub(super) fn virtual_screen(
         }
         sleep_ms(150);
     }
+    mark_virtual_failure(state);
     Err("Parsec 1280x800 unavailable".into())
 }
 
@@ -220,11 +222,12 @@ pub fn worker() -> Result<()> {
     let mut b = [0];
     let mut stdin = io::stdin().lock();
     while ctl(0x22a00c, 0).is_ok() && stdin.read_exact(&mut b).is_ok() && b[0] == 1 {}
-    let _ = ctl(0x22a008, index);
+    let unplug = ctl(0x22a008, index);
     let _ = ctl(0x22a00c, 0);
     unsafe {
         CloseHandle(h);
     }
+    unplug?;
     Ok(())
 }
 // The plug-in worker is only kept alive while its owning session advances.
@@ -256,6 +259,11 @@ impl Lease {
     }
 }
 
+fn mark_virtual_failure(state: &Signals) {
+    state.virtual_failure.store(true, Ordering::Release);
+    state.no_retry.store(true, Ordering::Release);
+}
+
 fn keep_display_alive(
     mut pipe: impl Write,
     lease: &Mutex<Lease>,
@@ -269,7 +277,7 @@ fn keep_display_alive(
             let mut lease = lease.lock().unwrap();
             let alive = lease.alive(now());
             if matches!(*lease, Lease::Expired) {
-                state.no_retry.store(true, Ordering::Release);
+                mark_virtual_failure(state);
             }
             alive
         };
@@ -292,7 +300,8 @@ impl Display {
         let mut child = hidden(std::env::current_exe()?)
             .arg("--display-worker")
             .stdin(Stdio::piped())
-            .spawn()?;
+            .spawn()
+            .inspect_err(|_| mark_virtual_failure(&state))?;
         let pipe = child.stdin.take().unwrap();
         let lease = Arc::new(Mutex::new(Lease::Active(Instant::now())));
         let heartbeat = lease.clone();
@@ -309,13 +318,13 @@ impl Display {
 
     pub(super) fn progress(&mut self) -> Result<()> {
         if !self.lease.lock().unwrap().refresh(Instant::now()) {
-            self.state.no_retry.store(true, Ordering::Release);
+            mark_virtual_failure(&self.state);
             return Err("Parsec display lease expired; automatic reconnect stopped".into());
         }
         match self.child.try_wait() {
             Ok(None) => Ok(()),
             status => {
-                self.state.no_retry.store(true, Ordering::Release);
+                mark_virtual_failure(&self.state);
                 status?;
                 Err("Parsec display helper stopped; automatic reconnect stopped".into())
             }
@@ -328,18 +337,22 @@ impl Drop for Display {
             let mut lease = self.lease.lock().unwrap();
             lease.alive(Instant::now());
             if matches!(*lease, Lease::Expired) {
-                self.state.no_retry.store(true, Ordering::Release);
+                mark_virtual_failure(&self.state);
             } else {
                 *lease = Lease::Closed;
             }
         }
         for _ in 0..30 {
-            if let Ok(Some(_)) = self.child.try_wait() {
+            if let Ok(Some(status)) = self.child.try_wait() {
+                if !status.success() {
+                    mark_virtual_failure(&self.state);
+                    log("Parsec display helper could not confirm a clean stop");
+                }
                 return;
             }
             sleep_ms(50);
         }
-        self.state.no_retry.store(true, Ordering::Release);
+        mark_virtual_failure(&self.state);
         log("Parsec display helper did not exit; forcing stop and disabling automatic reconnect");
         let _ = self.child.kill();
         // Windows might not complete a process termination until pending driver I/O

@@ -38,7 +38,7 @@
           <a class="cta primary" href="https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-Setup-x64.exe" aria-label="Скачать установщик для Windows"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M1 2h10v10H1zm11.4 0H23v10H12.4zM1 13.4h10V23H1zm11.4 0H23V23H12.4z"/></svg>Для Windows<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a>
           <a class="cta glass" href="https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-SteamDeck.tar.gz" aria-label="Скачать архив для Steam Deck"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2a10 10 0 0 1 0 20" stroke-width="2.7"/><circle fill="currentColor" stroke="none" cx="10" cy="12" r="6.8"/></svg>Для Steam Deck<svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a>
         </div>
-        <p class="platform-note">Windows 10/11 x64 на ПК, SteamOS на Deck. Установите программу на оба устройства.</p>
+        <p class="platform-note">Windows 10 (2004 и новее) или Windows 11 x64 на ПК, SteamOS на Deck. Установите программу на оба устройства.</p>
         <a class="guide" href="#install">Как подключить <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
       </div>
       <figure class="demo">
@@ -172,7 +172,7 @@
         <article class="glass">
           <div class="top"><svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M1 2h10v10H1zm11.4 0H23v10H12.4zM1 13.4h10V23H1zm11.4 0H23V23H12.4z"/></svg><span>01</span></div>
           <h3>На компьютере</h3>
-          <p>Запустите установщик для Windows 10/11 x64. Для второго рабочего стола оставьте выбранным пункт «Установить виртуальный дисплей». Если нужна только копия экрана, драйвер не нужен.</p>
+          <p>Запустите установщик для Windows x64. Для второго рабочего стола выберите «Установить виртуальный дисплей». Если Windows уже зависала с виртуальным экраном, снимите этот флажок и начните с дублирования: драйвер для него не нужен.</p>
           <a class="textlink" href="https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-Setup-x64.exe">Скачать установщик <svg class="ic" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg></a>
           <a class="minorlink" href="https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-Windows-x64.zip">Портативная версия (.zip)</a>
         </article>
@@ -202,7 +202,7 @@
         <details><summary>Что делать, если ПК не видит Deck?</summary><p>Откройте DeckDisplay на Deck и проверьте, что оба устройства в одной сети. Введите адрес из карточки «Сеть» на Deck и нажмите «Подключить» на ПК. По кабелю проверьте карточку «USB‑кабель» и убедитесь, что кабель передаёт данные, а не только заряжает.</p></details>
         <details><summary>Как открыть меню на Steam Deck?</summary><p>Коснитесь экрана тремя пальцами или нажмите одновременно Start и Select. В меню можно включить статистику, отключиться или выйти.</p></details>
         <details id="flicker"><summary>Что делать, если мигает курсор или окна?</summary><p>В Windows нажмите «Проверить обновления» и установите последнюю версию. Если мерцание осталось, отметьте, где оно видно: на мониторе ПК, на Deck или на обоих. В разделе «Журнал» запишите время, способ подключения и режим захвата, затем <a href="https://github.com/Roskud/steamdeck-display/issues">сообщите о проблеме</a>. Если при подключении зависает сам рабочий стол Windows, не воспроизводите это снова: отключите виртуальный экран и используйте дублирование физического монитора.</p></details>
-        <details><summary>Как получать обновления?</summary><p>В Windows нажмите «Проверить обновления» внизу окна. В установленной версии нажмите «Установить и выйти» после загрузки; трансляция остановится. В портативной версии кнопка откроет страницу релиза. На Deck обновление применяется при следующем запуске. Версии ниже 2.4.0 обновите вручную. Автообновление на Deck не меняет системную службу USB. Для её настройки или обновления запустите установщик вручную с <code>--usb</code>. Если служба уже настроена, установщик обновит её и без параметров. Чтобы пропустить этот шаг, используйте <code>--no-usb</code>.</p></details>
+        <details><summary>Как получать обновления?</summary><p>В Windows нажмите «Проверить обновления» внизу окна. В установленной версии нажмите «Установить и выйти» после загрузки; трансляция остановится. Обычное закрытие не запускает установку. В портативной версии кнопка «Открыть релизы» ведёт на GitHub.</p><p>Если на Steam Deck уже установлен DeckDisplay, один раз запустите <code>./install.sh</code> из нового архива вручную. Удалять прежнюю версию не нужно; после обновления перезапустите клиент. Последующие обновления клиента загружаются в фоне и применяются при следующем запуске.</p><p>Для новой настройки кабеля используйте <code>./install.sh --usb</code>. Если USB-служба уже настроена, <code>./install.sh</code> обновит её и без параметров. Флаг <code>--no-usb</code> не обновляет системную службу. Автообновление клиента системную службу не меняет.</p></details>
       </div>
     </section>
   </main>

@@ -56,6 +56,7 @@ struct Signals {
     done: AtomicBool,
     retryable: AtomicBool,
     no_retry: AtomicBool,
+    virtual_failure: AtomicBool,
     idr: AtomicBool,
     rtt: std::sync::atomic::AtomicU32,
 }
@@ -67,17 +68,24 @@ mod meter;
 mod ota;
 #[path = "pc/stream.rs"]
 mod stream;
+fn apply_capture_recovery(cfg: &mut Value) -> bool {
+    if cfg["capture_guard"] != true && cfg["virtual_session_open"] != true {
+        return false;
+    }
+    cfg["capture_guard"] = true.into();
+    cfg["auto_connect"] = false.into();
+    cfg["virtual_display"] = false.into();
+    cfg["display"] = "".into();
+    true
+}
+
 fn settings() -> Value {
     let mut val: Value = fs::read(config().join("settings.json"))
         .ok()
         .and_then(|d| serde_json::from_slice::<Value>(&d).ok())
         .filter(Value::is_object)
         .unwrap_or(json!({}));
-    if val["capture_guard"] == true {
-        val["auto_connect"] = false.into();
-        val["virtual_display"] = false.into();
-        val["capture_guard"] = false.into();
-    }
+    apply_capture_recovery(&mut val);
     if let Some(l) = arg("--lang") {
         val["language"] = l.into()
     }
@@ -135,6 +143,9 @@ fn run() -> Result<()> {
     }
     let cfg = settings();
     if flag("--headless") {
+        if cfg["capture_guard"] == true && !flag("--mirror") {
+            return Err("Virtual capture recovery pending. Choose a screen mode in DeckDisplay, or explicitly pass --mirror.".into());
+        }
         let addr = arg("--connect")
             .and_then(|s| address(&s))
             .ok_or("invalid IP")?;
@@ -146,5 +157,32 @@ fn main() {
     if let Err(err) = run() {
         log(&format!("Error: {err}"));
         std::process::exit(12)
+    }
+}
+
+#[cfg(test)]
+mod capture_recovery_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_pending_capture_and_guard_both_disable_automatic_and_virtual_capture() {
+        for key in ["capture_guard", "virtual_session_open"] {
+            let mut cfg = json!({"auto_connect": true, "virtual_display": true, "display": "old monitor"});
+            cfg[key] = true.into();
+            assert!(apply_capture_recovery(&mut cfg));
+            assert_eq!(cfg["capture_guard"], true);
+            assert_eq!(cfg["auto_connect"], false);
+            assert_eq!(cfg["virtual_display"], false);
+            assert_eq!(cfg["display"], "");
+            assert!(apply_capture_recovery(&mut cfg)); // stable on subsequent reads
+        }
+    }
+
+    #[test]
+    fn clean_capture_configuration_is_not_modified() {
+        let before = json!({"auto_connect": true, "virtual_display": true, "virtual_session_open": false});
+        let mut cfg = before.clone();
+        assert!(!apply_capture_recovery(&mut cfg));
+        assert_eq!(cfg, before);
     }
 }

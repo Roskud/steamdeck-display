@@ -297,10 +297,18 @@ fn main() -> Result<()> {
     } else {
         MinimumUpdateIntervalSettings::Default
     };
+    // Windows 10 can control cursor capture but not the newer border property.
+    let border = if windows_capture::graphics_capture_api::GraphicsCaptureApi::is_border_settings_supported()
+        .unwrap_or(false)
+    {
+        DrawBorderSettings::WithoutBorder
+    } else {
+        DrawBorderSettings::Default
+    };
     let settings = Settings::new(
         item,
         cursor,
-        DrawBorderSettings::WithoutBorder,
+        border,
         SecondaryWindowSettings::Default,
         interval,
         DirtyRegionSettings::Default,

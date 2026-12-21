@@ -8,16 +8,16 @@ use windows_sys::Win32::{
     },
 };
 include!("keys.rs");
-fn mouse(flags: u32, data: i32) {
+fn mouse(flags: u32, data: i32) -> bool {
     unsafe {
         let mut i = INPUT::default();
         i.r#type = INPUT_MOUSE;
         i.Anonymous.mi.dwFlags = flags;
         i.Anonymous.mi.mouseData = data as u32;
-        SendInput(1, &i, size_of::<INPUT>() as i32);
+        SendInput(1, &i, size_of::<INPUT>() as i32) == 1
     }
 }
-fn key(usage: i32, down: bool) {
+fn key(usage: i32, down: bool) -> bool {
     unsafe {
         if let Some(&(_, code, extended)) = KEYS.iter().find(|k| k.0 == usage) {
             let mut i = INPUT::default();
@@ -26,20 +26,49 @@ fn key(usage: i32, down: bool) {
             i.Anonymous.ki.dwFlags = KEYEVENTF_SCANCODE
                 | if down { 0 } else { KEYEVENTF_KEYUP }
                 | if extended { KEYEVENTF_EXTENDEDKEY } else { 0 };
-            SendInput(1, &i, size_of::<INPUT>() as i32);
+            return SendInput(1, &i, size_of::<INPUT>() as i32) == 1;
         }
     }
+    false
 }
-fn button(id: u8, down: bool) {
+fn button(id: u8, down: bool) -> bool {
     let (a, b, data) = match id {
         1 => (2, 4, 0),
         2 => (32, 64, 0),
         3 => (8, 16, 0),
         4 | 5 => (128, 256, id as i32 - 3),
-        _ => return,
+        _ => return false,
     };
     mouse(if down { a } else { b }, data)
 }
+// Track the OS's accepted state, not the peer's desired state. In
+// particular, a rejected release remains eligible for disconnect cleanup.
+fn inject_held<T: Copy + PartialEq>(
+    held: &mut Vec<T>,
+    id: T,
+    down: bool,
+    inject: impl FnOnce(T, bool) -> bool,
+) {
+    if inject(id, down) {
+        held.retain(|v| *v != id);
+        if down {
+            held.push(id);
+        }
+    }
+}
+
+fn release_held<T: Copy>(held: &[T], mut inject: impl FnMut(T, bool) -> bool) {
+    for &id in held {
+        let _ = inject(id, false);
+    }
+}
+
+fn inject_touch_mouse(held: &mut bool, down: bool, inject: impl FnOnce(u8, bool) -> bool) {
+    if (down || *held) && inject(1, down) {
+        *held = down;
+    }
+}
+
 #[derive(Default)]
 pub struct Input {
     contacts: BTreeMap<u8, POINTER_TOUCH_INFO>,
@@ -89,10 +118,7 @@ impl Input {
         while let Some(&id) = self.contacts.keys().next() {
             self.touch(3, id, 0, 0)
         }
-        if self.touch_mouse {
-            button(1, false);
-            self.touch_mouse = false;
-        }
+        inject_touch_mouse(&mut self.touch_mouse, false, button);
     }
     pub fn run(mut stream: TcpStream, d: win::Screen, settings: Value, state: Arc<Signals>) {
         let mut input = Self::default();
@@ -131,8 +157,7 @@ impl Input {
                                     SetCursorPos(px, py);
                                 }
                                 if k != 2 {
-                                    button(1, k == 1);
-                                    input.touch_mouse = k == 1;
+                                    inject_touch_mouse(&mut input.touch_mouse, k == 1, button);
                                 }
                             }
                             4 => input.cancel(),
@@ -147,26 +172,18 @@ impl Input {
                                 SendInput(1, &i, size_of::<INPUT>() as i32);
                             },
                             7 if enabled => {
-                                button(id, down);
-                                input.buttons.retain(|v| *v != id);
-                                if down {
-                                    input.buttons.push(id)
-                                }
+                                inject_held(&mut input.buttons, id, down, button);
                             }
                             8 if enabled => {
                                 if y != 0 {
-                                    mouse(MOUSEEVENTF_WHEEL, y)
+                                    mouse(MOUSEEVENTF_WHEEL, y);
                                 }
                                 if x != 0 {
-                                    mouse(MOUSEEVENTF_HWHEEL, x)
+                                    mouse(MOUSEEVENTF_HWHEEL, x);
                                 }
                             }
                             9 if enabled && (0..256).contains(&x) => {
-                                key(x, down);
-                                input.keys.retain(|v| *v != x);
-                                if down {
-                                    input.keys.push(x)
-                                }
+                                inject_held(&mut input.keys, x, down, key);
                             }
                             _ => {}
                         }
@@ -183,11 +200,44 @@ impl Input {
 impl Drop for Input {
     fn drop(&mut self) {
         self.cancel();
-        for &v in &self.keys {
-            key(v, false)
-        }
-        for &id in &self.buttons {
-            button(id, false)
-        }
+        release_held(&self.keys, key);
+        release_held(&self.buttons, button);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejected_press_is_not_released_and_rejected_up_retries_at_cleanup() {
+        let mut held = Vec::new();
+        inject_held(&mut held, 4, true, |_, _| false);
+        inject_held(&mut held, 5, true, |_, _| true);
+        inject_held(&mut held, 5, true, |_, _| true);
+        inject_held(&mut held, 5, false, |_, _| false);
+        inject_held(&mut held, 6, true, |_, _| true);
+        inject_held(&mut held, 6, false, |_, _| true);
+
+        let mut cleanup = Vec::new();
+        release_held(&held, |id, down| {
+            cleanup.push((id, down));
+            true
+        });
+        assert_eq!(cleanup, vec![(5, false)]);
+    }
+
+    #[test]
+    fn touch_drag_remembers_only_an_accepted_press_until_accepted_release() {
+        let mut held = false;
+        inject_touch_mouse(&mut held, true, |_, _| false);
+        assert!(!held);
+        inject_touch_mouse(&mut held, false, |_, _| panic!("unheld drag released"));
+        inject_touch_mouse(&mut held, true, |id, down| id == 1 && down);
+        assert!(held);
+        inject_touch_mouse(&mut held, false, |_, _| false);
+        assert!(held);
+        inject_touch_mouse(&mut held, false, |id, down| id == 1 && !down);
+        assert!(!held);
     }
 }

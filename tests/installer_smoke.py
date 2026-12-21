@@ -367,6 +367,121 @@ def soak(exe, work):
           "and Windows lists that request (powercfg /requests): %s" % {k: awake.get(k) for k in ("DISPLAY", "SYSTEM")})
 
 
+
+def reconnect_virtual_display(exe, work):
+    """Repeatedly drop only the TCP link while exercising installed GUI auto-connect."""
+    if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
+        print("Skipping hosted-only repeated virtual-display reconnect checks")
+        return
+
+    import psutil
+    import tkinter
+    from deckdisplay_host import winapi
+
+    winapi.enable_dpi_awareness()
+    profile = os.path.join(work, "reconnect")
+    os.makedirs(profile)
+    log = os.path.join(profile, "deckdisplay.log")
+    with FakeClient(width=1280, height=800, refresh=60) as client:
+        with open(os.path.join(profile, "settings.json"), "w", encoding="utf-8") as fh:
+            json.dump({
+                "manual_address": f"127.0.0.1:{client.udp_port}", "auto_connect": True,
+                "virtual_display": True, "auto_update": False, "allow_input": False,
+                "touch_mode": "off", "fps": 30,
+            }, fh)
+        env = dict(os.environ, DECKDISPLAY_CONFIG_DIR=profile)
+        proc = subprocess.Popen([exe, "--lang", "en"], env=env)
+        root = None
+        try:
+            host = psutil.Process(proc.pid)
+            root = tkinter.Tk()
+            root.withdraw()
+            root.overrideredirect(True)
+            root.attributes("-topmost", True)
+            canvas = tkinter.Canvas(root, width=450, height=260, highlightthickness=0, bg="#184854")
+            canvas.pack()
+            marker = canvas.create_rectangle(30, 55, 410, 225, width=0)
+            shown = False
+            last_probe = 0.0
+            monitors = []
+            children = {}
+            tick = 0
+
+            def pump():
+                nonlocal last_probe, monitors, children, shown, tick
+                if proc.poll() is not None:
+                    raise AssertionError(f"installed GUI exited during reconnect: {proc.returncode}")
+                now = time.monotonic()
+                if now >= last_probe + .15:
+                    last_probe = now
+                    monitors = virtual_screens()
+                    children = capture_workers(host, exe)
+                    if len(monitors) > 1 or len(children) > 1:
+                        raise AssertionError(
+                            f"overlapping capture resources: {len(monitors)} monitors, {children}")
+                    if monitors:
+                        x, y = monitors[0].x + 25, monitors[0].y + 25
+                        if not shown or (root.winfo_rootx(), root.winfo_rooty()) != (x, y):
+                            root.geometry("450x260%+d%+d" % (x, y))
+                        if not shown:
+                            root.deiconify()
+                            shown = True
+                    elif shown:
+                        root.withdraw()
+                        shown = False
+                canvas.itemconfigure(marker, fill="#ec902f" if tick % 2 else "#2152c8")
+                tick += 1
+                root.update()
+                time.sleep(.025)
+
+            def wait_state(predicate, seconds):
+                deadline = time.monotonic() + seconds
+                while time.monotonic() < deadline:
+                    pump()
+                    if predicate():
+                        return True
+                return False
+
+            def live(connections, config_count, old_frame_count, previous_child=None):
+                if (client.connections != connections or len(client.configs) <= config_count
+                        or len(monitors) != 1 or len(children) != 1
+                        or previous_child is not None and previous_child in children):
+                    return False
+                cfg = client.configs[config_count]
+                first = cfg["first_frame"]
+                return ((cfg["width"], cfg["height"]) == (1280, 800)
+                        and first >= old_frame_count and len(client.frames) >= first + 8
+                        and client.frames[first][0])
+
+            check(wait_state(lambda: live(1, 0, 0), 25),
+                  "installed GUI streams a new IDR before reconnect testing")
+            for cycle in range(1, 4):
+                connections, configs, frames = client.connections, len(client.configs), len(client.frames)
+                before = next(iter(children))
+                client.disconnect()
+                check(wait_state(lambda: live(connections + 1, configs, frames, before), 20),
+                      f"TCP loss {cycle}/3: rediscovery, new IDR, and old encoder cleaned up")
+
+            connections = client.connections
+            client.bye("user")
+            check(wait_state(lambda: not monitors and not children, 18),
+                  "explicit Deck disconnect releases the last virtual display and encoder")
+            # Leave discovery answering on the same socket throughout this
+            # observation. Auto-retry after explicit user intent is a failure.
+            deadline = time.monotonic() + 7
+            while time.monotonic() < deadline:
+                pump()
+                if client.connections != connections or monitors or children:
+                    raise AssertionError("an explicit Deck disconnect was automatically retried")
+            check(client.connections == connections, "explicit Deck disconnect did not auto-reconnect")
+        except (Exception, SystemExit):
+            print(read(log)[-12000:], flush=True)
+            raise
+        finally:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+            if root is not None:
+                root.destroy()
+
 def install_previous_release(work):
     """The release before this one, as a person had it: with the old virtual display driver."""
     import urllib.request
@@ -425,6 +540,7 @@ def main():
         stream_virtual_display(exe, work)
         test_helper_loss(exe, work)
         soak(exe, work)
+        reconnect_virtual_display(exe, work)
 
         # ---- installing again (an update) must not disturb anything --------------------------------
         done = subprocess.run([setup, *SILENT, "/LOG=" + os.path.join(work, "setup2.log")], timeout=900)

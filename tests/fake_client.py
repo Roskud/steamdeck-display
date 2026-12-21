@@ -103,6 +103,17 @@ class FakeClient:
             if self._conn is not None:
                 self._conn.sendall(P.pack_input(events))
 
+    def disconnect(self) -> None:
+        """Drop only the active stream, without a BYE; keep TCP/UDP discovery alive."""
+        with self._send_lock:
+            conn, self._conn = self._conn, None
+            if conn is not None:
+                try:
+                    conn.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                conn.close()
+
     def bye(self, reason: str) -> None:
         self.send(P.MSG_BYE, reason.encode())
         conn, self._conn = self._conn, None
