@@ -30,7 +30,7 @@ jobs:
           with sync_playwright() as pw:
               browser = pw.chromium.launch(executable_path=shutil.which("google-chrome"))
               issues = []
-              for width, height in [(1440, 960), (390, 844), (1024, 768), (768, 1024), (320, 720)]:
+              for width, height in [(1440, 960), (1280, 800), (390, 844), (1024, 768), (768, 1024), (320, 720)]:
                   page = browser.new_page(viewport={"width":width, "height":height}, reduced_motion="reduce")
                   page.on("pageerror", lambda e: issues.append(str(e)))
                   page.on("response", lambda r: issues.append(r.url) if r.status >= 400 else None)
@@ -67,6 +67,13 @@ jobs:
                   assert page.locator("a[data-view=wifi]").is_visible()
                   page.locator("summary").first.click()
                   assert page.locator("details p").first.is_visible()
+                  page.locator("details").evaluate_all("items => items.forEach(item => item.open = true)")
+                  assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+                  downloads = page.locator(".actions a, .steps a:not([data-view])").evaluate_all(
+                      "items => items.map(item => item.href)")
+                  base = "https://github.com/Roskud/steamdeck-display/releases/latest/download/"
+                  assert set(downloads) == {base + name for name in (
+                      "DeckDisplay-Setup-x64.exe", "DeckDisplay-Windows-x64.zip", "DeckDisplay-SteamDeck.tar.gz")}
                   assert page.evaluate("""[...document.links].every(a => a.hash && a.origin === location.origin
                     ? document.getElementById(a.hash.slice(1)) : a.href.startsWith("https://github.com/Roskud/steamdeck-display"))""")
                   print(width, "ok")

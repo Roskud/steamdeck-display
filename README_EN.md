@@ -18,13 +18,13 @@ Move a chat window, music player or map to your Deck. Extend the desktop or mirr
 |:---:|:---:|
 | ![Connection window](docs/images/pc-en.png) | ![Waiting for a PC](docs/images/waiting-en.png) |
 
-> This README describes the Rust 3.0 code on `main`. The download buttons point to the [latest published stable release](https://github.com/Roskud/steamdeck-display/releases/latest), not a build from `main`. If your controls differ, refer to the instructions for your installed release.
+> These instructions cover [version 3.0.0](https://github.com/Roskud/steamdeck-display/releases/tag/v3.0.0). The download buttons point to the [latest published release](https://github.com/Roskud/steamdeck-display/releases/latest). Work on MikeTheTech VDD is experimental on `main`. Version 3.0.0 does not include that driver.
 
 ## Connect for the first time
 
 Requires Windows 10 version 2004 or later or Windows 11 (x64), and SteamOS on Deck.
 
-1. **On Windows**, run the [installer](https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-Setup-x64.exe). Select the Parsec virtual display option for an extended desktop. If Windows has previously frozen with a virtual display, uncheck that option and try Mirror first; it does not need the driver.
+1. **On Windows**, run the [installer](https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-Setup-x64.exe). Start with Mirror. Clear the Parsec virtual display checkbox in the 3.0.0 installer, including during upgrades. Only Extend needs this driver in 3.0.0. If Windows has previously frozen with a virtual display, avoid retrying Extend.
 2. **On Steam Deck**, switch to Desktop Mode. Extract the [archive](https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-SteamDeck.tar.gz), open a terminal in the `DeckDisplay-SteamDeck` folder, run `./install.sh --no-usb` for a network-only setup, and launch DeckDisplay.
 3. **On the same Wi-Fi or Ethernet network**, open DeckDisplay on your PC, choose a screen mode and click **Connect**. If discovery fails, click **Enter IP address**, type the Deck's address and press Enter.
 4. In **Windows Settings → System → Display**, drag the second display to match the position of your Deck. The cursor will cross at the corresponding edge.
@@ -68,9 +68,9 @@ Remove the PC app from Windows Installed Apps. On the Deck run `~/.local/share/d
 
 ## Troubleshooting
 
-If the virtual screen freezes, save your work before trying **Mirror**. If the Windows desktop freezes, avoid repeating the test with unsaved work. Include the time, GPU model and display mode in your [issue](https://github.com/Roskud/steamdeck-display/issues).
+If the virtual screen freezes, save your work before trying **Mirror**. If the Windows desktop freezes, avoid retrying the virtual display. Include the time, GPU model and display mode in your [issue](https://github.com/Roskud/steamdeck-display/issues).
 
-Logs are at `%APPDATA%\DeckDisplay\deckdisplay.log` and `~/.local/state/deckdisplay/client.log`. Redact device names and IP addresses before sharing.
+Logs are at `%APPDATA%\DeckDisplay\deckdisplay.log` and `~/.local/state/deckdisplay/client.log`. Share only the error message. Remove device names, IP addresses, secrets and input history.
 
 ## Inside 3.0
 

@@ -219,7 +219,7 @@ footer .brand img{width:30px}
 .minorlink{margin-top:12px;color:var(--muted);font-size:13px;text-decoration:underline;text-underline-offset:3px;align-self:start}
 .faq details a,.setup-note a{color:#8ce4ff;text-decoration:underline;text-underline-offset:3px}
 .setup-note{margin:0 0 18px;color:var(--muted)}
-.steps p code{overflow-wrap:anywhere}
+.steps p code,.faq p code{overflow-wrap:anywhere}
 html:not(.js) .switch{display:none}
 @media(max-width:760px){
   html:not(.js) .bar{flex-wrap:wrap}
