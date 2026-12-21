@@ -1,0 +1,68 @@
+name: Isolated MttVDD qualification
+on:
+  workflow_dispatch:
+    inputs:
+      provision:
+        description: Install pinned MttVDD on a disposable hosted runner
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  lab:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test Rust host
+        run: |
+          cargo test --manifest-path rust/Cargo.toml --release --locked --bin DeckDisplay --example vdd_lab
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --manifest-path rust/Cargo.toml --release --locked --bin DeckDisplay --example vdd_lab
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --manifest-path host/native/Cargo.toml --release --locked --bin deckdisplay-video
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item host/native/target/release/deckdisplay-video.exe rust/target/release/
+      - name: First WGC keyframe without driver
+        run: |
+          $p = Start-Process rust/target/release/DeckDisplay.exe -ArgumentList '--lab-wgc --log-file lab.log' -Wait -PassThru
+          exit $p.ExitCode
+      - name: Verify signed package and explicitly provision clean VM
+        if: inputs.provision && runner.environment == 'github-hosted'
+        run: |
+          Invoke-WebRequest https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/26.12.3/VirtualDisplayDriver-x64.Driver.Only.zip -OutFile driver.zip
+          if ((Get-FileHash driver.zip).Hash -ne '9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066') { throw 'Driver digest mismatch' }
+          Expand-Archive driver.zip driver
+          foreach ($file in 'driver/MttVDD.cat','driver/MttVDD.dll') {
+            $sig = Get-AuthenticodeSignature $file
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'SignPath Foundation') { throw "Signature rejected $file" }
+          }
+          Invoke-WebRequest https://github.com/nefarius/nefcon/releases/download/v1.14.0/nefcon_v1.14.0.zip -OutFile tool.zip
+          if ((Get-FileHash tool.zip).Hash -ne 'a15557da24a9efca203158de3b43b0eaf982db231f0194031f1ed428bc13e669') { throw 'Tool digest mismatch' }
+          Expand-Archive tool.zip tool
+          Copy-Item tool/x64/nefconc.exe driver/
+          rust/target/release/examples/vdd_lab.exe --install-in-disposable-vm driver
+      - name: Check one display-only cycle and thirty first-frame cycles
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        if: inputs.provision && runner.environment == 'github-hosted'
+        run: |
+          $exe = 'rust/target/release/DeckDisplay.exe'
+          for ($i=0; $i -lt 15; $i++) {
+            Start-Sleep 1
+            $p = Start-Process $exe -ArgumentList "--list-vdd --log-file targets$i.log" -Wait -PassThru
+            if (Test-Path "targets$i.log") { break }
+          }
+          $lines = @(Get-Content "targets$i.log")
+          if ($lines.Count -ne 1 -or $lines[0] -notmatch '^DECKDISPLAY_VDD_TARGET=(.+) active=(true|false)$') { throw 'VDD discovery failed or ambiguous' }
+          $env:DECKDISPLAY_VDD_TARGET = $Matches[1]
+          foreach ($mode in '--park-fresh-lab-vdd','--lab-vdd-cycles') {
+            $p = Start-Process $exe -ArgumentList "$mode --log-file lab.log" -Wait -PassThru
+            if ($p.ExitCode) { throw "Failed $mode" }
+          }
+      - if: always()
+        run: |
+          if (Test-Path lab.log) { Get-Content lab.log }
+          if (Test-Path "$env:APPDATA/DeckDisplay/deckdisplay.log") { Get-Content "$env:APPDATA/DeckDisplay/deckdisplay.log" }
