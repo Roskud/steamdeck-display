@@ -56,7 +56,10 @@ jobs:
             if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'SignPath Foundation') { throw "Signature rejected $file" }
           }
           Write-Host "Verified Windows signatures and package hashes. Starting noninteractive SetupAPI provisioning."
-          rust/target/release/examples/vdd_lab.exe --install-in-disposable-vm driver
+          $output = @(& rust/target/release/examples/vdd_lab.exe --install-in-disposable-vm driver 2>&1 | Out-String)
+          $code = $LASTEXITCODE
+          $output | Write-Host
+          if ($code -ne 0) { throw "MttVDD SetupAPI provisioning failed (${code}): $($output.Trim())" }
       - name: Check one display-only cycle and thirty first-frame cycles
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
@@ -72,8 +75,10 @@ jobs:
           if ($lines.Count -ne 1 -or $lines[0] -notmatch '^DECKDISPLAY_VDD_TARGET=(.+) active=(true|false)$') { throw 'VDD discovery failed or ambiguous' }
           $env:DECKDISPLAY_VDD_TARGET = $Matches[1]
           foreach ($mode in '--park-fresh-lab-vdd','--lab-vdd-cycles') {
-            $p = Start-Process $exe -ArgumentList "$mode --log-file lab.log" -Wait -PassThru
-            if ($p.ExitCode) { throw "Failed $mode" }
+            $output = @(& $exe $mode --log-file lab.log 2>&1 | Out-String)
+            $code = $LASTEXITCODE
+            $output | Write-Host
+            if ($code -ne 0) { throw "$mode failed (${code}): $($output.Trim())" }
           }
           python -u tests/rust_touch_windows.py $exe --extend
       - if: always()
