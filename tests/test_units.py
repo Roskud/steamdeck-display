@@ -804,6 +804,10 @@ def test_service_plugs_the_virtual_display_for_a_stream_and_lets_it_go(tmp_path,
     svc.make_virtual_display = make
     svc.virtual_display_available = lambda: True
 
+    s.set("display", main.key())
+    svc._plug_virtual_display()
+    assert driver.opened == 0 and svc.current_display() == main
+    s.set("display", "")
     svc._plug_virtual_display()
     assert svc.virtual_display_plugged()
     assert Settings(s.path)["virtual_session_open"]
@@ -903,6 +907,7 @@ def test_blocked_gui_releases_virtual_display_without_waiting_for_ui(tmp_path, m
         svc.ui_heartbeat -= 11
         assert released.wait(3)
         assert not svc.wants_stream and not Settings(s.path)["auto_connect"]
+        assert Settings(s.path)["capture_guard"]
         assert "ui_stalled" in events
         assert (pv.IOCTL_REMOVE, b"\x00\x03") in driver.calls
     finally:

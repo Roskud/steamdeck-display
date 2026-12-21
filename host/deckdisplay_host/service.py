@@ -278,6 +278,9 @@ class HostService:
         """Never perform a native display query from the window thread."""
         if force:
             self._displays_at = 0.0
+            session = self.session
+            if session is not None:
+                session.request_display_check()
         if (not self._display_failed and self.session is None and self._vd is None
                 and (force or time.monotonic() - self._displays_at > 1.5)
                 and not self._refresh_requested.is_set()):
@@ -562,16 +565,24 @@ class HostService:
             return self._safety_stop("driver missed three consecutive pings")
         return True
 
-    def _safety_stop(self, reason: str, event: str = "capture_stalled") -> bool:
+    def _safety_stop(self, reason: str, event: str = "capture_stalled", *, virtual: bool = False) -> bool:
         session = self.session
         self.request_stop()
         if session is not None:
             session.abort_capture()
+        vd = self._vd
+        if vd is not None or virtual:
+            self.settings.set("capture_guard", True, save=False)
+            self.settings.set("virtual_display", False, save=False)
+            self.settings.set("display", "", save=False)
+            self.settings.set("start_minimized", False, save=False)
         log.error("%s. Stopping capture. Pipeline %s", reason, self._stream_label)
         self._log_history()
         flush_logs()
         if not self.settings.readonly:
             self.settings.set("auto_connect", False)
+        if vd is not None:
+            vd.request_close()
         self._emit(event)
         return False
 
@@ -612,7 +623,11 @@ class HostService:
         if time.monotonic() < self._vd_next_try:
             self._safety_stop("driver cooldown")
             return
-        before = {d.device for d in self.displays(refresh=True)}
+        screens = self.displays(refresh=True)
+        saved = self.settings["display"]
+        if saved and any(d.key() == saved for d in screens):
+            return
+        before = {d.device for d in screens}
         if self._setup_cancelled():
             return
         vd = self.make_virtual_display()
@@ -691,13 +706,8 @@ class HostService:
 
     def _after_session(self, reason: str, address: str, instance: str) -> None:
         if reason == "capture_stalled":
-            # Closing the monitor successfully doesn't prove that the Windows
-            # desktop recovered. Keep this latch across a clean shutdown.
-            self.settings.set("capture_guard", True, save=False)
-            self.settings.set("virtual_display", False, save=False)
-            self.settings.set("display", "", save=False)
-            self.settings.set("start_minimized", False, save=False)
-            self._safety_stop("virtual capture stalled")
+            if not self.settings["capture_guard"]:
+                self._safety_stop("virtual capture stalled", virtual=True)
         elif reason == "stopped":
             pass  # request_stop() already cleared _want_stream; shutdown needs nothing
         elif reason == "client_disconnect":
@@ -719,6 +729,9 @@ class HostService:
                       list(self._history))
 
     def _session_event(self, event: str, data: dict) -> None:
+        if event == "virtual_capture_stalled":
+            self._safety_stop(data["detail"], virtual=True)
+            return
         if event == "connected":
             self._history.clear()
             client = data["client"]

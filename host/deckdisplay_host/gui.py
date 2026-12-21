@@ -689,6 +689,8 @@ class MainWindow(ctk.CTk):
     def _set(self, key: str, value, restart: bool = True) -> None:
         if key == "virtual_display" and value:
             self.settings.set("capture_guard", False, save=False)
+            self.settings.set("display", "", save=False)
+            self._refresh_displays(force=True)
         if key == "auto_connect" and value and self.settings["capture_guard"]:
             self.auto_switch.deselect()
             self._update_vdd_button()

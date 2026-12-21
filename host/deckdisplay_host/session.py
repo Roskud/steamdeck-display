@@ -125,6 +125,7 @@ class StreamSession:
         self._input_enabled = False
         self._stop = threading.Event()
         self._wake = threading.Event()
+        self._display_check = threading.Event()
         self._end_reason = ""
         self._end_detail = ""
         self._reader = P.MessageReader()
@@ -178,6 +179,10 @@ class StreamSession:
         if (old.touch_mode, old.allow_input) != (config.touch_mode, config.allow_input):
             self._replace_injector()
         self._restart = "config"
+        self._wake.set()
+
+    def request_display_check(self) -> None:
+        self._display_check.set()
         self._wake.set()
 
     def refresh_display(self) -> None:
@@ -576,6 +581,12 @@ class StreamSession:
                         self._emit("streaming", pipeline=pipeline.label, pipeline_key=pipeline.key,
                                    encoder=pipeline.encoder_label, width=pipeline.width, height=pipeline.height,
                                    fps=pipeline.fps, bitrate=pipeline.bitrate)
+                    if virtual and pipeline.capture == "gdigrab" and not self._stop.is_set():
+                        code = encoder.capture_returncode
+                        if code:
+                            self._end("capture_stalled", "virtual GDI reader exited with code %s" % code)
+                            self._emit("virtual_capture_stalled", detail=self._end_detail)
+                            break
                     if not encoder.alive:
                         ran_for = now - self._encoder_started
                         encoder.stop()
@@ -600,13 +611,14 @@ class StreamSession:
                                        detail=_last_error_line(tail))
                             next_start = now
                         self._status("starting", "restarting")
-                    elif (pipeline.capture == "gdigrab" and not self._restart
+                    elif (pipeline.capture == "gdigrab" and (virtual or not self._restart)
                           and (got_frame or virtual)
                           and now - last_progress > (GDI_STALL_TIMEOUT if got_frame else FIRST_FRAME_TIMEOUT)):
                         # WGC can legitimately go quiet on a static desktop. GDI
                         # cannot. Do not reopen an unresponsive virtual output.
                         if virtual:
                             self._end("capture_stalled", "virtual GDI frame timeout")
+                            self._emit("virtual_capture_stalled", detail=self._end_detail)
                             break
                         self._generation += 1
                         encoder.stop()
@@ -644,9 +656,14 @@ class StreamSession:
                     self._end("lost", "the client stopped responding")
                     break
 
-                if now >= next_display_check:
+                # The isolated GDI reader validates the source monitor every
+                # second. Don't probe unrelated adapters during fullscreen changes.
+                explicit = self._display_check.is_set()
+                if explicit or now >= next_display_check:
+                    self._display_check.clear()
                     next_display_check = now + 2.0
-                    if encoder is not None and got_frame and plan_signature is not None:
+                    if (encoder is not None and got_frame and plan_signature is not None
+                            and (explicit or not virtual or pipeline.gdi is None)):
                         display = self._get_display()
                         if display is not None and self._signature(display, self._params_for(display)) != plan_signature:
                             self._restart = self._restart or "config"

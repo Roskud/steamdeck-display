@@ -312,6 +312,10 @@ class VirtualDisplay:
             self._stop.set()
             return
 
+    def request_close(self) -> None:
+        """Stop keepalives without joining the driver thread."""
+        self._stop.set()
+
     def close(self) -> bool:
         """Request release. False means the worker still owns the device."""
         self._stop.set()

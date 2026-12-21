@@ -563,7 +563,58 @@ def test_first_virtual_gdi_stall_stops_without_reopening_capture(ffmpeg_info, mo
     screen.virtual = True
     with FakeClient() as client, SessionRunner(client, ffmpeg_info, display=screen) as run:
         assert run.join(3) == "capture_stalled"
+        assert run.events.names().index("virtual_capture_stalled") < run.events.names().index("ended")
         assert run.events.names().count("starting") == 1
+
+
+def test_failed_virtual_reader_does_not_restart(ffmpeg_info, monkeypatch):
+    from deckdisplay_host import session as module
+    from deckdisplay_host.encoder import EncoderProcess
+
+    class Failed(EncoderProcess):
+        def start(self):
+            self.pipeline.capture = "gdigrab"
+
+        @property
+        def capture_returncode(self):
+            return 1
+
+    monkeypatch.setattr(module, "EncoderProcess", Failed)
+    screen = make_test_display()
+    screen.virtual = True
+    with FakeClient() as client, SessionRunner(client, ffmpeg_info, display=screen) as run:
+        assert run.join(2) == "capture_stalled"
+        assert run.events.names().count("starting") == 1
+
+
+def test_virtual_gdi_only_enumerates_on_request(ffmpeg_info, monkeypatch):
+    from deckdisplay_host import session as module
+    from deckdisplay_host.encoder import EncoderProcess
+
+    class Running(EncoderProcess):
+        def start(self):
+            self.pipeline.capture = "gdigrab"
+            self.pipeline.gdi = object()
+            self.frames = 1
+
+        @property
+        def alive(self):
+            return True
+
+    monkeypatch.setattr(module, "EncoderProcess", Running)
+    screen = make_test_display()
+    screen.virtual = True
+    queries = []
+    with FakeClient() as client:
+        run = SessionRunner(client, ffmpeg_info, display=screen)
+        run.session._get_display = lambda: queries.append(1) or screen
+        with run:
+            assert run.events.wait("streaming", 2)
+            time.sleep(2.4)
+            assert len(queries) == 1
+            run.session.request_display_check()
+            time.sleep(0.5)
+            assert len(queries) == 2
 
 
 def test_blocked_supervisor_stops_encoder_while_gui_responds(ffmpeg_info, tmp_path, monkeypatch):
