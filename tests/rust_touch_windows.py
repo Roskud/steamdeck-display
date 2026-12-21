@@ -2,8 +2,9 @@
 
     python tests/rust_touch_windows.py path/to/DeckDisplay.exe [--extend]
 
-Default is mirror (no driver required). --extend requires Parsec already
-installed in a disposable runner; this script never installs a driver.
+Default is mirror (no driver required). --extend requires DECKDISPLAY_VDD_TARGET
+for an installed, parked MttVDD monitor or DECKDISPLAY_DRIVER=parsec for the
+legacy rollback probe in a disposable runner. This test never installs a driver.
 """
 from __future__ import annotations
 
@@ -226,6 +227,12 @@ def run_touch(user, exe, profile, extend):
         "virtual_display": extend, "auto_update": False,
     }), encoding="utf-8")
     env = dict(os.environ, DECKDISPLAY_CONFIG_DIR=str(profile))
+    legacy = env.get("DECKDISPLAY_DRIVER") == "parsec"
+    if extend:
+        require(legacy or env.get("DECKDISPLAY_VDD_TARGET", "").strip(),
+                "select a parked DECKDISPLAY_VDD_TARGET or explicitly request Parsec rollback")
+    label = ("Parsec" if legacy else "MttVDD") if extend else "mirror"
+    baseline = {display.device for display in monitors}
     with FakeClient(refresh=60) as peer:
         try:
             argv = [str(exe), "--headless", "--connect", f"127.0.0.1:{peer.port}",
@@ -234,14 +241,19 @@ def run_touch(user, exe, profile, extend):
                 argv.append("--mirror")
             proc = subprocess.Popen(argv, env=env)
             if extend:
-                def virtual():
-                    for display in screens():
-                        if (display.virtual and not display.primary and display.hmonitor not in previous_virtual
-                                and "parsec" in (display.name + display.adapter_name).lower()):
-                            return display
-
-                target = wait_until(virtual, 14, proc, lambda: time.sleep(.075))
-                require(target, "expected the installed Parsec virtual monitor")
+                # The first enumerated monitor can still have its initial mode.
+                # Sample the capture geometry only after the video path starts.
+                require(wait_until(lambda: peer.configs and peer.frames, 26, proc, lambda: time.sleep(.075)),
+                        f"{label} did not start video")
+                candidates = [d for d in screens() if not d.primary and d.device not in baseline]
+                require(len(candidates) == 1, "expected exactly one new secondary monitor")
+                target = candidates[0]
+                is_parsec = "parsec" in (target.name + target.adapter_name).lower()
+                require(is_parsec == legacy, "unexpected virtual display driver")
+                cfg = peer.configs[-1]
+                require((target.width, target.height) == (cfg["width"], cfg["height"]) == (1280, 800),
+                        f"unexpected {label} geometry: {target.width}x{target.height} vs "
+                        f"video {cfg['width']}x{cfg['height']}")
             else:
                 target = primary
 
@@ -251,6 +263,9 @@ def run_touch(user, exe, profile, extend):
             window = TouchWindow(user, left, top)
             require(wait_until(lambda: peer.configs and len(peer.frames) >= 8, 12, proc, window.step),
                     "packaged host did not send frames from the fixture monitor")
+            require(any((d.hmonitor, d.device, d.x, d.y, d.width, d.height) ==
+                        (target.hmonitor, target.device, target.x, target.y, target.width, target.height)
+                        for d in screens()), "monitor geometry changed before native tap")
             # Establish the tap target and hardware-pointer park position separately.
             tap = (left + 145, top + 92)
             park = (primary.x + 28, primary.y + 48)
@@ -287,10 +302,10 @@ def run_touch(user, exe, profile, extend):
             require(proc.wait(timeout=12) == 0, "packaged host did not cleanly stop after native touch")
             if extend:
                 deadline = time.monotonic() + 5
-                while any(display.hmonitor == target.hmonitor for display in screens()):
+                while {d.device for d in screens()} != baseline:
                     require(time.monotonic() < deadline, "touch fixture's virtual display was left attached")
                     window.step()
-            print(f"RESULT PASS {('Parsec virtual' if extend else 'mirror')}: "
+            print(f"RESULT PASS {label}: "
                   f"native down/up at {tap}, desktop pointer stationary at {park}; "
                   f"cursor flags (before/during/after) {before}/{during}/{after}", flush=True)
         except Exception:
@@ -304,18 +319,27 @@ def run_touch(user, exe, profile, extend):
                 except OSError:
                     pass
             if proc is not None and proc.poll() is None:
-                proc.kill()
-                proc.wait(timeout=8)
+                try:
+                    peer.bye("user")
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=12)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=8)
             if window is not None:
                 window.close()
             user.SetCursorPos(*original_cursor)
+            if extend and {d.device for d in screens()} != baseline:
+                raise AssertionError("display topology did not return to baseline after touch probe")
 
 
 def main():
     hosted_only()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
-    parser.add_argument("--extend", action="store_true", help="use an already-installed Parsec driver in the VM")
+    parser.add_argument("--extend", action="store_true", help="probe an explicitly selected virtual display")
     options = parser.parse_args()
     exe = options.exe.resolve(strict=True)
     require((exe.parent / "deckdisplay-video.exe").exists(), "expected the packaged DeckDisplay host")
