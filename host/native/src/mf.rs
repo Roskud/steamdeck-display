@@ -34,7 +34,7 @@ pub fn run(cfg: Config, rx: impl IntoIterator<Item = (i64, Vec<u8>)>) -> Result<
     }
 }
 
-fn encode(cfg: Config, rx: impl IntoIterator<Item = (i64, Vec<u8>)>) -> Result<()> {
+fn configure_encoder(cfg: &Config, cabac: bool) -> Result<(IMFTransform, Vec<u8>)> {
     unsafe {
         let enc: IMFTransform =
             CoCreateInstance(&CLSID_MSH264EncoderMFT, None, CLSCTX_INPROC_SERVER)?;
@@ -42,6 +42,11 @@ fn encode(cfg: Config, rx: impl IntoIterator<Item = (i64, Vec<u8>)>) -> Result<(
         codec.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true))?;
         let _ = codec.SetValue(&CODECAPI_AVEncCommonRealTime, &VARIANT::from(true));
         let _ = codec.SetValue(&CODECAPI_AVEncMPVGOPSize, &VARIANT::from(cfg.fps));
+        if cabac {
+            // Keep the stream live: no frame reordering, even in Main profile.
+            codec.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &VARIANT::from(0u32))?;
+            codec.SetValue(&CODECAPI_AVEncH264CABACEnable, &VARIANT::from(true))?;
+        }
         for output in [true, false] {
             let mt = MFCreateMediaType()?;
             mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
@@ -59,7 +64,7 @@ fn encode(cfg: Config, rx: impl IntoIterator<Item = (i64, Vec<u8>)>) -> Result<(
             mt.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             if output {
                 mt.SetUINT32(&MF_MT_AVG_BITRATE, cfg.bitrate)?;
-                mt.SetUINT32(&MF_MT_MPEG2_PROFILE, 66)?;
+                mt.SetUINT32(&MF_MT_MPEG2_PROFILE, if cabac { 77 } else { 66 })?;
                 enc.SetOutputType(0, &mt, 0)?;
             } else {
                 enc.SetInputType(0, &mt, 0)?;
@@ -68,6 +73,21 @@ fn encode(cfg: Config, rx: impl IntoIterator<Item = (i64, Vec<u8>)>) -> Result<(
         let format = enc.GetOutputCurrentType(0)?;
         let mut extra = vec![0; format.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER)? as usize];
         format.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut extra, None)?;
+        Ok((enc, extra))
+    }
+}
+
+fn encode(cfg: Config, rx: impl IntoIterator<Item = (i64, Vec<u8>)>) -> Result<()> {
+    // Fallback uses a fresh transform. Do not retry after emitting a codec
+    // header, because a peer must not see the stream's profile change silently.
+    let (enc, extra) = match configure_encoder(&cfg, true) {
+        Ok(configured) => configured,
+        Err(err) => {
+            eprintln!("Media Foundation Main/CABAC unavailable, using Baseline: {err}");
+            configure_encoder(&cfg, false)?
+        }
+    };
+    unsafe {
         packet(0, 0, &extra)?;
         enc.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
         enc.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
