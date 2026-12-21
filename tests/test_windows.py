@@ -339,6 +339,7 @@ def test_session_notification_only_for_confirmed_shutdown():
         send.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         send.restype = winapi.LRESULT
         # The test sends only to this private Tk window, never to the desktop.
+        assert send(handle, 0x0011, 0, 0) == 1
         send(handle, 0x0016, 0, 0)
         assert not calls
         send(handle, 0x0016, 1, 0)

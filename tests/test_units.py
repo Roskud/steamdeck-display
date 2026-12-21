@@ -1088,6 +1088,29 @@ def test_gui_refresh_uses_cached_screens_while_enumeration_is_blocked(tmp_path, 
         svc.shutdown()
 
 
+def test_virtual_gdi_recovery_is_persistent_and_excludes_gpu_encoders(tmp_path):
+    from dataclasses import replace
+    from deckdisplay_host.service import HostService
+    settings = Settings(str(tmp_path / "s.json"))
+    settings.set("preferred_pipeline", "gdigrab/libx264/cpu")
+    settings.set("capture_guard", True)
+    migrated = Settings(settings.path)
+    assert migrated["avoid_virtual_gdi"]
+    migrated.set("capture_guard", False)
+    service = HostService(Settings(settings.path), lambda *args: None)
+    assert service._session_config().avoid_virtual_gdi
+    screen = _windows_display(virtual=True, vendor=VENDOR_AMD)
+    params = StreamParams(avoid_virtual_gdi=True)
+    info = _windows_ffmpeg()
+    pipes = build_pipelines(screen, params, info, [VENDOR_AMD])
+    assert [(p.capture, p.encoder, p.gdi) for p in pipes] == [("gfxcapture", "libx264", None)]
+    assert "capture_cursor=1" in " ".join(pipes[0].args)
+    assert not build_pipelines(screen, params, replace(info, filters=frozenset()))
+    assert not build_pipelines(replace(screen, hmonitor=0), params, info)
+    assert not build_pipelines(screen, params, replace(info, encoders=frozenset({"h264_amf"})))
+    assert build_pipelines(replace(screen, virtual=False), params, info)[0].capture == "ddagrab"
+
+
 def test_saved_parsec_output_stays_off_dxgi(tmp_path, monkeypatch):
     from deckdisplay_host import service
     calls = []

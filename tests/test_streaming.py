@@ -563,8 +563,21 @@ def test_first_virtual_gdi_stall_stops_without_reopening_capture(ffmpeg_info, mo
     screen.virtual = True
     with FakeClient() as client, SessionRunner(client, ffmpeg_info, display=screen) as run:
         assert run.join(3) == "capture_stalled"
+        assert run.events.last("virtual_capture_stalled")["gdi"] is True
         assert run.events.names().index("virtual_capture_stalled") < run.events.names().index("ended")
         assert run.events.names().count("starting") == 1
+
+
+def test_recovery_never_reopens_a_failed_virtual_pipeline(ffmpeg_info, monkeypatch):
+    from deckdisplay_host import session as module
+    monkeypatch.setattr(module, "build_pipelines", lambda *args: [])
+    screen = make_test_display()
+    screen.virtual = True
+    cfg = SessionConfig(avoid_virtual_gdi=True)
+    with FakeClient() as client, SessionRunner(client, ffmpeg_info, config=cfg, display=screen) as run:
+        assert run.join(3) == "capture_stalled"
+        assert run.events.names().count("virtual_capture_stalled") == 1
+        assert "starting" not in run.events.names()
 
 
 def test_failed_virtual_reader_does_not_restart(ffmpeg_info, monkeypatch):

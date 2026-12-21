@@ -50,6 +50,7 @@ class SessionConfig:
     allow_input: bool = True        # mouse and keyboard from the client
     preferred_pipeline: str = ""    # Pipeline.key that worked last time
     host_name: str = ""
+    avoid_virtual_gdi: bool = False
 
 
 @dataclass
@@ -470,7 +471,8 @@ class StreamSession:
         if width > MAX_DIMENSION or height > MAX_DIMENSION:
             width, height = fit_size(width, height, MAX_DIMENSION, MAX_DIMENSION)
         return StreamParams(fps=fps, bitrate=self._bitrate, width=width, height=height, encoder=cfg.encoder,
-                            capture=cfg.capture, x264_preset=cfg.x264_preset, draw_cursor=cfg.draw_cursor)
+                            capture=cfg.capture, x264_preset=cfg.x264_preset, draw_cursor=cfg.draw_cursor,
+                            avoid_virtual_gdi=cfg.avoid_virtual_gdi)
 
     def _on_item(self, generation: int, item) -> None:
         """Runs on the encoder's reader thread: forwards a config or a frame to the client."""
@@ -538,6 +540,10 @@ class StreamSession:
                             plan_signature = signature
                         pipeline = plan.next()
                         if pipeline is None:
+                            if virtual and params.avoid_virtual_gdi:
+                                self._end("capture_stalled", "virtual Windows Graphics Capture unavailable")
+                                self._emit("virtual_capture_stalled", detail=self._end_detail)
+                                break
                             # Everything failed (locked screen, secure desktop, ...): tell the
                             # client, wait, and start over from the top of the list.
                             self._emit("no_capture")
@@ -585,7 +591,7 @@ class StreamSession:
                         code = encoder.capture_returncode
                         if code:
                             self._end("capture_stalled", "virtual GDI reader exited with code %s" % code)
-                            self._emit("virtual_capture_stalled", detail=self._end_detail)
+                            self._emit("virtual_capture_stalled", detail=self._end_detail, gdi=True)
                             break
                     if not encoder.alive:
                         ran_for = now - self._encoder_started
@@ -597,6 +603,10 @@ class StreamSession:
                             break
                         if isinstance(error, OSError):
                             self._end("lost", "send failed: %s" % error)
+                            break
+                        if virtual and self._config.avoid_virtual_gdi:
+                            self._end("capture_stalled", "virtual Windows Graphics Capture exited")
+                            self._emit("virtual_capture_stalled", detail=self._end_detail)
                             break
                         if got_frame and ran_for > 5.0 and runtime_failures < 3:
                             # It worked and then stopped (resolution change, UAC prompt, ...):
@@ -618,7 +628,7 @@ class StreamSession:
                         # cannot. Do not reopen an unresponsive virtual output.
                         if virtual:
                             self._end("capture_stalled", "virtual GDI frame timeout")
-                            self._emit("virtual_capture_stalled", detail=self._end_detail)
+                            self._emit("virtual_capture_stalled", detail=self._end_detail, gdi=True)
                             break
                         self._generation += 1
                         encoder.stop()

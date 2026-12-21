@@ -45,6 +45,8 @@ class _Gdi:
         return 21
 
     def create_dc(self, dc):
+        if dc is None:
+            return 25
         assert dc == 21
         return 22
 
@@ -122,7 +124,10 @@ def test_frame_uses_only_srccopy_flushes_and_releases_owned_objects(monkeypatch)
         ("dpi", -4), ("select", 22, 24),
         ("blt", 22, 0, 0, 2, 2, 21, 3, 12, 0x00CC0020),
         ("cursor",), ("delete", 63), ("delete", 62),
-        ("draw", 22, -1, -1, 61, 0, 0, 0, None, 3), ("flush",),
+        ("select", 22, 23), ("select", 25, 24),
+        ("draw", 25, -1, -1, 61, 0, 0, 0, None, 3),
+        ("select", 25, 23), ("select", 22, 24), ("flush",),
+        ("delete_dc", 25),
         ("select", 22, 23), ("delete", 24), ("delete_dc", 22), ("delete_dc", 21), ("dpi", 17),
     ]
 
@@ -198,6 +203,44 @@ def test_bad_configuration_does_not_acquire_windows_resources(monkeypatch, optio
     monkeypatch.setattr(g, "_Windows", lambda: pytest.fail("acquired resources"))
     with pytest.raises(ValueError):
         g.capture_frames(_config(**options), io.BytesIO(), Event())
+
+
+@pytest.mark.skipif(g.sys.platform != "win32", reason="Windows GDI")
+def test_windows_arrow_changes_pixels_on_independent_dc():
+    api = g._Windows()
+    load = ctypes.WinDLL("user32").LoadCursorW
+    load.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    load.restype = ctypes.c_void_p
+    arrow = load(None, 32512)
+    assert arrow
+
+    def cursor(ptr):
+        ci = ptr._obj
+        ci.flags, ci.hCursor = g._CURSOR_SHOWING, arrow
+        ci.ptScreenPos.x = ci.ptScreenPos.y = 8
+        return 1
+
+    api.cursor_info = cursor
+    dc, overlay = api.create_dc(None), api.create_dc(None)
+    info = g._BitmapInfo()
+    info.bmiHeader.biSize = ctypes.sizeof(g._BitmapInfoHeader)
+    info.bmiHeader.biWidth, info.bmiHeader.biHeight = 64, -64
+    info.bmiHeader.biPlanes, info.bmiHeader.biBitCount = 1, 32
+    bits = g._HANDLE()
+    bmp = api.create_dib(dc, ctypes.byref(info), 0, ctypes.byref(bits), None, 0)
+    try:
+        assert dc and overlay and bmp and bits.value
+        original = g._select_bitmap(api, dc, bmp)
+        ctypes.memset(bits, 128, 64 * 64 * 4)
+        cfg = _config(width=64, height=64, x=0, y=0)
+        g._draw_cursor(api, dc, cfg, overlay, bmp, original)
+        assert api.flush()
+        assert any(v != 128 for v in ctypes.string_at(bits, 64 * 64 * 4)[::4])
+        assert api.select_object(dc, original) == bmp
+    finally:
+        api.delete_dc(overlay)
+        api.delete_dc(dc)
+        api.delete_object(bmp)
 
 
 def test_idle_gate_forwards_the_first_changed_pixel_and_heartbeat():

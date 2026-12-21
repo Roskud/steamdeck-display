@@ -139,7 +139,14 @@ def _source_monitor(api, rect: _Rect) -> tuple:
     return (monitor, bounds.left, bounds.top, bounds.right, bounds.bottom, mi.szDevice)
 
 
-def _draw_cursor(api, dc, config: _Config) -> None:
+def _select_bitmap(api, dc, bitmap):
+    previous = api.select_object(dc, bitmap)
+    if not previous or previous == _HGDI_ERROR:
+        raise _win_error("SelectObject")
+    return previous
+
+
+def _draw_cursor(api, dc, config: _Config, cursor_dc, bmp, old_bmp) -> None:
     ci = _CursorInfo()
     ci.cbSize = C.sizeof(ci)
     if not api.cursor_info(C.byref(ci)) or not ci.hCursor:
@@ -160,7 +167,16 @@ def _draw_cursor(api, dc, config: _Config) -> None:
         # Negative offsets are intentional: the destination DC's selected DIB
         # clips the left/top edges, preserving the visible part of the cursor.
         # Zero dimensions without DI_DEFAULTSIZE use the icon's actual size.
-        api.draw_icon(dc, x, y, ci.hCursor, 0, 0, 0, None, _DI_NORMAL)
+        # On an indirect adapter DrawIconEx can return success yet leave
+        # alpha cursors invisible. Render into the same DIB on a memory DC
+        # independent of the capture adapter. Never select it into both.
+        _select_bitmap(api, dc, old_bmp)
+        previous = _select_bitmap(api, cursor_dc, bmp)
+        try:
+            api.draw_icon(cursor_dc, x, y, ci.hCursor, 0, 0, 0, None, _DI_NORMAL)
+        finally:
+            _select_bitmap(api, cursor_dc, previous)
+            _select_bitmap(api, dc, bmp)
 
 
 def _write_frame(sink: BinaryIO, data: memoryview, stop: _Stop) -> bool:
@@ -227,7 +243,7 @@ def capture_frames(config: _Config, sink: BinaryIO, stop: _Stop, probe=None) -> 
     dpi = api.set_dpi(_DPI_PM_V2)
     if not dpi:
         raise _win_error("SetThreadDpiAwarenessContext")
-    desktop = dc = bmp = old_bmp = None
+    desktop = dc = cursor_dc = bmp = old_bmp = None
     data = None
     try:
         rect = _Rect(config.x, config.y, config.x + w, config.y + h)
@@ -253,10 +269,11 @@ def capture_frames(config: _Config, sink: BinaryIO, stop: _Stop, probe=None) -> 
         bmp = api.create_dib(desktop, C.byref(info), _DIB_RGB_COLORS, C.byref(bits), None, 0)
         if not bmp or not bits.value:
             raise _win_error("CreateDIBSection")
-        selected = api.select_object(dc, bmp)
-        if not selected or selected == _HGDI_ERROR:
-            raise _win_error("SelectObject")
-        old_bmp = selected
+        old_bmp = _select_bitmap(api, dc, bmp)
+        if config.draw_cursor:
+            cursor_dc = api.create_dc(None)
+            if not cursor_dc:
+                raise _win_error("CreateCompatibleDC(cursor)")
         data = memoryview((C.c_ubyte * (w * h * 4)).from_address(bits.value)).cast("B")
         gate = _IdleGate(fps) if getattr(config, "thin_repeats", False) else None
         period = 1.0 / fps
@@ -277,7 +294,7 @@ def capture_frames(config: _Config, sink: BinaryIO, stop: _Stop, probe=None) -> 
             if probe is not None:
                 probe.stage = "cursor / GdiFlush"
             if config.draw_cursor:
-                _draw_cursor(api, dc, config)
+                _draw_cursor(api, dc, config, cursor_dc, bmp, old_bmp)
             if not api.flush():
                 raise _win_error("GdiFlush")
             if probe is not None:
@@ -298,6 +315,8 @@ def capture_frames(config: _Config, sink: BinaryIO, stop: _Stop, probe=None) -> 
     finally:
         if data is not None:
             data.release()
+        if cursor_dc:
+            api.delete_dc(cursor_dc)
         if old_bmp and api.select_object(dc, old_bmp) in (None, 0, _HGDI_ERROR):
             # Delete the memory DC first if the bitmap could not be deselected.
             api.delete_dc(dc)

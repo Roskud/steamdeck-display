@@ -434,6 +434,7 @@ class HostService:
             fps=int(s["fps"]), bitrate=int(s["bitrate_mbps"]) * 1_000_000, auto_bitrate=bool(s["auto_bitrate"]),
             encoder=s["encoder"], capture=s["capture"], x264_preset=s["x264_preset"], scale=s["scale"],
             draw_cursor=bool(s["draw_cursor"]), touch_mode=s["touch_mode"], allow_input=bool(s["allow_input"]),
+            avoid_virtual_gdi=s["avoid_virtual_gdi"],
             preferred_pipeline=s["preferred_pipeline"], host_name=socket.gethostname(),
         )
 
@@ -733,6 +734,8 @@ class HostService:
 
     def _session_event(self, event: str, data: dict) -> None:
         if event == "virtual_capture_stalled":
+            if data.get("gdi"):
+                self.settings.set("avoid_virtual_gdi", True, save=False)
             self._safety_stop(data["detail"], virtual=True)
             return
         if event == "connected":

@@ -423,6 +423,8 @@ def watch_end_session(widget: int, on_end):
 
     @proc_type
     def callback(window, msg, wparam, lparam, subclass_id, _data):
+        if msg == 0x0011:  # WM_QUERYENDSESSION: never veto Windows shutdown
+            return 1
         if msg == 0x0016:  # WM_ENDSESSION, also sent when logoff was cancelled
             if wparam:
                 try:

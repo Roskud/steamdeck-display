@@ -160,6 +160,7 @@ class StreamParams:
     capture: str = "auto"           # auto | ddagrab | gfxcapture | gdigrab
     x264_preset: str = "superfast"
     draw_cursor: bool = True
+    avoid_virtual_gdi: bool = False
 
 
 @dataclass(frozen=True)
@@ -433,7 +434,12 @@ def build_pipelines(display: Display, params: StreamParams, info: FFmpegInfo, ve
     software_only = (params.capture == "gdigrab" and params.encoder == "x264") or (
         amd_virtual and params.capture in ("auto", "gdigrab") and params.encoder in ("auto", "x264")
     )
-    if display.kind == "windows" and software_only:
+    if display.kind == "windows" and display.virtual and params.avoid_virtual_gdi:
+        # Never route a previously stalled monitor back through BitBlt or AMF.
+        if not display.hmonitor or "gfxcapture" not in info.filters or "libx264" not in info.encoders:
+            return []
+        captures, encoders = ["gfxcapture"], ["libx264"]
+    elif display.kind == "windows" and software_only:
         if "libx264" not in info.encoders:
             return []
         captures, encoders = ["gdigrab"], ["libx264"]

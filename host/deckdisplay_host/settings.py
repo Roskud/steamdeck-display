@@ -13,6 +13,7 @@ log = logging.getLogger("deckdisplay.settings")
 DEFAULTS: Dict[str, Any] = {
     "language": "auto",          # auto | ru | en
     "auto_update": True,
+    "avoid_virtual_gdi": False,  # persistent after a virtual GDI timeout
     "capture_guard": False,  # require explicit display selection after a stall
     "virtual_session_open": False,  # cleared on clean virtual display shutdown
     "auto_connect": True,        # start streaming as soon as a Deck shows up
@@ -86,6 +87,10 @@ class Settings:
                 for key, value in stored.items():
                     if key in DEFAULTS:
                         self._data[key] = self._clean(key, value)
+                # 2.5.4 recorded the stop and last pipeline separately.
+                if (self._data["capture_guard"]
+                        and self._data["preferred_pipeline"].startswith("gdigrab/")):
+                    self._data["avoid_virtual_gdi"] = True
                 # Retire overrides saved by the old UI. Explicit command-line
                 # overrides are applied later. Never undo crash recovery flags.
                 if self._data["encoder"] != "auto" or self._data["capture"] != "auto":
