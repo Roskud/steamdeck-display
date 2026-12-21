@@ -388,17 +388,31 @@ def soak(exe, work):
 
 
 def click_deckdisplay_button(pid, x, y):
-    """Post one mouse click to the disposable runner's specific installed GUI HWND."""
+    """Send a real mouse click, only to the installed program on the hosted VM."""
+    if (os.name != "nt" or os.getenv("GITHUB_ACTIONS") != "true"
+            or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"):
+        raise AssertionError("Native click is only authorized on a disposable GitHub runner")
+
     import ctypes
     from ctypes import wintypes
+    from deckdisplay_host import winapi
 
-    user = ctypes.WinDLL("user32", use_last_error=True)
+    user = winapi.user32
     callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
     user.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
     user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     user.IsWindowVisible.argtypes = [wintypes.HWND]
-    user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    user.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+    user.SetForegroundWindow.argtypes = [wintypes.HWND]
+    user.GetForegroundWindow.restype = wintypes.HWND
+    user.WindowFromPoint.argtypes = [wintypes.POINT]
+    user.WindowFromPoint.restype = wintypes.HWND
+    user.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user.GetAncestor.restype = wintypes.HWND
+    user.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+    user.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
 
     @callback_type
     def visit(handle, _):
@@ -415,10 +429,48 @@ def click_deckdisplay_button(pid, x, y):
     user.EnumWindows(visit, 0)
     if len(windows) != 1:
         raise AssertionError(f"expected exactly one visible DeckDisplay HWND, got {windows}")
-    position = (y << 16) | x
-    for message, flags in [(0x0201, 1), (0x0202, 0)]:  # WM_LBUTTONDOWN / WM_LBUTTONUP
-        if not user.PostMessageW(windows[0], message, flags, position):
-            raise ctypes.WinError(ctypes.get_last_error())
+    hwnd = windows[0]
+    # The SDL window is fixed-size and the software renderer does not set a
+    # logical scale. Confirm the button's client pixel is inside the window,
+    # then resolve that pixel on the Windows desktop rather than guessing DPI.
+    rect = wintypes.RECT()
+    if not user.GetClientRect(hwnd, ctypes.byref(rect)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if not (rect.left <= x < rect.right and rect.top <= y < rect.bottom):
+        raise AssertionError(f"Auto-connect target ({x},{y}) outside client {rect.right}x{rect.bottom}")
+    point = wintypes.POINT(x, y)
+    if not user.ClientToScreen(hwnd, ctypes.byref(point)):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+    user.SetForegroundWindow(hwnd)
+    focus_deadline = time.monotonic() + 2
+    while user.GetForegroundWindow() != hwnd:
+        if time.monotonic() >= focus_deadline:
+            raise AssertionError(f"hosted DeckDisplay HWND {hwnd} did not receive mouse focus")
+        time.sleep(.025)
+    if not user.SetCursorPos(point.x, point.y):
+        raise ctypes.WinError(ctypes.get_last_error())
+    # SDL on Windows can treat a posted button message as an unfocused mouse
+    # action. Give it a real pointer move and explicitly verify the actual
+    # foreground target before sending any button input.
+    time.sleep(.075)
+    located = wintypes.POINT()
+    if not user.GetCursorPos(ctypes.byref(located)) or (located.x, located.y) != (point.x, point.y):
+        raise AssertionError(f"hosted pointer did not land at {point.x},{point.y}")
+    target = user.WindowFromPoint(point)
+    if user.GetForegroundWindow() != hwnd or user.GetAncestor(target, 2) != hwnd:  # GA_ROOT
+        raise AssertionError(f"refusing click: point {point.x},{point.y} does not hit foreground HWND {hwnd}")
+
+    clicks = (winapi.INPUT * 2)()
+    for index, flags in enumerate((winapi.MOUSEEVENTF_LEFTDOWN, winapi.MOUSEEVENTF_LEFTUP)):
+        clicks[index].type = winapi.INPUT_MOUSE
+        clicks[index].mi.dwFlags = flags
+    sent = user.SendInput(len(clicks), clicks, ctypes.sizeof(winapi.INPUT))
+    if sent != len(clicks):
+        if sent == 1:  # avoid leaving the hosted desktop button pressed
+            user.SendInput(1, ctypes.byref(clicks[1]), ctypes.sizeof(winapi.INPUT))
+        raise AssertionError(f"hosted SendInput queued {sent}/2 mouse button events")
+
 
 
 def reconnect_virtual_display(exe, work, case):
