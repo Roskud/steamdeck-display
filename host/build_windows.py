@@ -58,14 +58,12 @@ DeckDisplay {version} - Steam Deck as a second monitor
 =====================================================
 
 1. On the Steam Deck: install and start DeckDisplay (see the project page).
-2. On this PC: run DeckDisplay.exe. Connect the Deck with a USB-C cable or
-   keep both on the same network: it is found and streaming starts by itself.
-3. To make the Deck a separate second screen (not a copy of the main one),
-   press "Install the virtual display" in the program (the Parsec virtual
-   display driver comes with it, in the drivers folder).
+2. Launch DeckDisplay.exe and choose Mirror (1) or Extend (2).
+   Use Connect or Stop to control discovery. F8 writes diagnostics.json.
+3. Extend requires a dedicated, parked MttVDD 26.12.3 lab target.
+   See docs/vdd-audit.md. Parsec is only for explicit rollback.
 
-Keep this folder together: DeckDisplay.exe needs deckdisplay-video.exe, _internal and
-drivers.
+Keep DeckDisplay.exe and deckdisplay-video.exe together.
 
 Project page, instructions, troubleshooting:
   https://github.com/Roskud/steamdeck-display
@@ -76,14 +74,12 @@ DeckDisplay {version} - Steam Deck как второй монитор
 ====================================================
 
 1. На Steam Deck: установите и запустите DeckDisplay (см. страницу проекта).
-2. На этом ПК: запустите DeckDisplay.exe. Соедините Deck кабелем USB-C или
-   оставьте оба устройства в одной сети: программа найдёт Deck и начнёт
-   трансляцию сама.
-3. Чтобы Deck стал отдельным вторым экраном (а не копией основного),
-   нажмите в программе «Установить виртуальный дисплей» (драйвер
-   виртуального дисплея Parsec лежит в папке drivers).
+2. Откройте DeckDisplay.exe, выберите «Дублировать» (1) или «Расширить» (2).
+   Кнопка «Стоп» отменяет подключение. F8 сохраняет diagnostics.json.
+3. Для «Расширить» нужен выделенный отключённый монитор MttVDD 26.12.3
+   в тестовой Windows. См. docs/vdd-audit.md. Parsec оставлен для явного отката.
 
-Не разделяйте папку: DeckDisplay.exe нужны deckdisplay-video.exe, drivers.
+Держите DeckDisplay.exe и deckdisplay-video.exe в одной папке.
 
 Страница проекта, инструкция, решение проблем:
   https://github.com/Roskud/steamdeck-display

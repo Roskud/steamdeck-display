@@ -159,7 +159,7 @@ pub fn install(path: PathBuf, digest: String) -> Result<()> {
         return Err("changed installer".into());
     }
     let file = win::wide(path.to_str().ok_or("invalid path")?);
-    let params = win::wide("/SILENT /NORESTART /MERGETASKS=\"!virtualdisplay\"");
+    let params = win::wide("/SILENT /NORESTART /MERGETASKS=\"!parsecrollback\"");
     let run = win::wide("open");
     let result = unsafe {
         windows_sys::Win32::UI::Shell::ShellExecuteW(

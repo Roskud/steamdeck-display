@@ -89,10 +89,11 @@ jobs:
           $app = Join-Path $env:ProgramFiles 'DeckDisplay'
           $uninstaller = Join-Path $app 'unins000.exe'
           if (Test-Path -LiteralPath $app) { throw 'Expected a clean VM without DeckDisplay' }
+          $env:DECKDISPLAY_DRIVER = "parsec"
           $setup = (Resolve-Path 'candidate-files/DeckDisplay-Setup-x64.exe').Path
           $common = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-')
           try {
-              $install = Start-Process -FilePath $setup -ArgumentList ($common + '/MERGETASKS=virtualdisplay') -Wait -PassThru -WindowStyle Hidden
+              $install = Start-Process -FilePath $setup -ArgumentList ($common + '/MERGETASKS=parsecrollback') -Wait -PassThru -WindowStyle Hidden
               if ($install.ExitCode -ne 0) { throw "Hosted setup exit $($install.ExitCode)" }
               python -u tests/rust_touch_windows.py (Join-Path $app 'DeckDisplay.exe') --extend
               if ($LASTEXITCODE -ne 0) { throw "Virtual native touch probe exited $LASTEXITCODE" }
