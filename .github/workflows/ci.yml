@@ -11,6 +11,10 @@ on:
         description: "Publish a GitHub release (v + the VERSION file) from this build"
         type: boolean
         default: false
+      prerelease:
+        description: "Publish a non-stable vVERSION-rc.RUN_NUMBER prerelease from this build"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -216,8 +220,8 @@ jobs:
 
   release:
     name: Publish the release
-    # Only for version tags, or when started by hand with "publish" ticked.
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    # Version tags keep the stable path. Manual runs must explicitly choose a channel.
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && (inputs.publish || inputs.prerelease))
     needs: [linux, windows, windows-build, deck-build, usb-link]
     runs-on: ubuntu-latest
     permissions:
@@ -233,13 +237,21 @@ jobs:
         run: |
           version="$(cat VERSION)"
           tag="v$version"
-          if [ "${GITHUB_REF#refs/tags/}" != "$GITHUB_REF" ] && [ "${GITHUB_REF#refs/tags/}" != "$tag" ]; then
+          release_options=()
+          if [ "${{ inputs.prerelease }}" = "true" ]; then
+            if [ "${{ inputs.publish }}" = "true" ] || [ "${GITHUB_REF#refs/tags/}" != "$GITHUB_REF" ]; then
+              echo "Prerelease requires a manual run without the stable publish option." >&2
+              exit 1
+            fi
+            tag="v$version-rc.$GITHUB_RUN_NUMBER"
+            release_options=(--prerelease)
+          elif [ "${GITHUB_REF#refs/tags/}" != "$GITHUB_REF" ] && [ "${GITHUB_REF#refs/tags/}" != "$tag" ]; then
             echo "The tag ${GITHUB_REF#refs/tags/} does not match the VERSION file ($version)." >&2
             exit 1
           fi
           ls -lR artifacts
-          gh release create "$tag" --target "$GITHUB_SHA" --title "DeckDisplay $version" \
-            --notes-file docs/RELEASE_NOTES.md \
+          gh release create "$tag" --target "$GITHUB_SHA" --title "DeckDisplay ${tag#v}" \
+            "${release_options[@]}" --notes-file docs/RELEASE_NOTES.md \
             artifacts/DeckDisplay-Windows-x64/DeckDisplay-Setup-x64.exe \
             artifacts/DeckDisplay-Windows-x64/DeckDisplay-Windows-x64.zip \
             artifacts/DeckDisplay-SteamDeck/DeckDisplay-SteamDeck.tar.gz \
