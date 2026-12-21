@@ -1,6 +1,9 @@
 use super::*;
 use std::{
-    sync::mpsc::{RecvTimeoutError, sync_channel},
+    sync::{
+        Mutex,
+        mpsc::{RecvTimeoutError, sync_channel},
+    },
     time::Instant,
 };
 use windows_sys::Win32::System::Power::*;
@@ -12,11 +15,66 @@ impl Drop for Awake {
         }
     }
 }
-struct Encoder(Child);
-impl Drop for Encoder {
+const ENCODER_STOP_BUDGET: Duration = Duration::from_millis(1500);
+const ENCODER_STOP_POLL: Duration = Duration::from_millis(25);
+const ENCODER_STILL_RUNNING: &str = "The previous capture worker is still stopping. Wait and reconnect manually; if it stays stuck, restart Windows.";
+// Held by the stream supervisor before attaching a virtual display until it
+// is detached. An unconfirmed worker remains here across session attempts.
+static ENCODER_SLOT: Mutex<Option<Child>> = Mutex::new(None);
+
+fn encoder_ready<T>(slot: &mut Option<T>, mut exited: impl FnMut(&mut T) -> bool) -> bool {
+    if let Some(worker) = slot.as_mut() {
+        if !exited(worker) {
+            return false;
+        }
+        *slot = None;
+    }
+    true
+}
+
+fn wait_for_encoder_exit(
+    mut exited: impl FnMut() -> bool,
+    mut now: impl FnMut() -> Instant,
+    mut pause: impl FnMut(Duration),
+) -> bool {
+    let deadline = now() + ENCODER_STOP_BUDGET;
+    loop {
+        if exited() {
+            return true;
+        }
+        let remaining = deadline.saturating_duration_since(now());
+        if remaining.is_zero() {
+            return false;
+        }
+        pause(remaining.min(ENCODER_STOP_POLL));
+    }
+}
+
+struct Encoder<'a> {
+    child: Option<Child>,
+    quarantine: &'a mut Option<Child>,
+    state: &'a Signals,
+}
+impl Drop for Encoder<'_> {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let Some(mut child) = self.child.take() else {
+            return;
+        };
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        // Windows can accept termination while pending driver I/O still
+        // prevents exit. Only a confirmed exit permits another capture worker.
+        let _ = child.kill();
+        if !wait_for_encoder_exit(
+            || matches!(child.try_wait(), Ok(Some(_))),
+            Instant::now,
+            thread::sleep,
+        ) {
+            *self.quarantine = Some(child);
+            self.state.no_retry.store(true, Ordering::Release);
+            log(ENCODER_STILL_RUNNING);
+        }
     }
 }
 struct Link(TcpStream);
@@ -179,8 +237,15 @@ impl Drop for InputReader {
 
 fn negotiated_fps(settings: &Value, refresh: &str) -> u64 {
     // Older releases stored 0 for automatic; never clamp that sentinel to 15.
-    let requested = settings["fps"].as_u64().filter(|&fps| fps != 0).unwrap_or(60);
-    let peer = refresh.parse::<u64>().ok().filter(|&hz| hz != 0).unwrap_or(60);
+    let requested = settings["fps"]
+        .as_u64()
+        .filter(|&fps| fps != 0)
+        .unwrap_or(60);
+    let peer = refresh
+        .parse::<u64>()
+        .ok()
+        .filter(|&hz| hz != 0)
+        .unwrap_or(60);
     requested.clamp(15, 60).min(peer.clamp(15, 60))
 }
 
@@ -230,6 +295,16 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
     let pattern = flag("--test-pattern");
     if pattern && !address.ip().is_loopback() {
         return Err("only loopback".into());
+    }
+    let mut encoder_slot = ENCODER_SLOT.try_lock().map_err(|_| {
+        state.no_retry.store(true, Ordering::Release);
+        io::Error::other("Another capture session is still stopping. Wait and reconnect manually.")
+    })?;
+    if !encoder_ready(&mut *encoder_slot, |child| {
+        matches!(child.try_wait(), Ok(Some(_)))
+    }) {
+        state.no_retry.store(true, Ordering::Release);
+        return Err(ENCODER_STILL_RUNNING.into());
     }
     let before = if pattern { vec![] } else { win::screens() };
     let mut display = None;
@@ -307,37 +382,47 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
         if pattern { "test pattern" } else { "WGC" }
     ));
     'restart: loop {
-        if state.done.load(Ordering::Acquire) {
+        if encoder_slot.is_some() {
+            return Err(ENCODER_STILL_RUNNING.into());
+        }
+        if state.done.load(Ordering::Acquire) || state.no_retry.load(Ordering::Acquire) {
             break;
         }
         if let Some(driver) = display.as_mut() {
             driver.progress()?;
         }
-        let mut worker = Encoder(
-            hidden(helper())
-                .args([
-                    if pattern { "pattern" } else { "monitor" },
-                    &d.id.to_string(),
-                    &w.to_string(),
-                    &h.to_string(),
-                    &fps.to_string(),
-                    &bitrate.to_string(),
-                    cursor,
-                    &d.w.to_string(),
-                    &d.h.to_string(),
-                ])
-                .stdout(Stdio::piped())
-                .stderr(
-                    fs::OpenOptions::new()
-                        .append(true)
-                        .create(true)
-                        .open(logfile())?,
-                )
-                .spawn()?,
-        );
+        let mut worker = Encoder {
+            child: Some(
+                hidden(helper())
+                    .args([
+                        if pattern { "pattern" } else { "monitor" },
+                        &d.id.to_string(),
+                        &w.to_string(),
+                        &h.to_string(),
+                        &fps.to_string(),
+                        &bitrate.to_string(),
+                        cursor,
+                        &d.w.to_string(),
+                        &d.h.to_string(),
+                    ])
+                    .stdout(Stdio::piped())
+                    .stderr(
+                        fs::OpenOptions::new()
+                            .append(true)
+                            .create(true)
+                            .open(logfile())?,
+                    )
+                    .spawn()?,
+            ),
+            quarantine: &mut encoder_slot,
+            state: &state,
+        };
+        let child = worker.child.as_mut().unwrap();
         let mut first_frame = FirstFrame::new(Instant::now());
-        let mut meter = meter::Meter::start(&worker.0);
-        let mut stdout = worker.0.stdout.take().unwrap();
+        let mut meter = meter::Meter::start(child);
+        let mut stdout = child.stdout.take().unwrap();
+        // rx is dropped before worker on every exit (reverse declaration order),
+        // releasing a reader blocked in send. Do not join a reader in pipe I/O.
         let (tx, rx) = sync_channel(1);
         thread::spawn(move || {
             while let Ok(p) = packet(&mut stdout) {
@@ -379,7 +464,7 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
             }
             let rtt = state.rtt.load(Ordering::Relaxed);
             meter.rtt = meter.rtt.max(rtt);
-            meter.update(&worker.0);
+            meter.update(child);
             if ping == 0 || us() - ping >= 750000 {
                 ping = us();
                 let mut buf = vec![];
@@ -428,6 +513,9 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
     }
     log(&format!("Stopping capture after {index} frames"));
     let _ = send(s, 7, 0, b"disconnect");
+    if encoder_slot.is_some() {
+        return Err(ENCODER_STILL_RUNNING.into());
+    }
     Ok(())
 }
 
@@ -435,6 +523,47 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
 mod tests {
     use super::*;
     use std::{net::TcpListener, sync::mpsc::channel};
+
+    #[test]
+    fn encoder_exit_wait_is_bounded_even_when_exit_cannot_be_confirmed() {
+        use std::cell::Cell;
+        let start = Instant::now();
+        let now = Cell::new(start);
+        let probes = Cell::new(0);
+        assert!(!wait_for_encoder_exit(
+            || {
+                probes.set(probes.get() + 1);
+                false
+            },
+            || now.get(),
+            |pause| now.set(now.get() + pause),
+        ));
+        assert_eq!(now.get() - start, ENCODER_STOP_BUDGET);
+        assert_eq!(probes.get(), 61);
+    }
+
+    #[test]
+    fn encoder_exit_wait_stops_on_confirmation_without_using_full_budget() {
+        use std::cell::Cell;
+        let start = Instant::now();
+        let now = Cell::new(start);
+        assert!(wait_for_encoder_exit(
+            || now.get() - start >= ENCODER_STOP_POLL * 2,
+            || now.get(),
+            |pause| now.set(now.get() + pause),
+        ));
+        assert_eq!(now.get() - start, ENCODER_STOP_POLL * 2);
+    }
+
+    #[test]
+    fn encoder_quarantine_blocks_next_session_until_exit_is_confirmed() {
+        let mut slot = Some("old child");
+        assert!(!encoder_ready(&mut slot, |_| false));
+        assert_eq!(slot, Some("old child"));
+        assert!(encoder_ready(&mut slot, |_| true));
+        assert!(slot.is_none());
+        assert!(encoder_ready(&mut slot, |_| panic!("no child to probe")));
+    }
 
     #[test]
     fn upgrade_preserves_automatic_and_explicit_capture_rates() {
