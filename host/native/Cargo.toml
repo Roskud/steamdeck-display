@@ -7,5 +7,5 @@ publish = false
 [dependencies]
 windows-capture = "=2.0.1"
 yuv = "=0.8.23"
-windows = { version = "=0.62.2", features = ["Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Variant", "Win32_System_Ole"] }
+windows = { version = "=0.62.2", features = ["Win32_Graphics_Direct3D11","Win32_Graphics_Dxgi_Common","Win32_Media_MediaFoundation", "Win32_System_Com", "Win32_System_Variant", "Win32_System_Ole"] }
 fast_image_resize = {version = "=6.2.0", features=["only_u8x4"]}

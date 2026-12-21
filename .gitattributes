@@ -2,8 +2,6 @@ host/installer/*.iss -text
 # Count shipping code and build tools. Keep test fixtures and the pre-3.0
 # compatibility implementation out of GitHub's language chart.
 client/src/** linguist-detectable=false
-client/src/font_data.h linguist-generated=true
-client/Makefile linguist-detectable=false
 tests/** linguist-detectable=false
 host/deckdisplay_host/*.py linguist-detectable=false
 host/deckdisplay_host/update.py linguist-detectable=true

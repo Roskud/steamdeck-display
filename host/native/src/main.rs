@@ -11,6 +11,8 @@ use std::{
     },
     time::Instant,
 };
+use windows::Win32::Graphics::{Direct3D11::*, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM};
+use windows_capture::d3d11::StagingTexture;
 use windows_capture::{
     capture::{Context, GraphicsCaptureApiHandler},
     frame::Frame,
@@ -20,6 +22,14 @@ use windows_capture::{
     window::Window,
 };
 use yuv::*;
+
+// The mapped slice is valid only on the capture thread, up to Unmap.
+struct Readback<'a>(&'a ID3D11DeviceContext, &'a ID3D11Texture2D);
+impl Drop for Readback<'_> {
+    fn drop(&mut self) {
+        unsafe { self.0.Unmap(self.1, 0) }
+    }
+}
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 #[derive(Clone, Copy)]
 struct Config {
@@ -32,23 +42,58 @@ struct Config {
 }
 // WGC must never wait for a slow transform. Only replace unencoded images.
 type Latest = Arc<Mutex<Option<(i64, Vec<u8>)>>>;
+// Older Windows releases cannot set a target WGC callback interval. Skip
+// excess callbacks before touching the staging texture or converting pixels.
+struct SoftwarePacer {
+    period: i64,
+    next_tick: i64,
+}
+impl SoftwarePacer {
+    fn new(fps: u32) -> Self {
+        Self {
+            period: 10_000_000 / i64::from(fps),
+            next_tick: 0,
+        }
+    }
+
+    fn accept(&mut self, ticks: i64) -> bool {
+        if ticks + 5_000 < self.next_tick {
+            return false;
+        }
+        // Keep phase when the source's cadence is uneven. After a long static
+        // desktop, start a fresh interval rather than catching up old frames.
+        self.next_tick = if ticks >= self.next_tick + self.period {
+            ticks + self.period
+        } else {
+            self.next_tick + self.period
+        };
+        true
+    }
+}
 struct Capture {
     cfg: Config,
     tx: SyncSender<()>,
     latest: Latest,
-    next_tick: i64,
+    staging: StagingTexture,
+    pacer: Option<SoftwarePacer>,
     start: Instant,
     resize: Resizer,
 }
 impl GraphicsCaptureApiHandler for Capture {
-    type Flags = (Config, SyncSender<()>, Latest);
+    type Flags = (Config, SyncSender<()>, Latest, bool);
     type Error = Box<dyn std::error::Error + Send + Sync>;
     fn new(ctx: Context<Self::Flags>) -> Result<Self> {
         Ok(Self {
             cfg: ctx.flags.0,
             tx: ctx.flags.1,
             latest: ctx.flags.2,
-            next_tick: 0,
+            staging: StagingTexture::new(
+                &ctx.device,
+                ctx.flags.0.sw,
+                ctx.flags.0.sh,
+                DXGI_FORMAT_B8G8R8A8_UNORM,
+            )?,
+            pacer: ctx.flags.3.then(|| SoftwarePacer::new(ctx.flags.0.fps)),
             start: Instant::now(),
             resize: Resizer::new(),
         })
@@ -59,15 +104,24 @@ impl GraphicsCaptureApiHandler for Capture {
             return Err(format!("size changed {fw}x{fh}").into());
         }
         let ticks = (self.start.elapsed().as_nanos() / 100) as i64;
-        if ticks + 5000 < self.next_tick {
+        if self.pacer.as_mut().is_some_and(|pacer| !pacer.accept(ticks)) {
             return Ok(());
         }
-        let period = 10_000_000 / self.cfg.fps as i64;
-        self.next_tick = (self.next_tick + period).max(ticks + period / 2);
-        let mut buffer = frame.buffer()?;
-        let stride = buffer.row_pitch();
-        let pixels = convert(self.cfg, buffer.as_raw_buffer(), stride, &mut self.resize)?;
-        drop(buffer);
+        // Allocate one staging resource per session instead of one per presentation.
+        let context = frame.device_context();
+        let target = self.staging.texture();
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        let pixels = unsafe {
+            context.CopyResource(target, frame.as_raw_texture());
+            context.Map(target, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            let _guard = Readback(context, target);
+            if mapped.pData.is_null() || mapped.RowPitch < fw * 4 {
+                return Err("invalid WGC texture pitch".into());
+            }
+            let len = mapped.RowPitch as usize * fh as usize;
+            let source = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), len);
+            convert(self.cfg, source, mapped.RowPitch, &mut self.resize)?
+        };
         *self.latest.lock().unwrap() = Some((ticks, pixels));
         if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = self.tx.try_send(()) {
             return Err("encoder stopped".into());
@@ -234,7 +288,48 @@ fn main() -> Result<()> {
         "window" => Window::from_raw_hwnd(handle).try_into()?,
         _ => return Err("unknown source".into()),
     };
-    let settings=Settings::new(item,cursor,DrawBorderSettings::WithoutBorder,SecondaryWindowSettings::Default,if cfg.fps<60 && windows_capture::graphics_capture_api::GraphicsCaptureApi::is_minimum_update_interval_supported().unwrap_or(false) { MinimumUpdateIntervalSettings::Custom(std::time::Duration::from_secs_f64(1.0/cfg.fps as f64)) } else {MinimumUpdateIntervalSettings::Default},DirtyRegionSettings::Default,ColorFormat::Bgra8,(cfg,tx,latest));
+    let native_pacing = windows_capture::graphics_capture_api::GraphicsCaptureApi::is_minimum_update_interval_supported()
+        .unwrap_or(false);
+    let interval = if native_pacing {
+        MinimumUpdateIntervalSettings::Custom(std::time::Duration::from_secs_f64(
+            1.0 / f64::from(cfg.fps),
+        ))
+    } else {
+        MinimumUpdateIntervalSettings::Default
+    };
+    let settings = Settings::new(
+        item,
+        cursor,
+        DrawBorderSettings::WithoutBorder,
+        SecondaryWindowSettings::Default,
+        interval,
+        DirtyRegionSettings::Default,
+        ColorFormat::Bgra8,
+        (cfg, tx, latest, !native_pacing),
+    );
     Capture::start(settings).map_err(|e| format!("{e:?}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SoftwarePacer;
+
+    #[test]
+    fn caps_a_high_refresh_source_without_delaying_the_first_frame() {
+        let mut pacer = SoftwarePacer::new(30);
+        assert!(pacer.accept(0));
+        let accepted = (1..144)
+            .filter(|&frame| pacer.accept(frame * 10_000_000 / 144))
+            .count();
+        assert_eq!(accepted + 1, 30);
+    }
+
+    #[test]
+    fn resumes_after_an_idle_desktop_without_a_catchup_burst() {
+        let mut pacer = SoftwarePacer::new(30);
+        assert!(pacer.accept(0));
+        assert!(pacer.accept(10_000_000));
+        assert!(!pacer.accept(10_000_001));
+    }
 }

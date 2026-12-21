@@ -1,3 +1,6 @@
+#[path = "deck/tx.rs"]
+mod tx;
+
 use deckdisplay::{ui::*, *};
 use openh264::{decoder::Decoder, formats::YUVSource};
 use sdl2::{
@@ -6,7 +9,7 @@ use sdl2::{
 };
 use std::{
     io,
-    net::{Shutdown, TcpListener, TcpStream, UdpSocket},
+    net::{TcpListener, TcpStream, UdpSocket},
     sync::{Arc, Mutex},
     thread,
     time::Duration,
@@ -21,8 +24,9 @@ struct Frame {
 struct State {
     frame: Option<Frame>,
     spare: Option<Frame>,
-    tx: Option<TcpStream>,
-    retry: u64,
+    tx: Option<tx::Tx>,
+    input_ready: bool,
+    retry: tx::IdrRetry,
     count: u64,
     drop: u64,
     bytes: u64,
@@ -33,18 +37,17 @@ struct State {
 }
 type Shared = Arc<Mutex<State>>;
 impl State {
-    fn write(&mut self, kind: u8, p: &[u8]) {
-        if let Some(s) = self.tx.as_mut() {
-            if send(s, kind, 0, p).is_err() {
-                let _ = s.shutdown(Shutdown::Both);
-            }
+    fn write(&self, kind: u8, p: &[u8]) {
+        if matches!(kind, DD_MSG_INPUT | DD_MSG_STATS) && !self.input_ready {
+            return;
+        }
+        if let Some(tx) = &self.tx {
+            tx.enqueue(kind, p);
         }
     }
-    fn bye(&mut self, reason: &str) {
-        self.write(7, reason.as_bytes());
-        if let Some(s) = self.tx.take() {
-            let _ = s.shutdown(Shutdown::Both);
-        }
+    fn bye(&mut self, reason: &str) -> Option<thread::JoinHandle<()>> {
+        self.input_ready = false;
+        self.tx.take().and_then(|tx| tx.finish(reason))
     }
 }
 fn session(mut stream: TcpStream, shared: &Shared, info: &str) -> io::Result<()> {
@@ -66,7 +69,7 @@ fn session(mut stream: TcpStream, shared: &Shared, info: &str) -> io::Result<()>
     )?;
     {
         let mut a = shared.lock().unwrap();
-        a.tx = Some(stream.try_clone()?);
+        a.tx = Some(tx::Tx::start(&stream)?);
         a.serial += 1;
         a.host = host.clone();
     }
@@ -83,6 +86,7 @@ fn session(mut stream: TcpStream, shared: &Shared, info: &str) -> io::Result<()>
                 }
                 extra = bytes[16..16 + n].to_vec();
                 decoder = Some(Decoder::new().map_err(io::Error::other)?);
+                shared.lock().unwrap().input_ready = true;
             }
             DD_MSG_VIDEO_FRAME if bytes.len() > DD_VIDEO_FRAME_FIXED => {
                 let Some(d) = decoder.as_mut() else { continue };
@@ -130,9 +134,8 @@ fn session(mut stream: TcpStream, shared: &Shared, info: &str) -> io::Result<()>
                         a.spare = Some(old);
                         a.drop += 1
                     }
-                    a.retry = 0;
-                } else if a.retry == 0 {
-                    a.retry = us() + 1500000;
+                    a.retry = tx::IdrRetry::default();
+                } else if a.retry.failed(us()) {
                     a.write(DD_MSG_REQUEST_IDR, &[]);
                 }
             }
@@ -199,7 +202,8 @@ fn listen(a: Shared, refresh: i32) -> io::Result<()> {
             let mut s = a.lock().unwrap();
             s.frame = None;
             s.tx = None;
-            s.retry = 0;
+            s.input_ready = false;
+            s.retry = tx::IdrRetry::default();
         }
     });
     Ok(())
@@ -431,7 +435,9 @@ fn main() -> Result<(), String> {
             menu = false;
             match i {
                 1 => stats = !stats,
-                2 => a.lock().unwrap().bye("disconnect"),
+                2 => {
+                    let _ = a.lock().unwrap().bye("user");
+                }
                 3 => break 'app,
                 _ => {}
             }
@@ -450,8 +456,7 @@ fn main() -> Result<(), String> {
                 fingers.fill(None);
                 sdl.mouse().show_cursor(!active);
             }
-            if s.retry != 0 && now >= s.retry {
-                s.retry = now + 1500000;
+            if s.retry.poll(now) {
                 s.write(DD_MSG_REQUEST_IDR, &[])
             }
             if now - last >= 1000000 {
@@ -600,11 +605,18 @@ fn main() -> Result<(), String> {
         }
         c.present();
     }
-    let mut s = a.lock().unwrap();
-    s.bye("quit");
+    let (writer, count, dropped) = {
+        let mut s = a.lock().unwrap();
+        (s.bye("quit"), s.count, s.drop)
+    };
+    if let Some(writer) = writer {
+        // This is process exit; SDL has already stopped. Never wait here
+        // while holding the state lock needed by the network receiver.
+        let _ = writer.join();
+    }
     println!(
-        "RESULT rendered={rendered} received={} dropped={} decoder=CPU size={}x{} queue=0",
-        s.count, s.drop, size.0, size.1
+        "RESULT rendered={rendered} received={count} dropped={dropped} decoder=CPU size={}x{} queue=0",
+        size.0, size.1
     );
     Ok(())
 }
@@ -616,5 +628,42 @@ fn hit(x: i32, y: i32) -> Option<usize> {
         Some(((y - 288) / 80) as usize)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod input_transport_tests {
+    use super::*;
+
+    #[test]
+    fn loopback_does_not_send_unconfigured_input_and_drains_controls_before_bye() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .set_write_timeout(Some(Duration::from_millis(250)))
+            .unwrap();
+        let (mut host, _) = listener.accept().unwrap();
+        host.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut state = State {
+            tx: Some(tx::Tx::start(&client).unwrap()),
+            ..State::default()
+        };
+        let mut event = [0; DD_INPUT_EVENT_SIZE];
+        event[..3].copy_from_slice(&[DD_IN_KEY, 0, 1]);
+        state.write(DD_MSG_INPUT, &event); // ignored before VIDEO_CONFIG
+        state.write(DD_MSG_STATS, b"not configured");
+        state.write(DD_MSG_PONG, b"pong");
+        state.input_ready = true;
+        state.write(DD_MSG_INPUT, &event);
+        event[2] = 0;
+        state.write(DD_MSG_INPUT, &event);
+        let writer = state.bye("user").unwrap();
+        assert_eq!(recv(&mut host).unwrap(), (DD_MSG_PONG, 0, b"pong".to_vec()));
+        let (kind, _, payload) = recv(&mut host).unwrap();
+        assert_eq!((kind, payload[2]), (DD_MSG_INPUT, 1));
+        assert_eq!(recv(&mut host).unwrap(), (DD_MSG_INPUT, 0, event.to_vec()));
+        assert_eq!(recv(&mut host).unwrap(), (DD_MSG_BYE, 0, b"user".to_vec()));
+        writer.join().unwrap();
+        assert!(!state.input_ready && state.tx.is_none());
     }
 }
