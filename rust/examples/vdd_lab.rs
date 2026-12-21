@@ -153,6 +153,13 @@ impl OneTimeConsent {
                 String::from_utf16_lossy(&buffer[..count.max(0) as usize])
             }
         }
+        fn class_name(window: HWND) -> String {
+            unsafe {
+                let mut class = [0u16; 64];
+                let count = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
+                String::from_utf16_lossy(&class[..count.max(0) as usize])
+            }
+        }
         unsafe extern "system" fn top(window: HWND, data: LPARAM) -> i32 {
             unsafe {
                 let windows = &mut *(data as *mut Vec<HWND>);
@@ -165,13 +172,7 @@ impl OneTimeConsent {
         unsafe extern "system" fn child(window: HWND, data: LPARAM) -> i32 {
             unsafe {
                 let controls = &mut *(data as *mut Vec<(HWND, String, String)>);
-                let mut class = [0u16; 64];
-                let count = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
-                controls.push((
-                    window,
-                    String::from_utf16_lossy(&class[..count.max(0) as usize]),
-                    text(window),
-                ));
+                controls.push((window, class_name(window), text(window)));
             }
             1
         }
@@ -191,6 +192,11 @@ impl OneTimeConsent {
                     let mut windows = Vec::new();
                     unsafe { EnumWindows(Some(top), &mut windows as *mut _ as LPARAM) };
                     for window in windows {
+                        // Exclude the Windows Security app (DirectUIHWND): publisher
+                        // consent is a native modal dialog (#32770).
+                        if class_name(window) != "#32770" {
+                            continue;
+                        }
                         let title = text(window);
                         if !matches!(title.as_str(), "Windows Security" | "Безопасность Windows")
                         {
