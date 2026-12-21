@@ -62,7 +62,7 @@ jobs:
             if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'SignPath Foundation') { throw "Signature rejected $file" }
           }
           Write-Host "Verified Windows signatures and package hashes. Starting pinned SetupAPI provisioning with one-time publisher consent."
-          $output = @(& rust/target/release/examples/vdd_lab.exe --install-in-disposable-vm driver 2>&1 | Out-String)
+          $output = @(& rust/target/release/examples/vdd_lab.exe --install-in-disposable-vm driver 2>&1 | ForEach-Object { Write-Host $_; $_ } | Out-String)
           $code = $LASTEXITCODE
           $output | Write-Host
           if ($code -ne 0) { Stop-Lab "MttVDD SetupAPI failed (${code}): $($output.Trim())" }
@@ -87,7 +87,7 @@ jobs:
           if ($lines.Count -ne 1 -or $lines[0] -notmatch '^DECKDISPLAY_VDD_TARGET=(.+) active=(true|false)$') { throw 'VDD discovery failed or ambiguous' }
           $env:DECKDISPLAY_VDD_TARGET = $Matches[1]
           foreach ($mode in '--park-fresh-lab-vdd','--lab-vdd-cycles') {
-            $output = @(& $exe $mode --log-file lab.log 2>&1 | Out-String)
+            $output = @(& $exe $mode --log-file lab.log 2>&1 | ForEach-Object { Write-Host $_; $_ } | Out-String)
             $code = $LASTEXITCODE
             $output | Write-Host
             if ($code -ne 0) { Stop-Lab "$mode failed (${code}): $($output.Trim())" }
