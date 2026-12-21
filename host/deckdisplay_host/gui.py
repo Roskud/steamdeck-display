@@ -783,6 +783,7 @@ class MainWindow(ctk.CTk):
             if index > 0:
                 key = self._displays[index - 1].key()
         if key and self.settings["capture_guard"]:
+            self.service.recovered = False
             self.settings.set("capture_guard", False, save=False)
             self._update_vdd_button()
         self.settings.set("display", key)

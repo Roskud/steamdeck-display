@@ -284,9 +284,11 @@ def test_static_screen_filter_fallback_stays_on_software():
     pipes = build_pipelines(display, StreamParams(), info)
     plan = PipelinePlan(pipes, "gdigrab/libx264/cpu")
     assert "mpdecimate=" in " ".join(plan.next().args)
+    assert "--thin-repeats" in plan.next().gdi.command()
     plan.fail(plan.next(), "Error initializing filter mpdecimate with gdigrab and libx264")
     assert plan.next().key == "gdigrab/libx264/cpu"
     assert "mpdecimate" not in " ".join(plan.next().args)
+    assert "--thin-repeats" not in plan.next().gdi.command()
     plan.fail(plan.next())
     assert plan.next() is None
     for old in (replace(info, version="6.1"), replace(info, version="unknown")):
@@ -315,9 +317,14 @@ def test_virtual_static_screen_retains_every_corner_change(ffmpeg_info):
         raw.extend(white + black * 35)
     start = len(raw) // len(black)
     raw.extend((bytes([255]) * len(black) + black) * 30)
-    proc = subprocess.run(cmd, input=raw, capture_output=True, timeout=15)
+    from deckdisplay_host.gdi_capture import _IdleGate
+    gate = _IdleGate(60)
+    source = memoryview(raw)
+    frames = [source[i:i + len(black)] for i in range(0, len(raw), len(black))]
+    kept = [i for i, frame in enumerate(frames) if gate.send(frame)]
+    proc = subprocess.run(cmd, input=b"".join(frames[i] for i in kept), capture_output=True, timeout=15)
     assert proc.returncode == 0, proc.stderr.decode(errors="replace")
-    ticks = [round(item.timestamp_ms * 60 / 1000) for item in FlvDemuxer().feed(proc.stdout)
+    ticks = [kept[round(item.timestamp_ms * 60 / 1000)] for item in FlvDemuxer().feed(proc.stdout)
              if isinstance(item, VideoFrame)]
     idle = [t for t in ticks if t < 120]
     print("static screen: %d/120 encoded, motion: %d/60, FFmpeg %s" %
@@ -848,6 +855,9 @@ def test_after_virtual_display_crash_no_automatic_reconnect_or_mirroring(tmp_pat
     assert service.recovered and not service.wants_stream
     saved = Settings(s.path)
     assert not any(saved[k] for k in ("auto_connect", "start_minimized", "virtual_display", "virtual_session_open"))
+    assert saved["capture_guard"] and not saved["display"]
+    service.request_start()
+    assert not service.wants_stream and service.current_display() is None
     assert not HostService(saved, lambda e, d: None).recovered
 
 
@@ -882,6 +892,7 @@ def test_a_failed_plug_is_not_retried_at_once(tmp_path, monkeypatch):
     svc._plug_virtual_display()
     svc._plug_virtual_display()
     assert len(tries) == 1 and not svc.virtual_display_plugged()
+    assert Settings(svc.settings.path)["capture_guard"]
     assert not svc.wants_stream
 
 
@@ -1075,6 +1086,18 @@ def test_gui_refresh_uses_cached_screens_while_enumeration_is_blocked(tmp_path, 
     finally:
         resume.set()
         svc.shutdown()
+
+
+def test_saved_parsec_output_stays_off_dxgi(tmp_path, monkeypatch):
+    from deckdisplay_host import service
+    calls = []
+    screen = _windows_display(virtual=True, monitor_id="PSCCDD0|DISPLAY2")
+    monkeypatch.setattr(service, "list_displays", lambda include_dxgi: calls.append(include_dxgi) or [screen])
+    h = service.HostService(Settings(str(tmp_path / "s.json")), lambda e, d: None)
+    h.vendors = [VENDOR_AMD]
+    h.settings.set("display", screen.key())
+    h._preparing_virtual = True
+    assert h.current_display() == screen and calls == [False]
 
 
 def test_gdi_enumeration_does_not_open_dxgi(tmp_path, monkeypatch):

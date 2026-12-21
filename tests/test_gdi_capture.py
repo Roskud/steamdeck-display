@@ -198,3 +198,21 @@ def test_bad_configuration_does_not_acquire_windows_resources(monkeypatch, optio
     monkeypatch.setattr(g, "_Windows", lambda: pytest.fail("acquired resources"))
     with pytest.raises(ValueError):
         g.capture_frames(_config(**options), io.BytesIO(), Event())
+
+
+def test_idle_gate_forwards_the_first_changed_pixel_and_heartbeat():
+    data = memoryview(bytearray(4096))
+    gate = g._IdleGate(60)
+    sent = [i for i in range(120) if gate.send(data)]
+    assert sent[0] == 0 and len(sent) <= 35
+    assert max(y - x for x, y in zip(sent, sent[1:])) <= 4
+    for pos in (0, 2048, 4095):
+        data[pos] ^= 1
+        assert gate.send(data)
+        data[pos] ^= 1
+        assert gate.send(data)
+        for _ in range(40):
+            gate.send(data)
+    for i in range(120):
+        data[-1] ^= 1
+        assert gate.send(data)

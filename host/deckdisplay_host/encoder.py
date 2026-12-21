@@ -15,7 +15,7 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, Deque, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 
 from .displays import VENDOR_AMD, VENDOR_INTEL, VENDOR_NVIDIA, Display
@@ -171,6 +171,7 @@ class GDICapture:
     fps: int
     draw_cursor: bool
     device: str
+    thin_repeats: bool = False
 
     def worker_args(self) -> Tuple[str, ...]:
         return tuple(str(value) for value in (self.x, self.y, self.width, self.height, self.fps, int(self.draw_cursor), self.device))
@@ -181,7 +182,7 @@ class GDICapture:
         else:
             host = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             launcher = [sys.executable, os.path.join(host, "run_host.pyw")]
-        return [*launcher, "--gdi-worker", *self.worker_args()]
+        return [*launcher, "--gdi-worker", *self.worker_args()] + (["--thin-repeats"] if self.thin_repeats else [])
 
 
 class _CaptureWorkerStop:
@@ -218,7 +219,8 @@ class _CaptureWorkerStop:
 
 def run_gdi_worker(argv: Sequence[str]) -> int:
     """Private entry point. The worker's stdout is nothing but BGR0 pixels."""
-    if sys.platform != "win32" or sys.stdout is None or len(argv) != 7:
+    thin = len(argv) == 8 and argv[-1] == "--thin-repeats"
+    if sys.platform != "win32" or sys.stdout is None or (len(argv) != 7 and not thin):
         return 2
     from .gdi_capture import capture_frames
 
@@ -226,7 +228,7 @@ def run_gdi_worker(argv: Sequence[str]) -> int:
         x, y, width, height, fps, cursor = map(int, argv[:6])
         if not (0 < width <= 16384 and 0 < height <= 16384 and 0 < fps <= 60 and cursor in (0, 1)):
             raise ValueError("invalid GDI capture format")
-        cfg = GDICapture(x, y, width, height, fps, bool(cursor), argv[6])
+        cfg = GDICapture(x, y, width, height, fps, bool(cursor), argv[6], thin)
         with os.fdopen(os.dup(sys.stdout.fileno()), "wb", buffering=0) as sink:
             worker = _CaptureWorkerStop()
             done = threading.Event()
@@ -409,10 +411,11 @@ def _idle_filter(info: FFmpegInfo, width: int, height: int, fps: int) -> str:
         return ""
     # Some mpdecimate versions skip the leftmost 8 samples of each plane.
     # Pad by 16 luma pixels to cover subsampled chroma too, then crop it off.
-    # Keep short runs of repeats and a heartbeat for the GDI stall watchdog.
+    # The worker forwards one in four idle frames. Bound the total gap to
+    # about a quarter second including both stages.
     return (_convert_filter(width, height, width, height, "yuv420p")
             + ",pad=iw+16:ih:16:0,mpdecimate=hi=0:lo=0:frac=0:keep=4:max=%d,crop=iw-16:ih:16:0"
-            % max(1, fps // 4))
+            % max(1, round(fps / 16) - 1))
 
 
 def build_pipelines(display: Display, params: StreamParams, info: FFmpegInfo, vendors: Sequence[int] = ()) -> List[Pipeline]:
@@ -458,7 +461,8 @@ def build_pipelines(display: Display, params: StreamParams, info: FFmpegInfo, ve
                         i = filtered.index("-vf") + 1
                         filtered[i:i + 1] = [graph, "-fps_mode", "passthrough"]
                         pipelines.append(Pipeline(capture, enc, zero_copy, filtered, out_w, out_h,
-                                                  params.fps, params.bitrate, skip_duplicates=True, gdi=gdi))
+                                                  params.fps, params.bitrate, skip_duplicates=True,
+                                                  gdi=replace(gdi, thin_repeats=True)))
                 pipelines.append(Pipeline(capture, enc, zero_copy, args, out_w, out_h,
                                           params.fps, params.bitrate, gdi=gdi))
     return pipelines

@@ -182,6 +182,32 @@ def _write_frame(sink: BinaryIO, data: memoryview, stop: _Stop) -> bool:
     return offset == len(data)
 
 
+class _IdleGate:
+    """Thin exact repeats before the raw pipe. Never delay a changed frame."""
+
+    def __init__(self, fps: int):
+        self.reference = None
+        self.cooldown = 0
+        self.interval = max(1, fps // 4)
+        self.repeats = 0
+
+    def send(self, pixels: memoryview) -> bool:
+        if self.cooldown:
+            self.cooldown -= 1
+            return True
+        if self.reference is None:
+            self.reference = bytearray(pixels)
+            self.repeats = 0
+            return True
+        if self.reference != pixels:
+            # During motion avoid copying every frame into a comparison buffer.
+            self.reference = None
+            self.cooldown = self.interval - 1
+            return True
+        self.repeats += 1
+        return self.repeats <= 4 or self.repeats % 4 == 0
+
+
 def capture_frames(config: _Config, sink: BinaryIO, stop: _Stop, probe=None) -> None:
     """Write tightly packed top-down BGR0 frames until stopped or the pipe closes.
 
@@ -232,6 +258,7 @@ def capture_frames(config: _Config, sink: BinaryIO, stop: _Stop, probe=None) -> 
             raise _win_error("SelectObject")
         old_bmp = selected
         data = memoryview((C.c_ubyte * (w * h * 4)).from_address(bits.value)).cast("B")
+        gate = _IdleGate(fps) if getattr(config, "thin_repeats", False) else None
         period = 1.0 / fps
         deadline = time.perf_counter()
         monitor_check = deadline + 1.0
@@ -255,7 +282,7 @@ def capture_frames(config: _Config, sink: BinaryIO, stop: _Stop, probe=None) -> 
                 raise _win_error("GdiFlush")
             if probe is not None:
                 probe.stage = "encoder pipe"
-            if not _write_frame(sink, data, stop):
+            if (gate is None or gate.send(data)) and not _write_frame(sink, data, stop):
                 break
             if probe is not None:
                 probe.stage = "frame pacing"

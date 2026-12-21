@@ -76,6 +76,8 @@ class HostService:
         if self.recovered:
             for key in ("auto_connect", "start_minimized", "virtual_display"):
                 settings.set(key, False, save=False)
+            settings.set("capture_guard", True, save=False)
+            settings.set("display", "", save=False)
             settings.set("virtual_session_open", False)
             log.warning("Unclean exit with virtual display active; automatic connection disabled")
         self._on_event = on_event
@@ -265,9 +267,10 @@ class HostService:
         now = time.monotonic()
         if refresh or self._snapshot_only or now - self._displays_at > 1.5:
             capture, encoder = self.settings["capture"], self.settings["encoder"]
+            saved = self.settings["display"]
             software = (capture, encoder) == ("gdigrab", "x264") or (
                 (self._vd is not None or self._preparing_virtual)
-                and not self.settings["display"] and VENDOR_AMD in self.vendors
+                and (not saved or saved.upper().startswith("PSCCDD")) and VENDOR_AMD in self.vendors
                 and capture in ("auto", "gdigrab") and encoder in ("auto", "x264"))
             self._displays = self._display_call("enumerate screens", lambda: list_displays(include_dxgi=not software))
             self._snapshot_only = False
@@ -641,7 +644,7 @@ class HostService:
             self._unplug_virtual_display()
             self._vd_next_try = time.monotonic() + VD_RETRY
             self._log(tr("log_vd_failed") % exc, "warn")
-            self._safety_stop("driver refused virtual monitor")
+            self._safety_stop("driver refused virtual monitor", virtual=True)
             return
         display = None
         deadline = time.monotonic() + 5.0
