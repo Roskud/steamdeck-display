@@ -202,15 +202,22 @@ def processes_memory(*names):
     return total // (1024 * 1024)
 
 
-def capture_workers(host):
-    """Report separate GDI workers; FFmpeg alone no longer accounts for CPU capture."""
+def capture_workers(host, exe):
+    """Snapshot the installed host's native monitor capture/encoder children."""
     import psutil
+    worker = os.path.normcase(os.path.realpath(os.path.join(os.path.dirname(exe), "deckdisplay-video.exe")))
     result = {}
-    for child in host.children():
+    for child in host.children():  # direct children, not another host or another run
         try:
-            if "--gdi-worker" in child.cmdline():
-                memory = child.memory_info()
-                result[child.pid] = (getattr(memory, "private", 0) or memory.rss, child.num_handles())
+            if os.path.normcase(os.path.realpath(child.exe())) != worker:
+                continue
+            command = child.cmdline()
+            if command[1:2] != ["monitor"]:
+                raise AssertionError(f"Native capture worker {child.pid} is not in monitor mode: {command}")
+            memory = child.memory_info()
+            # Creation time distinguishes a replacement even if Windows reuses its PID.
+            identity = (child.pid, child.create_time())
+            result[identity] = (getattr(memory, "private", 0) or memory.rss, child.num_handles())
         except psutil.NoSuchProcess:
             continue
     return result
@@ -289,15 +296,15 @@ def soak(exe, work):
             run_for(SOAK_WARMUP)
             first, frames_then = samples()[-1], len(client.frames)
             host = psutil.Process(proc.pid)
-            workers_then = capture_workers(host)
+            workers_then = capture_workers(host, exe)
             others_then = {name: processes_memory(name) for name in ("wudfhost.exe", "dwm.exe")}
             awake = power_requests()
             run_for(SOAK_SECONDS)
             last, frames_now = samples()[-1], len(client.frames)
-            workers_now = capture_workers(host)
+            workers_now = capture_workers(host, exe)
             others_now = {name: processes_memory(name) for name in ("wudfhost.exe", "dwm.exe")}
-            # Judge stream stability over the actual measurement interval. Killing the
-            # tree can terminate FFmpeg before its supervisor, inducing a fake restart.
+            # Judge the actual measurement interval. Killing the tree can stop the
+            # capture helper before the host, inducing a teardown-related failure.
             running_log = read(log)
             check(proc.poll() is None, "the host is still running at the end of the soak")
             client.bye("quit")
@@ -305,24 +312,15 @@ def soak(exe, work):
             # fake keeps listening, the host may legitimately reconnect to it.
             client.stop()
 
-            def pipeline_stopped():
-                workers = []
-                for child in host.children():
-                    try:
-                        if child.name().lower() == "deckdisplay-video.exe" or "--gdi-worker" in child.cmdline():
-                            workers.append(child)
-                    except psutil.NoSuchProcess:
-                        pass
-                return not workers
-            check(wait_for(pipeline_stopped, 8), "a normal Deck disconnect stops capture and encoding")
-            # Park the monitor briefly after a network drop so the user's
-            # windows do not move on a short reconnect. Do not confuse that
-            # deliberate grace period with a leaked display.
+            check(wait_for(lambda: not capture_workers(host, exe), 8),
+                  "a normal Deck disconnect stops the packaged capture/encoder")
+            # This is an explicit Deck quit, not a transient network loss.
+            # Allow for asynchronous removal by Windows after the worker stops.
             monitor_released = wait_for(lambda: not virtual_screens(), VD_LINGER + 8)
             if not monitor_released:
                 print(read(log)[-12000:])
             check(monitor_released and proc.poll() is None,
-                  "the virtual monitor releases after its grace period while the host stays open")
+                  "the virtual monitor goes away after Deck quit while the host stays open")
             check(client.connections == 1, "quitting did not start another stream")
         finally:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
@@ -351,14 +349,15 @@ def soak(exe, work):
     check(grown[0] < 30 and grown[5] < 100, "memory is steady: the program %+d MB, its encoder %+d MB" % (grown[0], grown[5]))
     check(grown[1] < 40 and grown[2] < 4, "so are handles (%+d) and threads (%+d)" % (grown[1], grown[2]))
     check(grown[3] < 20 and grown[4] < 20, "and the window's GDI (%+d) and USER (%+d) objects" % (grown[3], grown[4]))
-    check(len(workers_then) <= 1 and workers_then.keys() == workers_now.keys(),
-          "software capture never spawns duplicate workers or replaces a worker during the soak")
-    for pid, (before_bytes, before_handles) in workers_then.items():
-        after_bytes, after_handles = workers_now[pid]
-        growth_mb = (after_bytes - before_bytes) / (1024 * 1024)
-        growth_handles = after_handles - before_handles
-        check(growth_mb < 35 and growth_handles < 30,
-              "the separate capture worker stays steady (%+.1f MiB, %+d handles)" % (growth_mb, growth_handles))
+    check(len(workers_then) == len(workers_now) == 1 and workers_then.keys() == workers_now.keys(),
+          f"one unchanged packaged capture/encoder at both soak endpoints "
+          f"(start={list(workers_then)}, end={list(workers_now)})")
+    identity, (before_bytes, before_handles) = next(iter(workers_then.items()))
+    after_bytes, after_handles = workers_now[identity]
+    growth_mb = (after_bytes - before_bytes) / (1024 * 1024)
+    growth_handles = after_handles - before_handles
+    check(growth_mb < 35 and growth_handles < 30,
+          "the packaged capture/encoder stays steady (%+.1f MiB, %+d handles)" % (growth_mb, growth_handles))
     check(all(others_now[name] - others_then[name] < 150 for name in others_now),
           "the driver's host and the desktop compositor do not grow either")
     check(wait_for(lambda: not virtual_screens(), 15), "the virtual screen is gone once the program is")
