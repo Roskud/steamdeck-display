@@ -69,64 +69,258 @@ fn inject_touch_mouse(held: &mut bool, down: bool, inject: impl FnOnce(u8, bool)
     }
 }
 
+const MAX_TOUCHES: u8 = 10;
+const TOUCH_POLL: Duration = Duration::from_millis(50);
+const TOUCH_HOLD: Duration = Duration::from_millis(100);
+const INPUT_TIMEOUT: Duration = Duration::from_secs(8);
+const PRESSED: u32 = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+
+// The initial socket uses the usual INPUT_TIMEOUT. Change cadence only
+// between complete messages; never abandon a partially read native frame.
+fn update_touch_poll(
+    current: &mut Duration,
+    held: bool,
+    configure: impl FnOnce(Duration) -> io::Result<()>,
+) -> io::Result<bool> {
+    let desired = if held { TOUCH_POLL } else { INPUT_TIMEOUT };
+    if desired != *current {
+        configure(desired)?;
+        *current = desired;
+    }
+    Ok(held)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TouchMode {
+    Native,
+    Mouse,
+    Off,
+}
+impl TouchMode {
+    fn from_settings(settings: &Value) -> Self {
+        match settings["touch_mode"].as_str().unwrap_or("touch") {
+            "touch" => Self::Native,
+            "mouse" => Self::Mouse,
+            _ => Self::Off,
+        }
+    }
+}
+
+fn selected_pixel(origin: i32, size: i32, normal: i32) -> i32 {
+    let edge = i64::from(size.saturating_sub(1).max(0));
+    (i64::from(origin) + (i64::from(normal.clamp(0, 65535)) * edge + 32767) / 65535)
+        .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
+type Contacts = BTreeMap<u8, (i32, i32)>;
+type TouchResult = std::result::Result<(), u32>;
+
+fn contact(id: u8, (x, y): (i32, i32), flags: u32) -> POINTER_TOUCH_INFO {
+    let mut c = POINTER_TOUCH_INFO::default();
+    c.pointerInfo.pointerType = PT_TOUCH;
+    c.pointerInfo.pointerId = u32::from(id) + 1;
+    c.pointerInfo.pointerFlags = flags;
+    c.pointerInfo.ptPixelLocation = POINT { x, y };
+    c.touchMask = TOUCH_MASK_CONTACTAREA | TOUCH_MASK_ORIENTATION | TOUCH_MASK_PRESSURE;
+    c.rcContact = RECT {
+        left: x.saturating_sub(2),
+        right: x.saturating_add(2),
+        top: y.saturating_sub(2),
+        bottom: y.saturating_add(2),
+    };
+    c.orientation = 90;
+    c.pressure = 512;
+    c
+}
+
+fn apply_touch(
+    contacts: &mut Contacts,
+    kind: u8,
+    id: u8,
+    position: (i32, i32),
+    inject: impl FnOnce(&[POINTER_TOUCH_INFO]) -> TouchResult,
+) -> std::result::Result<bool, u32> {
+    if id >= MAX_TOUCHES {
+        return Ok(false);
+    }
+    let previous = contacts.get(&id).copied();
+    let (position, flags) = match (kind, previous) {
+        (1, None) => (position, PRESSED | POINTER_FLAG_DOWN),
+        (1 | 2, Some(_)) => (position, PRESSED | POINTER_FLAG_UPDATE),
+        // The native API requires UP to match the last accepted location.
+        (3, Some(previous)) => (previous, POINTER_FLAG_UP),
+        _ => return Ok(false),
+    };
+    let mut frame = Vec::with_capacity(MAX_TOUCHES as usize);
+    frame.push(contact(id, position, flags));
+    frame.extend(
+        contacts
+            .iter()
+            .filter(|&(&other, _)| other != id)
+            .map(|(&other, &position)| contact(other, position, PRESSED | POINTER_FLAG_UPDATE)),
+    );
+    inject(&frame)?;
+    if kind == 3 {
+        contacts.remove(&id);
+    } else {
+        contacts.insert(id, position);
+    }
+    Ok(true)
+}
+
+fn retry_native_frame(
+    mut submit: impl FnMut() -> TouchResult,
+    mut pause: impl FnMut(),
+) -> TouchResult {
+    for _ in 0..3 {
+        match submit() {
+            Err(ERROR_NOT_READY) => pause(),
+            result => return result,
+        }
+    }
+    submit()
+}
+
+fn inject_native(frame: &[POINTER_TOUCH_INFO]) -> TouchResult {
+    retry_native_frame(
+        || unsafe {
+            if InjectTouchInput(frame.len() as u32, frame.as_ptr()) != 0 {
+                Ok(())
+            } else {
+                Err(GetLastError())
+            }
+        },
+        || thread::sleep(Duration::from_millis(1)),
+    )
+}
+
 #[derive(Default)]
 pub struct Input {
-    contacts: BTreeMap<u8, POINTER_TOUCH_INFO>,
+    contacts: Contacts,
+    last_touch_frame: Option<std::time::Instant>,
+    warned_touch: bool,
+    accepted_touch: bool,
     keys: Vec<i32>,
     buttons: Vec<u8>,
     touch_mouse: bool,
 }
 impl Input {
-    fn touch(&mut self, k: u8, id: u8, x: i32, y: i32) {
-        unsafe {
-            if id >= 10 {
-                return;
-            }
-            if k == 1 {
-                let mut c = POINTER_TOUCH_INFO::default();
-                c.pointerInfo.pointerType = PT_TOUCH;
-                c.pointerInfo.pointerId = id as u32 + 1;
-                c.touchMask = TOUCH_MASK_CONTACTAREA;
-                self.contacts.insert(id, c);
-            }
-            if let Some(c) = self.contacts.get_mut(&id) {
-                if k != 3 {
-                    c.pointerInfo.ptPixelLocation = POINT { x, y };
-                    c.rcContact = RECT {
-                        left: x - 2,
-                        right: x + 2,
-                        top: y - 2,
-                        bottom: y + 2,
-                    };
-                }
-                c.pointerInfo.pointerFlags = match k {
-                    1 => 0x10006,
-                    2 => 0x20006,
-                    _ => 0x40000,
-                };
-                let items: Vec<_> = self.contacts.values().copied().collect();
-                InjectTouchInput(items.len() as u32, items.as_ptr());
-                if k == 3 {
-                    self.contacts.remove(&id);
-                } else {
-                    self.contacts.get_mut(&id).unwrap().pointerInfo.pointerFlags = 0x20006;
-                }
+    fn report_touch(&mut self, operation: &str, result: TouchResult) {
+        self.last_touch_frame = Some(std::time::Instant::now());
+        if let Err(code) = result
+            && !self.warned_touch
+        {
+            self.warned_touch = true;
+            log(&format!(
+                "Windows native touch {operation} rejected (Win32 {code}); no mouse fallback"
+            ));
+        }
+    }
+
+    fn touch(&mut self, kind: u8, id: u8, x: i32, y: i32) {
+        let result = apply_touch(&mut self.contacts, kind, id, (x, y), inject_native);
+        if let Ok(false) = result {
+            return;
+        }
+        if result == Ok(true) && !self.accepted_touch {
+            self.accepted_touch = true;
+            log("Windows accepted native touch input");
+        }
+        self.report_touch("frame", result.map(|_| ()));
+        if matches!(result, Err(code) if code != ERROR_NOT_READY) {
+            self.cancel_native();
+        }
+    }
+
+    fn maintain_touch(&mut self) {
+        if self.contacts.is_empty()
+            || self
+                .last_touch_frame
+                .is_some_and(|last| last.elapsed() < TOUCH_HOLD)
+        {
+            return;
+        }
+        let frame: Vec<_> = self
+            .contacts
+            .iter()
+            .map(|(&id, &position)| contact(id, position, PRESSED | POINTER_FLAG_UPDATE))
+            .collect();
+        let result = inject_native(&frame);
+        self.report_touch("hold update", result);
+        if matches!(result, Err(code) if code != ERROR_NOT_READY) {
+            self.cancel_native();
+        }
+    }
+
+    fn cancel_native(&mut self) {
+        let contacts = std::mem::take(&mut self.contacts);
+        if contacts.is_empty() {
+            return;
+        }
+        // One bounded cancellation of all contacts, with a plain UP fallback.
+        for flags in [POINTER_FLAG_UP | POINTER_FLAG_CANCELED, POINTER_FLAG_UP] {
+            let frame: Vec<_> = contacts
+                .iter()
+                .map(|(&id, &position)| contact(id, position, flags))
+                .collect();
+            let result = inject_native(&frame);
+            self.report_touch("end", result);
+            if result.is_ok() {
+                break;
             }
         }
     }
+
     fn cancel(&mut self) {
-        while let Some(&id) = self.contacts.keys().next() {
-            self.touch(3, id, 0, 0)
-        }
+        self.cancel_native();
         inject_touch_mouse(&mut self.touch_mouse, false, button);
     }
+
     pub fn run(mut stream: TcpStream, d: win::Screen, settings: Value, state: Arc<Signals>) {
         let mut input = Self::default();
         let enabled = settings["allow_input"].as_bool().unwrap_or(true);
-        let mode = settings["touch_mode"].as_str().unwrap_or("touch");
-        let touch = mode == "touch" && unsafe { InitializeTouchInjection(10, 3) } != 0;
+        let mode = TouchMode::from_settings(&settings);
+        let mut touch = false;
+        if mode == TouchMode::Native {
+            touch = unsafe {
+                if InitializeTouchInjection(u32::from(MAX_TOUCHES), TOUCH_FEEDBACK_NONE) != 0 {
+                    true
+                } else {
+                    let code = GetLastError();
+                    log(&format!(
+                        "Windows native touch initialization rejected (Win32 {code}); no mouse fallback"
+                    ));
+                    false
+                }
+            };
+            if touch {
+                log("Windows native touch initialized");
+            }
+        }
+        let mut read_timeout = INPUT_TIMEOUT;
         while !state.done.load(Ordering::Acquire) {
-            let (kind, _, bytes) = match recv(&mut stream) {
+            let polling = match update_touch_poll(
+                &mut read_timeout,
+                touch && !input.contacts.is_empty(),
+                |timeout| stream.set_read_timeout(Some(timeout)),
+            ) {
+                Ok(polling) => polling,
+                Err(error) => {
+                    // With unknown socket cadence, do not leave a contact held
+                    // or start another capture. Input::drop cancels contacts.
+                    log(&format!(
+                        "Windows native touch input polling unavailable: {error}"
+                    ));
+                    state.no_retry.store(true, Ordering::Release);
+                    break;
+                }
+            };
+            let packet = if polling {
+                recv_with_touch_hold(&mut stream, &mut input, &state)
+            } else {
+                recv(&mut stream)
+            };
+            let (kind, _, bytes) = match packet {
                 Ok(packet) => packet,
                 Err(err) => {
                     stream::record_link_loss(&state, &err);
@@ -153,11 +347,11 @@ impl Input {
                             le32(&p[4..]) as i32,
                             le32(&p[8..]) as i32,
                         );
-                        let px = d.x + (x.clamp(0, 65535) * (d.w - 1) + 32767) / 65535;
-                        let py = d.y + (y.clamp(0, 65535) * (d.h - 1) + 32767) / 65535;
+                        let px = selected_pixel(d.x, d.w, x);
+                        let py = selected_pixel(d.y, d.h, y);
                         match k {
                             1..=3 if touch => input.touch(k, id, px, py),
-                            1..=3 if mode != "off" && id == 0 => {
+                            1..=3 if mode == TouchMode::Mouse && id == 0 => {
                                 unsafe {
                                     SetCursorPos(px, py);
                                 }
@@ -200,6 +394,59 @@ impl Input {
         state.done.store(true, Ordering::Release);
     }
 }
+// Preserve partially read headers/bodies across polling intervals. Returning
+// an ordinary recv() timeout and trying again would lose stream framing.
+fn read_touch_part(
+    stream: &mut impl Read,
+    mut buffer: &mut [u8],
+    input: &mut Input,
+    state: &Signals,
+    deadline: std::time::Instant,
+) -> io::Result<()> {
+    while !buffer.is_empty() {
+        if state.done.load(Ordering::Acquire) {
+            return Err(io::Error::other("input session closed"));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        input.maintain_touch();
+        match stream.read(buffer) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(n) => buffer = &mut buffer[n..],
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::TimedOut
+                        | io::ErrorKind::WouldBlock
+                        | io::ErrorKind::Interrupted
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn recv_with_touch_hold(
+    stream: &mut impl Read,
+    input: &mut Input,
+    state: &Signals,
+) -> io::Result<(u8, u8, Vec<u8>)> {
+    let deadline = std::time::Instant::now() + INPUT_TIMEOUT;
+    let mut header = [0; DD_HEADER_SIZE];
+    read_touch_part(stream, &mut header, input, state, deadline)?;
+    let n = le32(&header) as usize;
+    if n > 8_388_608 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "packet too long",
+        ));
+    }
+    let mut body = vec![0; n];
+    read_touch_part(stream, &mut body, input, state, deadline)?;
+    Ok((header[4], header[5], body))
+}
+
 impl Drop for Input {
     fn drop(&mut self) {
         self.cancel();
@@ -211,6 +458,153 @@ impl Drop for Input {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_touch_tracks_accepted_motion_and_keeps_other_fingers_in_frame() {
+        let mut contacts = Contacts::new();
+        assert_eq!(
+            apply_touch(&mut contacts, 1, 0, (8, 9), |_| Err(ERROR_NOT_READY)),
+            Err(ERROR_NOT_READY)
+        );
+        assert!(contacts.is_empty());
+        assert_eq!(
+            apply_touch(&mut contacts, 2, 0, (10, 11), |_| panic!("unheld move")),
+            Ok(false)
+        );
+        assert_eq!(
+            apply_touch(&mut contacts, 1, 0, (8, 9), |frame| {
+                assert_eq!(frame[0].pointerInfo.pointerId, 1);
+                assert_eq!(
+                    frame[0].pointerInfo.pointerFlags,
+                    PRESSED | POINTER_FLAG_DOWN
+                );
+                assert_eq!(frame[0].pressure, 512);
+                Ok(())
+            }),
+            Ok(true)
+        );
+        assert_eq!(
+            apply_touch(&mut contacts, 1, 1, (20, 21), |frame| {
+                assert_eq!(frame.len(), 2);
+                assert_eq!(frame[0].pointerInfo.pointerId, 2);
+                assert_eq!(
+                    frame[1].pointerInfo.pointerFlags,
+                    PRESSED | POINTER_FLAG_UPDATE
+                );
+                Ok(())
+            }),
+            Ok(true)
+        );
+        assert!(apply_touch(&mut contacts, 2, 0, (10, 11), |_| Err(ERROR_NOT_READY)).is_err());
+        assert_eq!(contacts.get(&0), Some(&(8, 9)));
+        assert_eq!(
+            apply_touch(&mut contacts, 3, 0, (12, 13), |frame| {
+                assert_eq!(frame[0].pointerInfo.pointerFlags, POINTER_FLAG_UP);
+                assert_eq!(frame[0].pointerInfo.ptPixelLocation.x, 8);
+                assert_eq!(frame[0].pointerInfo.ptPixelLocation.y, 9);
+                assert_eq!(
+                    frame[1].pointerInfo.pointerFlags,
+                    PRESSED | POINTER_FLAG_UPDATE
+                );
+                Ok(())
+            }),
+            Ok(true)
+        );
+        assert!(!contacts.contains_key(&0));
+        assert_eq!(contacts.get(&1), Some(&(20, 21)));
+    }
+
+    #[test]
+    fn rapid_native_packets_retry_same_frame_and_other_errors_do_not_retry() {
+        let mut attempted = 0;
+        let mut pauses = 0;
+        let result = retry_native_frame(
+            || {
+                attempted += 1;
+                if attempted < 3 {
+                    Err(ERROR_NOT_READY)
+                } else {
+                    Ok(())
+                }
+            },
+            || pauses += 1,
+        );
+        assert!(result.is_ok());
+        assert_eq!((attempted, pauses), (3, 2));
+        assert_eq!(
+            retry_native_frame(|| Err(ERROR_ACCESS_DENIED), || panic!("not transient")),
+            Err(ERROR_ACCESS_DENIED)
+        );
+        let mut pauses = 0;
+        assert_eq!(
+            retry_native_frame(|| Err(ERROR_NOT_READY), || pauses += 1),
+            Err(ERROR_NOT_READY)
+        );
+        assert_eq!(pauses, 3);
+    }
+
+    #[test]
+    fn touch_mode_does_not_infer_mouse_and_uses_selected_monitor_coordinates() {
+        assert!(TouchMode::from_settings(&json!({})) == TouchMode::Native);
+        assert!(TouchMode::from_settings(&json!({"touch_mode": "mouse"})) == TouchMode::Mouse);
+        assert!(TouchMode::from_settings(&json!({"touch_mode": "off"})) == TouchMode::Off);
+        assert!(TouchMode::from_settings(&json!({"touch_mode": "unknown"})) == TouchMode::Off);
+        assert_eq!(selected_pixel(-1920, 1920, 0), -1920);
+        assert_eq!(selected_pixel(-1920, 1920, 65535), -1);
+        assert_eq!(selected_pixel(1920, 3840, 65535), 5759);
+        assert_eq!(selected_pixel(0, 100000, 65535), 99999);
+    }
+
+    #[test]
+    fn touch_polling_changes_only_when_accepted_contacts_cross_idle_boundary() {
+        let mut current = INPUT_TIMEOUT;
+        let mut calls = Vec::new();
+        for held in [false, false, true, true, true, false, false] {
+            assert_eq!(
+                update_touch_poll(&mut current, held, |duration| {
+                    calls.push(duration);
+                    Ok(())
+                })
+                .unwrap(),
+                held
+            );
+        }
+        assert_eq!(calls, [TOUCH_POLL, INPUT_TIMEOUT]);
+        assert_eq!(current, INPUT_TIMEOUT);
+        let code = update_touch_poll(&mut current, true, |_| {
+            Err(io::ErrorKind::PermissionDenied.into())
+        })
+        .unwrap_err()
+        .kind();
+        assert_eq!(code, io::ErrorKind::PermissionDenied);
+        assert_eq!(current, INPUT_TIMEOUT);
+    }
+
+    #[test]
+    fn touch_polling_keeps_partial_control_packet_across_timeouts() {
+        struct SlowReads {
+            data: std::io::Cursor<Vec<u8>>,
+            calls: usize,
+        }
+        impl Read for SlowReads {
+            fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
+                self.calls += 1;
+                if self.calls % 2 == 0 {
+                    return Err(io::ErrorKind::TimedOut.into());
+                }
+                let len = data.len().min(2);
+                self.data.read(&mut data[..len])
+            }
+        }
+        let mut read = SlowReads {
+            data: std::io::Cursor::new(vec![3, 0, 0, 0, DD_MSG_BYE, 0, 0, 0, b'e', b'n', b'd']),
+            calls: 0,
+        };
+        let mut input = Input::default();
+        let actual = recv_with_touch_hold(&mut read, &mut input, &Signals::default()).unwrap();
+        assert_eq!(actual, (DD_MSG_BYE, 0, b"end".to_vec()));
+        assert!(read.calls > 6);
+    }
 
     #[test]
     fn rejected_press_is_not_released_and_rejected_up_retries_at_cleanup() {

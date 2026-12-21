@@ -327,10 +327,16 @@ fn listen(a: Shared, refresh: i32) -> io::Result<()> {
     Ok(())
 }
 fn input(a: &Shared, k: u8, id: u8, state: bool, x: i32, y: i32) {
-    let mut p = vec![k, id, state as u8, 0];
-    p.extend(x.to_le_bytes());
-    p.extend(y.to_le_bytes());
-    a.lock().unwrap().write(DD_MSG_INPUT, &p);
+    a.lock()
+        .unwrap()
+        .write(DD_MSG_INPUT, &input_packet(k, id, state, x, y));
+}
+fn input_packet(k: u8, id: u8, state: bool, x: i32, y: i32) -> [u8; DD_INPUT_EVENT_SIZE] {
+    let mut p = [0; DD_INPUT_EVENT_SIZE];
+    p[..3].copy_from_slice(&[k, id, state as u8]);
+    p[4..8].copy_from_slice(&x.to_le_bytes());
+    p[8..12].copy_from_slice(&y.to_le_bytes());
+    p
 }
 fn usb(ru: bool) -> &'static str {
     let path =
@@ -365,6 +371,11 @@ fn main() -> Result<(), String> {
     let tr = |en, rus| if ru { rus } else { en };
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
+    eprintln!(
+        "DeckDisplay SDL video backend: {}",
+        video.current_video_driver()
+    );
+    let mut saw_touchscreen_down = false;
     if !flag("--local-test") {
         video.disable_screen_saver();
     }
@@ -411,7 +422,8 @@ fn main() -> Result<(), String> {
     let mut menu = flag("--test-menu");
     let mut stats = flag("--stats");
     let mut choice = 0;
-    let mut fingers = [None; 10];
+    let mut fingers = TouchContacts::default();
+    let mut test_touches = None;
     let mut serial = 0;
     let mut rendered = 0;
     let mut size = (0, 0);
@@ -425,7 +437,13 @@ fn main() -> Result<(), String> {
     'app: loop {
         let mut action = None;
         let mut restore_picture = false;
-        for event in events.poll_iter() {
+        for event in test_touches
+            .take()
+            .into_iter()
+            .flatten()
+            .chain(events.poll_iter())
+        {
+            let was_menu = menu;
             dirty |= menu;
             match event {
                 Event::Quit { .. } => break 'app,
@@ -517,38 +535,37 @@ fn main() -> Result<(), String> {
                     which, mouse_btn, ..
                 } if which != u32::MAX => input(&a, 7, mouse_btn as u8, false, 0, 0),
                 Event::MouseWheel { x, y, .. } if !menu => input(&a, 8, 0, false, x * 120, y * 120),
-                Event::FingerDown {
-                    finger_id, x, y, ..
-                } => {
-                    if menu {
-                        action = hit((x * 1280.) as i32, (y * 800.) as i32)
-                    } else if let Some(i) = fingers.iter().position(Option::is_none) {
-                        fingers[i] = Some(finger_id);
-                        if fingers.iter().flatten().count() >= 3 {
+                Event::FingerDown { .. } | Event::FingerMotion { .. } | Event::FingerUp { .. } => {
+                    if !saw_touchscreen_down
+                        && matches!(&event, Event::FingerDown { touch_id, .. } if *touch_id != -1)
+                        && !flag("--test-touch")
+                    {
+                        saw_touchscreen_down = true;
+                        eprintln!("DeckDisplay received a touchscreen press from SDL");
+                    }
+                    let s = a.lock().unwrap();
+                    let ready = s.tx.is_some() && s.input_ready;
+                    match fingers.route(s.serial, ready, menu, &event) {
+                        TouchAction::None => {}
+                        TouchAction::MenuHit(hit) => action = hit,
+                        TouchAction::OpenMenu => {
                             menu = true;
                             dirty = true;
-                            input(&a, 4, 0, false, 0, 0);
-                            fingers.fill(None)
-                        } else {
-                            input(&a, 1, i as u8, true, norm(x), norm(y))
+                            s.write(
+                                DD_MSG_INPUT,
+                                &input_packet(DD_IN_TOUCH_CANCEL, 0, false, 0, 0),
+                            );
                         }
-                    }
-                }
-                Event::FingerMotion {
-                    finger_id, x, y, ..
-                }
-                | Event::FingerUp {
-                    finger_id, x, y, ..
-                } => {
-                    if let Some(i) = fingers.iter().position(|v| *v == Some(finger_id)) {
-                        let up = matches!(event, Event::FingerUp { .. });
-                        if up {
-                            fingers[i] = None
-                        }
-                        input(&a, if up { 3 } else { 2 }, i as u8, !up, norm(x), norm(y))
+                        TouchAction::Send(kind, slot, x, y) => s.write(
+                            DD_MSG_INPUT,
+                            &input_packet(kind, slot, kind != DD_IN_TOUCH_UP, x, y),
+                        ),
                     }
                 }
                 _ => {}
+            }
+            if menu && !was_menu && fingers.cancel() {
+                input(&a, DD_IN_TOUCH_CANCEL, 0, false, 0, 0);
             }
         }
         if let Some(i) = action {
@@ -581,7 +598,6 @@ fn main() -> Result<(), String> {
                 dirty = true;
                 tex = None;
                 displayed.clear();
-                fingers.fill(None);
                 sdl.mouse().show_cursor(!active);
             }
             if s.retry.poll(now) {
@@ -633,9 +649,11 @@ fn main() -> Result<(), String> {
         if new_picture {
             rendered += 1;
             if rendered == 1 && flag("--test-touch") {
-                for (k, x) in [(1, 0.25), (2, 0.4), (2, 0.5), (3, 0.5)] {
-                    input(&a, k, 0, k != 3, norm(x), norm(x))
-                }
+                // Exercise the same SDL event dispatch as a real gesture.
+                test_touches = Some(
+                    [(1, 0.25), (2, 0.4), (2, 0.5), (3, 0.5)]
+                        .map(|(k, x)| finger_event(k, 0, 1, x, x)),
+                );
             }
         }
         if tex.is_none() && now - last_ui > 66000 {
@@ -754,6 +772,134 @@ fn main() -> Result<(), String> {
     );
     Ok(())
 }
+#[derive(Debug, PartialEq, Eq)]
+enum TouchAction {
+    None,
+    MenuHit(Option<usize>),
+    OpenMenu,
+    Send(u8, u8, i32, i32),
+}
+
+#[derive(Default)]
+struct TouchContacts {
+    epoch: (u64, bool),
+    fingers: [Option<(i64, i64)>; 10],
+}
+
+impl TouchContacts {
+    fn cancel(&mut self) -> bool {
+        let had_fingers = self.fingers.iter().any(Option::is_some);
+        self.fingers.fill(None);
+        had_fingers
+    }
+
+    fn route(&mut self, serial: u64, ready: bool, menu: bool, event: &Event) -> TouchAction {
+        if self.epoch != (serial, ready) {
+            // No MOVE or UP may outlive the session/readiness of its DOWN.
+            self.epoch = (serial, ready);
+            self.cancel();
+        }
+        let (kind, device, finger, x, y) = match *event {
+            Event::FingerDown {
+                touch_id,
+                finger_id,
+                x,
+                y,
+                ..
+            } => (DD_IN_TOUCH_DOWN, touch_id, finger_id, x, y),
+            Event::FingerMotion {
+                touch_id,
+                finger_id,
+                x,
+                y,
+                ..
+            } => (DD_IN_TOUCH_MOVE, touch_id, finger_id, x, y),
+            Event::FingerUp {
+                touch_id,
+                finger_id,
+                x,
+                y,
+                ..
+            } => (DD_IN_TOUCH_UP, touch_id, finger_id, x, y),
+            _ => return TouchAction::None,
+        };
+        // SDL_MOUSE_TOUCHID is reserved for its mouse-to-touch emulation.
+        if device == -1 {
+            return TouchAction::None;
+        }
+        if menu {
+            return if kind == DD_IN_TOUCH_DOWN {
+                TouchAction::MenuHit(hit((x * 1280.) as i32, (y * 800.) as i32))
+            } else {
+                TouchAction::None
+            };
+        }
+        let key = (device, finger);
+        let slot = if kind == DD_IN_TOUCH_DOWN {
+            if self.fingers.contains(&Some(key)) {
+                return TouchAction::None;
+            }
+            let Some(slot) = self.fingers.iter().position(Option::is_none) else {
+                return TouchAction::None;
+            };
+            self.fingers[slot] = Some(key);
+            if self.fingers.iter().flatten().count() >= 3 {
+                self.fingers.fill(None);
+                return TouchAction::OpenMenu;
+            }
+            slot
+        } else {
+            let Some(slot) = self.fingers.iter().position(|v| *v == Some(key)) else {
+                return TouchAction::None;
+            };
+            if kind == DD_IN_TOUCH_UP {
+                self.fingers[slot] = None;
+            }
+            slot
+        };
+        if ready {
+            TouchAction::Send(kind, slot as u8, norm(x), norm(y))
+        } else {
+            TouchAction::None
+        }
+    }
+}
+
+fn finger_event(kind: u8, touch_id: i64, finger_id: i64, x: f32, y: f32) -> Event {
+    match kind {
+        DD_IN_TOUCH_DOWN => Event::FingerDown {
+            timestamp: 0,
+            touch_id,
+            finger_id,
+            x,
+            y,
+            dx: 0.,
+            dy: 0.,
+            pressure: 1.,
+        },
+        DD_IN_TOUCH_MOVE => Event::FingerMotion {
+            timestamp: 0,
+            touch_id,
+            finger_id,
+            x,
+            y,
+            dx: 0.,
+            dy: 0.,
+            pressure: 1.,
+        },
+        _ => Event::FingerUp {
+            timestamp: 0,
+            touch_id,
+            finger_id,
+            x,
+            y,
+            dx: 0.,
+            dy: 0.,
+            pressure: 0.,
+        },
+    }
+}
+
 fn norm(x: f32) -> i32 {
     (x.clamp(0., 1.) * 65535.).round() as i32
 }
@@ -818,6 +964,73 @@ mod input_transport_tests {
         );
         drop(rejects);
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn touch_no_release_or_move_without_down_across_video_readiness_or_sessions() {
+        let mut contacts = TouchContacts::default();
+        let down = finger_event(DD_IN_TOUCH_DOWN, 0, 1, 0.25, 0.5);
+        let motion = finger_event(DD_IN_TOUCH_MOVE, 0, 1, 0.25, 0.5);
+        let up = finger_event(DD_IN_TOUCH_UP, 0, 1, 0.25, 0.5);
+        assert_eq!(contacts.route(1, false, false, &down), TouchAction::None);
+        assert_eq!(contacts.route(1, true, false, &motion), TouchAction::None);
+        assert_eq!(contacts.route(1, true, false, &up), TouchAction::None);
+        assert_eq!(
+            contacts.route(1, true, false, &down),
+            TouchAction::Send(DD_IN_TOUCH_DOWN, 0, 16384, 32768),
+        );
+        assert_eq!(contacts.route(2, true, false, &up), TouchAction::None);
+    }
+
+    #[test]
+    fn touch_tap_keeps_device_identity_and_local_menu_cancels_contacts() {
+        let mut contacts = TouchContacts::default();
+        let event = |kind, device| finger_event(kind, device, 7, 0.5, 0.5);
+        let send = |kind, slot| TouchAction::Send(kind, slot, 32768, 32768);
+        assert_eq!(
+            contacts.route(1, true, false, &event(DD_IN_TOUCH_DOWN, -1)),
+            TouchAction::None
+        );
+        assert_eq!(
+            contacts.route(1, true, false, &event(DD_IN_TOUCH_DOWN, 0)),
+            send(DD_IN_TOUCH_DOWN, 0)
+        );
+        assert_eq!(
+            contacts.route(1, true, false, &event(DD_IN_TOUCH_UP, 0)),
+            send(DD_IN_TOUCH_UP, 0)
+        );
+        assert_eq!(
+            contacts.route(1, true, false, &event(DD_IN_TOUCH_DOWN, 0)),
+            send(DD_IN_TOUCH_DOWN, 0)
+        );
+        assert_eq!(
+            contacts.route(1, true, false, &event(DD_IN_TOUCH_DOWN, 1)),
+            send(DD_IN_TOUCH_DOWN, 1)
+        );
+        assert_eq!(
+            contacts.route(1, true, false, &event(DD_IN_TOUCH_DOWN, 2)),
+            TouchAction::OpenMenu
+        );
+        assert_eq!(
+            contacts.route(1, true, true, &event(DD_IN_TOUCH_DOWN, 3)),
+            TouchAction::MenuHit(Some(1))
+        );
+        assert_eq!(
+            contacts.route(1, true, false, &event(DD_IN_TOUCH_UP, 1)),
+            TouchAction::None
+        );
+        assert_eq!(
+            contacts.route(1, true, false, &event(DD_IN_TOUCH_DOWN, 1)),
+            send(DD_IN_TOUCH_DOWN, 0)
+        );
+        assert!(
+            contacts.cancel(),
+            "opening via gamepad or keyboard also cancels a held finger"
+        );
+        assert_eq!(
+            contacts.route(1, true, false, &event(DD_IN_TOUCH_UP, 1)),
+            TouchAction::None
+        );
     }
 
     fn picture() -> Frame {
