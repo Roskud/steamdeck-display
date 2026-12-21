@@ -282,3 +282,35 @@ def test_client_recovers_after_bad_keyframe_and_unanswered_request(client_screen
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+
+
+def test_native_media_foundation_frames_reach_deck(client_screen, tmp_path):
+    """Fixture from the Rust Windows helper: 12 solid red 320x200 BGRA frames."""
+    import socket
+    from pathlib import Path
+    from deckdisplay_host import protocol as P
+    from deckdisplay_host.native_video import NativeReader
+
+    stream = Path(__file__).with_name("native-red.ddvideo").read_bytes()
+    cfg, *frames = NativeReader().feed(stream)
+    assert len(frames) == 12 and frames[0].keyframe
+    shot = tmp_path / "native.bmp"
+    proc = start_client(client_screen.display, tmp_path, "--screenshot", str(shot), "--screenshot-after", "5")
+    try:
+        with socket.create_connection(("127.0.0.1", PORT), timeout=5) as conn:
+            conn.sendall(P.pack_message(P.MSG_HELLO, P.pack_kv({"proto": P.PROTO_VERSION, "role": "host"}))
+                         + P.pack_video_config(320, 200, 30, 2000, cfg.extradata, "Media Foundation"))
+            for i, frame in enumerate(frames):
+                if proc.poll() is not None:
+                    break
+                conn.sendall(P.pack_video_frame(i, i * 33, 1, frame.data, frame.keyframe))
+                time.sleep(.08)
+            code, result, log = finish_client(proc, tmp_path)
+            assert code == 0 and result["queue"] == "0" and int(result["rendered"]) >= 5, log
+            width, height, pixel = read_bmp(shot)
+            r, g, b = pixel(width // 2, height // 2)
+            assert r > 215 and g < 30 and b < 30, (r, g, b)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()

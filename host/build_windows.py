@@ -64,7 +64,7 @@ DeckDisplay {version} - Steam Deck as a second monitor
    press "Install the virtual display" in the program (the Parsec virtual
    display driver comes with it, in the drivers folder).
 
-Keep this folder together: DeckDisplay.exe needs ffmpeg.exe, _internal and
+Keep this folder together: DeckDisplay.exe needs deckdisplay-video.exe, _internal and
 drivers.
 
 Project page, instructions, troubleshooting:
@@ -83,7 +83,7 @@ DeckDisplay {version} - Steam Deck как второй монитор
    нажмите в программе «Установить виртуальный дисплей» (драйвер
    виртуального дисплея Parsec лежит в папке drivers).
 
-Не разделяйте папку: DeckDisplay.exe нужны ffmpeg.exe, _internal и drivers.
+Не разделяйте папку: DeckDisplay.exe нужны deckdisplay-video.exe, _internal и drivers.
 
 Страница проекта, инструкция, решение проблем:
   https://github.com/Roskud/steamdeck-display
@@ -95,17 +95,10 @@ Third-party software shipped with DeckDisplay
 
 DeckDisplay itself is released under the MIT License (see LICENSE.txt).
 
-FFmpeg (ffmpeg.exe)
--------------------
-ffmpeg.exe is an unmodified build of FFmpeg, run by DeckDisplay as a separate program
-for screen capture and video encoding. This build is licensed under the GNU General
-Public License version 3 (it includes GPL components such as x264).
-
-  Build:   {ffmpeg_version}
-  Source:  https://ffmpeg.org/download.html  and  https://www.gyan.dev/ffmpeg/builds/
-  License: https://www.gnu.org/licenses/gpl-3.0.html
-
-{ffmpeg_configuration}
+DeckDisplay Video (deckdisplay-video.exe)
+------------------------------------------
+Windows Graphics Capture and Media Foundation are Windows components.
+See RUST-NOTICES.txt for dependencies of the native helper.
 
 Parsec Virtual Display Driver (drivers\\parsec-vdd-0.45.0.0.exe)
 ---------------------------------------------------------------
@@ -247,16 +240,15 @@ def main() -> int:
     run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--distpath", DIST,
          "--workpath", os.path.join(HERE, "build"), os.path.join(HERE, "DeckDisplay.spec")], cwd=HERE)
 
-    import imageio_ffmpeg
-    ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
-    shutil.copy2(ffmpeg, os.path.join(APP_DIR, "ffmpeg.exe"))
-    banner = subprocess.run([ffmpeg, "-hide_banner", "-version"], capture_output=True, text=True).stdout.splitlines()
-    ffmpeg_version = banner[0] if banner else "unknown"
-    configuration = next((line for line in banner if line.startswith("configuration:")), "")
+    native = os.path.join(HERE, "native")
+    run(["cargo", "build", "--release", "--locked"], cwd=native)
+    target = os.environ.get("CARGO_TARGET_DIR", os.path.join(native, "target"))
+    shutil.copy2(os.path.join(target, "release", "deckdisplay-video.exe"), APP_DIR)
+    run([sys.executable, os.path.join(native, "notices.py"), APP_DIR], cwd=native)
     add_virtual_display(APP_DIR)
     parsec_sha256 = add_parsec_driver(APP_DIR)
     with open(os.path.join(APP_DIR, "THIRD-PARTY-NOTICES.txt"), "w", encoding="utf-8") as fh:
-        fh.write(NOTICES.format(ffmpeg_version=ffmpeg_version, ffmpeg_configuration=configuration,
+        fh.write(NOTICES.format(
                                 parsec_url=INSTALLER_URL, parsec_sha256=parsec_sha256, nefcon_name=NEFCON["name"]))
     shutil.copy2(os.path.join(ROOT, "LICENSE"), os.path.join(APP_DIR, "LICENSE.txt"))
     with open(os.path.join(APP_DIR, "README.txt"), "w", encoding="utf-8-sig") as fh:
@@ -270,7 +262,7 @@ def main() -> int:
                 path = os.path.join(folder, name)
                 archive.write(path, os.path.join("DeckDisplay", os.path.relpath(path, APP_DIR)))
     size = os.path.getsize(ZIP_PATH) / (1024 * 1024)
-    print("built %s (%.1f MB) with %s" % (ZIP_PATH, size, ffmpeg_version))
+    print("built %s (%.1f MB) with %s" % (ZIP_PATH, size, "Media Foundation"))
 
     compiler = find_inno_setup()
     if not compiler:

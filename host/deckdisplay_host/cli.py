@@ -104,9 +104,9 @@ def run_selftest(settings: Settings, display_arg: str, seconds: float = 3.0) -> 
     path = find_ffmpeg(settings["ffmpeg_path"])
     info = probe_ffmpeg(path) if path else None
     if info is None:
-        print("FAIL  ffmpeg not found")
+        print("FAIL  video engine not found")
         return 1
-    print("ok    ffmpeg %s at %s" % (info.version, info.path))
+    print("ok    video engine %s at %s" % (info.version, info.path))
 
     if sys.platform == "win32":
         from . import winapi
@@ -246,7 +246,7 @@ def build_parser() -> argparse.ArgumentParser:
     d = p.add_argument_group("diagnostics")
     d.add_argument("--list-displays", action="store_true", help="print the displays and exit")
     d.add_argument("--discover", action="store_true", help="search the network for Steam Decks and exit")
-    d.add_argument("--selftest", action="store_true", help="check ffmpeg, screen capture and encoding, then exit")
+    d.add_argument("--selftest", action="store_true", help="check video engine, screen capture and encoding, then exit")
     v = p.add_argument_group("virtual display (needs administrator rights)")
     v.add_argument("--install-virtual-display", action="store_true",
                    help="install the bundled virtual display driver, so the Deck is a separate second screen")

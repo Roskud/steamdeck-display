@@ -67,6 +67,9 @@ ru.StartProgram=Запустить DeckDisplay
 Name: "virtualdisplay"; Description: "{cm:VirtualDisplay}"
 Name: "desktopicon"; Description: "{cm:DesktopIcon}"
 
+[InstallDelete]
+Type: files; Name: "{app}\ffmpeg.exe"
+
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 

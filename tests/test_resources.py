@@ -30,10 +30,10 @@ def test_a_snapshot_measures_this_process_and_the_system():
 
     monitor, _calls = make_monitor(os.getpid())
     line = describe(monitor.measure())
-    assert line.startswith("program ") and " MB" in line and "| ffmpeg " in line and "system: memory " in line
+    assert line.startswith("program ") and " MB" in line and "| encoder " in line and "system: memory " in line
     assert line.endswith("stream: 60 fps")
     idle, _calls = make_monitor(None)
-    assert "ffmpeg" not in describe(idle.measure()), "no encoder is running: nothing to say about it"
+    assert "encoder" not in describe(idle.measure()), "no encoder is running: nothing to say about it"
 
 
 def test_an_encoder_that_outgrew_its_limit_is_restarted():
@@ -218,7 +218,7 @@ def test_cpu_load_tracks_each_process_across_samples_and_resets_on_pid_reuse(mon
     now[0] = 130
     assert encoder.sample(proc) is None
     line = describe({"own": {"cpu_percent": 5}, "encoder": {"cpu_percent": 15}, "system": {"cpu_percent": 70}})
-    assert "interval CPU: app 5.00 %, ffmpeg 15.00 %" in line
+    assert "interval CPU: app 5.00 %, encoder 15.00 %" in line
     assert "processor 70 %" in line
 
 
@@ -255,7 +255,7 @@ def test_snapshot_tracks_gdi_worker_separately_and_resets_its_cpu_sample(monkeyp
     line = describe(snapshot)
     handles = "handles" if sys.platform == "win32" else "files"
     assert f"| GDI capture 32 MB, 7 {handles}, 2 threads" in line
-    assert "ffmpeg 1.50 %, GDI capture 1.50 %" in line
+    assert "encoder 1.50 %, GDI capture 1.50 %" in line
 
     worker[0] = None
     idle = monitor.measure()

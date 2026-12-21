@@ -19,12 +19,14 @@ from dataclasses import dataclass, field, replace
 from typing import Callable, Deque, Dict, FrozenSet, List, Optional, Sequence, Tuple, Union
 
 from .displays import VENDOR_AMD, VENDOR_INTEL, VENDOR_NVIDIA, Display
+from .native_video import MAGIC, NativeReader, executable
 from .flv import FlvDemuxer, FlvError, VideoConfig, VideoFrame
 
 CREATE_NO_WINDOW = 0x08000000
 ABOVE_NORMAL_PRIORITY_CLASS = 0x00008000
 
 ENCODER_LABELS = {
+    "native_mf": "Media Foundation",
     "h264_nvenc": "NVENC",
     "h264_amf": "AMF",
     "h264_qsv": "QuickSync",
@@ -91,6 +93,8 @@ def _candidate_paths(configured: str) -> List[str]:
 
 def find_ffmpeg(configured: str = "") -> Optional[str]:
     """Path of the first usable ffmpeg executable, or None."""
+    if sys.platform == "win32" and (getattr(sys, "frozen", False) or not os.getenv("DECKDISPLAY_TEST_REFERENCE")):
+        return executable()
     seen = set()
     for path in _candidate_paths(configured):
         if not path or path in seen:
@@ -134,6 +138,8 @@ def _names(text: str, min_columns: int) -> FrozenSet[str]:
 
 
 def probe_ffmpeg(path: str) -> Optional[FFmpegInfo]:
+    if os.path.basename(path).lower() == "deckdisplay-video.exe":
+        return FFmpegInfo(path, MAGIC, frozenset({"native_mf"}), frozenset(), frozenset())
     """Asks an ffmpeg binary what it supports. None if it cannot be run."""
     rc, text = _run([path, "-hide_banner", "-version"])
     if rc != 0:
@@ -431,6 +437,31 @@ def build_pipelines(display: Display, params: StreamParams, info: FFmpegInfo, ve
     # Restrict the candidates themselves so neither a cached key nor a retry
     # can bring the GPU path back. Keep explicit hardware choices available.
     amd_virtual = display.virtual and (display.vendor_id == VENDOR_AMD or VENDOR_AMD in vendors)
+    if info.version == MAGIC:
+        # Windows releases always use Media Foundation. Hyper-V test machines
+        # may not have a Direct3D device. Never retry a stalled GDI monitor.
+        if display.kind == "test":
+            modes = ["test"]
+        elif display.kind != "windows":
+            return []
+        else:
+            modes = ["monitor"] if display.hmonitor else []
+            allow_gdi = not (display.virtual and (amd_virtual or params.avoid_virtual_gdi))
+            if allow_gdi:
+                if params.capture == "gdigrab" or not set(vendors).intersection(_VENDOR_ENCODER):
+                    modes = ["raw"]
+                else:
+                    modes.append("raw")
+        for mode in modes:
+            method = {"monitor": "gfxcapture", "raw": "gdigrab", "test": "test"}[mode]
+            raw = (GDICapture(display.x, display.y, display.width, display.height, params.fps,
+                              params.draw_cursor, display.device, thin_repeats=display.virtual)
+                   if mode == "raw" else None)
+            args = [mode, str(display.hmonitor or 0), str(out_w), str(out_h), str(params.fps),
+                    str(params.bitrate), str(int(params.draw_cursor)), str(display.width), str(display.height)]
+            pipelines.append(Pipeline(method, "native_mf", False, args, out_w, out_h,
+                                      params.fps, params.bitrate, gdi=raw))
+        return pipelines
     software_only = (params.capture == "gdigrab" and params.encoder == "x264") or (
         amd_virtual and params.capture in ("auto", "gdigrab") and params.encoder in ("auto", "x264")
     )
@@ -663,7 +694,7 @@ class EncoderProcess:
                         pass
 
     def _read_stdout(self) -> None:
-        demuxer = FlvDemuxer()
+        demuxer = NativeReader() if self.pipeline.encoder == "native_mf" else FlvDemuxer()
         stream = self._proc.stdout
         try:
             while True:

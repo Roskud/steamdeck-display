@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-# PyInstaller recipe for DeckDisplay.exe. Use build_windows.py, which also adds ffmpeg.exe
+# PyInstaller recipe for DeckDisplay.exe. Use build_windows.py, which also adds deckdisplay-video.exe
 # and the notices, rather than running PyInstaller on this file directly.
 import os
 
@@ -15,7 +15,7 @@ a = Analysis(
     binaries=[],
     datas=datas,
     hiddenimports=["pystray._win32"],
-    # ffmpeg.exe is shipped once, next to DeckDisplay.exe, instead of inside this package.
+    # deckdisplay-video.exe is shipped once, next to DeckDisplay.exe, instead of inside this package.
     excludes=["imageio_ffmpeg", "numpy", "pytest", "setuptools", "pip"],
     noarchive=False,
 )

@@ -767,7 +767,7 @@ class HostService:
         elif event == "bitrate_reduced":
             self._log(tr("log_bitrate_reduced") % (data["bitrate"] / 1e6), "warn")
         elif event == "ffmpeg":
-            self._log("ffmpeg: " + data["line"], "warn")
+            self._log("Video: " + data["line"], "warn")
         elif event == "stats":
             self._stream_stats = data
             try:

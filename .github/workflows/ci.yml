@@ -67,6 +67,8 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: python -m pip install --disable-pip-version-check -r host/requirements.txt -r tests/requirements.txt pyinstaller
+      - name: Set up Rust
+        run: rustup default stable
       - name: Build DeckDisplay.exe and the installer
         run: python host/build_windows.py --installer
       - name: Smoke-test the packaged program (diagnostics, streaming, window)
@@ -107,7 +109,7 @@ jobs:
             libgl1-mesa-dev libudev-dev libdbus-1-dev libdecor-0-dev \
             ffmpeg xvfb xauth xdotool x11-xserver-utils imagemagick libgl1-mesa-dri
           python -m pip install --disable-pip-version-check -r tests/requirements.txt
-      - name: Cache the static FFmpeg and SDL2
+      - name: Cache OpenH264 and SDL2
         uses: actions/cache@v4
         with:
           path: client/build/deps/prefix

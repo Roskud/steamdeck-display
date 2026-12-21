@@ -4,6 +4,7 @@ import sys
 
 import pytest
 
+os.environ["DECKDISPLAY_TEST_REFERENCE"] = "1"
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.join(ROOT, "host"))
 sys.path.insert(0, os.path.dirname(__file__))

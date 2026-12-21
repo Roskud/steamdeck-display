@@ -71,6 +71,17 @@ int video_decode(Video *v, const uint8_t *data, int size, bool key, bool want, V
     DECODING_STATE state = (*dec)->DecodeFrameNoDelay(dec, data, size, planes, &info);
     free(joined);
     if (state != dsErrorFree) return -1;
+    /* Each protocol message is one complete access unit with no B-frames.
+     * OpenH264 can hold the first picture of a high-profile stream for
+     * reordering even with DecodeFrameNoDelay. Present it on this tick. */
+    if (!info.iBufferStatus) {
+        int eos = 1;
+        (*dec)->SetOption(dec, DECODER_OPTION_END_OF_STREAM, &eos);
+        state = (*dec)->FlushFrame(dec, planes, &info);
+        eos = 0;
+        (*dec)->SetOption(dec, DECODER_OPTION_END_OF_STREAM, &eos);
+        if (state != dsErrorFree) return -1;
+    }
     v->packets_in++;
     if (info.iBufferStatus != 1) return 0;
     v->frames_out++;

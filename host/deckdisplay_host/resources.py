@@ -2,7 +2,7 @@
 
 A machine that freezes cannot be asked what went wrong afterwards. So while the program
 runs, a line every half minute records the numbers that tell the usual stories apart - the memory
-of this process and of the ffmpeg child, graphics memory, how full the system's memory is,
+of this process and of the encoder child, graphics memory, how full the system's memory is,
 how busy the processor is - and Windows is asked to say when it goes to sleep or turns
 the screen off. The log is flushed to the disk each time, so it is still there after a
 reset: a number that kept growing, or a "going to sleep" as the last line, names the cause.
@@ -50,7 +50,7 @@ log = logging.getLogger("deckdisplay.resources")
 MB = 1024 * 1024
 INTERVAL_STREAMING = 30.0         # seconds between snapshots while streaming
 INTERVAL_IDLE = 300.0             # ... and while nothing is streamed
-ENCODER_MEMORY_LIMIT = 2048 * MB  # ffmpeg normally needs a few hundred megabytes
+ENCODER_MEMORY_LIMIT = 2048 * MB  # encoder normally needs a few hundred megabytes
 ENCODER_GPU_LIMIT = 3072 * MB     # ... and about as much graphics memory
 OWN_MEMORY_WARNING = 1024 * MB
 SYSTEM_MEMORY_WARNING = 95.0      # percent in use
@@ -420,7 +420,7 @@ def describe(snapshot: Dict[str, dict]) -> str:
         text += ", GDI %d, USER %d" % (own["gdi"], own["user"])
     parts.append(text)
     if encoder:
-        text = "ffmpeg %s" % _mb(encoder.get("memory", 0))
+        text = "encoder %s" % _mb(encoder.get("memory", 0))
         if "process" in gpu:
             text += ", graphics memory %s" % _mb(gpu["process"])
         parts.append(text)
@@ -431,7 +431,7 @@ def describe(snapshot: Dict[str, dict]) -> str:
                 text += ", %d %s" % (capture[key], label)
         parts.append(text)
     loads = ["%s %.2f %%" % (name, proc["cpu_percent"])
-             for name, proc in (("app", own), ("ffmpeg", encoder), ("GDI capture", capture)) if "cpu_percent" in proc]
+             for name, proc in (("app", own), ("encoder", encoder), ("GDI capture", capture)) if "cpu_percent" in proc]
     if loads:
         parts.append("interval CPU: " + ", ".join(loads))
     text = "system:"
@@ -452,7 +452,7 @@ def describe(snapshot: Dict[str, dict]) -> str:
 class ResourceMonitor:
     """Writes a snapshot to the log every half minute (every five when idle) and acts on the numbers.
 
-    encoder_pid()      the pid of the running ffmpeg, or None
+    encoder_pid()      the pid of the running encoder, or None
     capture_pid()      the pid of the separate GDI worker, or None
     stream_text()      a few words about the stream for the log line ("" when idle)
     restart_encoder(reason_text)   called when the encoder has outgrown its limit
@@ -525,9 +525,9 @@ class ResourceMonitor:
         """Acts on a snapshot: restarts an encoder that has outgrown its limits, warns about the rest."""
         encoder, gpu, own, system = (snapshot.get(key) or {} for key in ("encoder", "gpu", "own", "system"))
         if encoder.get("memory", 0) > self.encoder_memory_limit:
-            self._restart_encoder("ffmpeg was using %s of memory" % _mb(encoder["memory"]))
+            self._restart_encoder("encoder was using %s of memory" % _mb(encoder["memory"]))
         elif gpu.get("process", 0) > self.encoder_gpu_limit:
-            self._restart_encoder("ffmpeg was using %s of graphics memory" % _mb(gpu["process"]))
+            self._restart_encoder("encoder was using %s of graphics memory" % _mb(gpu["process"]))
         if own.get("memory", 0) > OWN_MEMORY_WARNING and not self._warned_own:
             self._warned_own = True
             self._warn("DeckDisplay itself is using %s of memory, which should never happen - please report it "
@@ -537,7 +537,7 @@ class ResourceMonitor:
             self._warned_system = now
             capture = snapshot.get("capture") or {}
             extra = ", its GDI capture %s" % _mb(capture["memory"]) if "memory" in capture else ""
-            self._warn("The computer is almost out of memory (%.0f %% in use). DeckDisplay holds %s, its ffmpeg %s%s."
+            self._warn("The computer is almost out of memory (%.0f %% in use). DeckDisplay holds %s, its encoder %s%s."
                        % (system["memory_percent"], _mb(own.get("memory", 0)), _mb(encoder.get("memory", 0)), extra))
 
     def _run(self) -> None:

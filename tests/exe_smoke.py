@@ -3,7 +3,7 @@
     python tests/exe_smoke.py host/dist/DeckDisplay/DeckDisplay.exe [screenshot.png]
 
 Checks that the frozen program really works on its own: its diagnostics pass, it streams
-the real screen to a client with the ffmpeg.exe shipped next to it, and its window opens
+the real screen to a client with the native helper, and its window opens
 and paints. Exits non-zero on the first failure.
 """
 import ctypes
@@ -40,7 +40,7 @@ def selftest(exe, work, env):
     print(text)
     check(proc.returncode == 0 and "RESULT PASS" in text, "the packaged program passes its own diagnostics")
     check("DPI awareness: per-monitor" in text, "the executable's manifest makes it per-monitor DPI aware")
-    check(os.path.join(os.path.dirname(exe), "ffmpeg.exe").lower() in text.lower(), "it uses the ffmpeg.exe shipped with it")
+    check(os.path.join(os.path.dirname(exe), "deckdisplay-video.exe").lower() in text.lower(), "it uses the deckdisplay-video.exe shipped with it")
 
 
 def headless_stream(exe, work, env):
@@ -66,8 +66,8 @@ def headless_stream(exe, work, env):
         print(text[-3000:])
         check(code == 0, "it exits cleanly when the client quits (exit code %s)" % code)
         check("Traceback" not in text, "no Python errors in its log")
-        from deckdisplay_host.encoder import find_ffmpeg
-        frames, width, height = client.decode_check(find_ffmpeg(os.path.join(os.path.dirname(exe), "ffmpeg.exe")),
+        import imageio_ffmpeg
+        frames, width, height = client.decode_check(imageio_ffmpeg.get_ffmpeg_exe(),
                                                     os.path.join(work, "stream.h264"))
         check(frames >= 60 and width > 0, "the received video decodes: %d frames of %dx%d" % (frames, width, height))
 
@@ -119,18 +119,12 @@ def window(exe, work, env, screenshot):
               "the window fits on the %dx%d screen (client area %dx%d at %d, %d)" % (screen_w, screen_h, width, height,
                                                                                    origin.x, origin.y))
 
-        ffmpeg = os.path.join(os.path.dirname(exe), "ffmpeg.exe")
-        grab = [ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "gdigrab", "-framerate", "1", "-draw_mouse", "0",
-                "-offset_x", str(origin.x), "-offset_y", str(origin.y), "-video_size", "%dx%d" % (width & ~1, height & ~1),
-                "-i", "desktop", "-frames:v", "1"]
-        shot = subprocess.run(grab + ["-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, timeout=60)
-        raw = shot.stdout
-        if screenshot:
-            subprocess.run(grab + ["-y", screenshot], capture_output=True, timeout=60)
+        from PIL import ImageGrab
         w = width & ~1
-        if len(raw) != w * (height & ~1) * 3:
-            print("      client area %dx%d at (%d, %d); ffmpeg said: %s" % (width, height, origin.x, origin.y,
-                                                                         shot.stderr.decode("utf-8", "replace")[-600:]))
+        shot = ImageGrab.grab((origin.x, origin.y, origin.x + w, origin.y + (height & ~1))).convert("RGB")
+        raw = shot.tobytes()
+        if screenshot:
+            shot.save(screenshot)
         check(len(raw) == w * (height & ~1) * 3, "the window could be photographed")
 
         def pixel(x, y):
@@ -156,14 +150,15 @@ def window(exe, work, env, screenshot):
     text = read(os.path.join(env["DECKDISPLAY_CONFIG_DIR"], "deckdisplay.log"))
     print(text[-2000:])
     check("Traceback" not in text, "no Python errors in the window's log")
-    check("FFmpeg" in text, "the window's engine started and found ffmpeg")
+    check("windows-media-foundation" in text, "the window's engine started and found the native helper")
 
 
 def main():
     exe = os.path.abspath(sys.argv[1])
     screenshot = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else ""
     check(os.path.isfile(exe), "found %s" % exe)
-    check(os.path.isfile(os.path.join(os.path.dirname(exe), "ffmpeg.exe")), "ffmpeg.exe ships next to it")
+    check(os.path.isfile(os.path.join(os.path.dirname(exe), "deckdisplay-video.exe")), "deckdisplay-video.exe ships next to it")
+    check(not os.path.exists(os.path.join(os.path.dirname(exe), "ffmpeg.exe")), "no bundled FFmpeg")
     with tempfile.TemporaryDirectory() as work:
         env = dict(os.environ, DECKDISPLAY_CONFIG_DIR=os.path.join(work, "config"))
         # The packaged program must not lean on anything from the build machine.

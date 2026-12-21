@@ -25,11 +25,8 @@ _STRINGS: Dict[str, Tuple[str, str]] = {
     "end_capture_stalled": ("Virtual capture stalled", "Захват виртуального экрана перестал выдавать кадры"),
     "ui_stalled": ("Window stopped responding. Stream stopped and auto-connect disabled.",
                    "Окно перестало отвечать. Трансляция остановлена, автоподключение отключено."),
-    "log_ffmpeg_missing": ("FFmpeg was not found. It ships with DeckDisplay - re-download the program, or set the "
-                           "path to ffmpeg.exe in the settings.",
-                           "FFmpeg не найден. Он входит в комплект DeckDisplay — скачайте программу заново или "
-                           "укажите путь к ffmpeg.exe в настройках."),
-    "log_ffmpeg_found": ("FFmpeg %s: %s", "FFmpeg %s: %s"),
+    "log_ffmpeg_missing": ("Video engine missing. Reinstall DeckDisplay.", "Видеодвижок не найден. Переустановите DeckDisplay."),
+    "log_ffmpeg_found": ("Video engine %s · %s", "Видеодвижок %s · %s"),
     "log_vd_plugged": ("Virtual display plugged in: %s, %s", "Виртуальный экран подключён: %s, %s"),
     "log_vd_unplugged": ("Virtual display unplugged", "Виртуальный экран отключён"),
     "log_vd_failed": ("The virtual display could not be plugged in (%s)",

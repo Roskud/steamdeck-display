@@ -119,7 +119,7 @@ i18n.register({
     "state_connecting": ("Connecting to %s…", "Подключение к %s…"),
     "state_starting": ("Starting the stream…", "Запуск трансляции…"),
     "state_streaming": ("Streaming to %s  ·  %s", "Идёт трансляция на %s  ·  %s"),
-    "state_no_ffmpeg": ("FFmpeg not found", "FFmpeg не найден"),
+    "state_no_ffmpeg": ("Video engine missing", "Видеодвижок не найден"),
     "card_device": ("Steam Deck", "Steam Deck"),
     "device_none": ("Open DeckDisplay on your Steam Deck",
                     "Запустите DeckDisplay на Steam Deck"),

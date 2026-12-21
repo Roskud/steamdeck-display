@@ -10,7 +10,7 @@ connected. The installed program then streams to a client: the virtual screen ap
 the Deck's 1280x800 at 60 Hz, and when the program is killed outright, the driver takes the
 screen away by itself. Then the program runs the way a person runs it - window, tray icon,
 search - and streams the virtual screen for a few minutes while the picture on it keeps
-changing: its own log must show that neither it, nor its ffmpeg, nor the driver's host
+changing: its own log must show that neither it, nor its encoder, nor the driver's host
 process keeps growing. Installing a second time must be harmless. Uninstalling removes
 everything it added, the driver included. Finally the copy of the program that is not
 installed (the one in the release archive) installs and removes the virtual display by
@@ -165,7 +165,7 @@ def test_helper_loss(exe, work):
 
 SOAK_WARMUP, SOAK_SECONDS = 40, 150
 RESOURCES = re.compile(r"resources: program (\d+) MB, (\d+) handles, (\d+) threads, GDI (\d+), USER (\d+)"
-                       r"(?: \| ffmpeg (\d+) MB)?")
+                       r"(?: \| encoder (\d+) MB)?")
 
 
 def processes_memory(*names):
@@ -285,7 +285,7 @@ def soak(exe, work):
                 workers = []
                 for child in host.children():
                     try:
-                        if child.name().lower() == "ffmpeg.exe" or "--gdi-worker" in child.cmdline():
+                        if child.name().lower() == "deckdisplay-video.exe" or "--gdi-worker" in child.cmdline():
                             workers.append(child)
                     except psutil.NoSuchProcess:
                         pass
@@ -308,14 +308,14 @@ def soak(exe, work):
 
     text = read(log)
     print("\n".join(line for line in text.splitlines() if "resources:" in line or "power:" in line or "WARNING" in line))
-    names = ("program MB", "handles", "threads", "GDI", "USER", "ffmpeg MB")
+    names = ("program MB", "handles", "threads", "GDI", "USER", "encoder MB")
     print("      after %d s: %s" % (SOAK_WARMUP, dict(zip(names, first))))
     print("      after %d s: %s" % (SOAK_WARMUP + SOAK_SECONDS, dict(zip(names, last))))
     print("      driver host and compositor, MB: %s -> %s" % (others_then, others_now))
     fps = (frames_now - frames_then) / SOAK_SECONDS
     check(fps > 20, "the stream ran the whole time: %.0f frames a second, %.1f Mbit/s of changing picture" % (fps, megabits))
     check(len(samples()) >= (SOAK_WARMUP + SOAK_SECONDS) // 10 - 3, "the recorder wrote a line every ten seconds")
-    loads = re.findall(r"interval CPU: app ([0-9.]+) %, ffmpeg ([0-9.]+) %", text)
+    loads = re.findall(r"interval CPU: app ([0-9.]+) %, encoder ([0-9.]+) %", text)
     check(len(loads) >= 5 and all(0 <= float(value) <= 100 for pair in loads for value in pair),
           "the packaged recorder measured separate program and encoder CPU loads")
     check("peak RTT" in text and "peak send busy" in text, "the recorder includes recent network peaks")
@@ -324,7 +324,7 @@ def soak(exe, work):
         word in running for word in ("Streaming ", "did not work", "Screen capture stopped", "restarted", "lowered")),
         "once the stream ran, nothing failed, restarted or had to slow down")
     grown = [b - a for a, b in zip(first, last)]
-    check(grown[0] < 30 and grown[5] < 100, "memory is steady: the program %+d MB, its ffmpeg %+d MB" % (grown[0], grown[5]))
+    check(grown[0] < 30 and grown[5] < 100, "memory is steady: the program %+d MB, its encoder %+d MB" % (grown[0], grown[5]))
     check(grown[1] < 40 and grown[2] < 4, "so are handles (%+d) and threads (%+d)" % (grown[1], grown[2]))
     check(grown[3] < 20 and grown[4] < 20, "and the window's GDI (%+d) and USER (%+d) objects" % (grown[3], grown[4]))
     check(len(workers_then) <= 1 and workers_then.keys() == workers_now.keys(),
@@ -379,7 +379,7 @@ def main():
         if done.returncode != 0:
             print(read(log)[-4000:])
         check(done.returncode == 0, "the installer finishes without asking anything (exit code %d)" % done.returncode)
-        check(os.path.isfile(exe) and os.path.isfile(os.path.join(app, "ffmpeg.exe")), "the program is in %s" % app)
+        check(os.path.isfile(exe) and os.path.isfile(os.path.join(app, "deckdisplay-video.exe")), "the program is in %s" % app)
         check(os.path.isfile(menu), "it is in the Start menu")
         check(os.path.isfile(desktop), "it has a desktop shortcut")
         entry = uninstall_entry()
