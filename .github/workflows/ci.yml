@@ -98,6 +98,14 @@ jobs:
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: python tests/installer_smoke.py host/dist/DeckDisplay-Setup-x64.exe
+      - name: Keep failed lab candidate for debugging only
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeckDisplay-Windows-x64-unqualified
+          path: host/dist/DeckDisplay-Windows-x64.zip
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Upload the build
         uses: actions/upload-artifact@v4
         with:
@@ -163,6 +171,14 @@ jobs:
             echo "unexpected Python runtime file in Steam Deck archive" >&2
             exit 1
           fi
+      - name: Keep failed lab candidate for debugging only
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeckDisplay-Windows-x64-unqualified
+          path: host/dist/DeckDisplay-Windows-x64.zip
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Upload the build
         uses: actions/upload-artifact@v4
         with:
