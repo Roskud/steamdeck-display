@@ -54,8 +54,8 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [CustomMessages]
-en.VirtualDisplay=Install the virtual display (Parsec driver), so that the Steam Deck is a separate second screen (recommended)
-ru.VirtualDisplay=Установить виртуальный дисплей (драйвер Parsec), чтобы Steam Deck стал отдельным вторым экраном (рекомендуется)
+en.VirtualDisplay=Install the virtual display (Parsec driver), so that the Steam Deck is a separate second screen
+ru.VirtualDisplay=Установить виртуальный дисплей (драйвер Parsec), чтобы Steam Deck стал отдельным вторым экраном
 en.DesktopIcon=Create a shortcut on the desktop
 ru.DesktopIcon=Создать ярлык на рабочем столе
 en.InstallingVirtualDisplay=Installing the Parsec virtual display driver...
@@ -64,7 +64,7 @@ en.StartProgram=Start DeckDisplay
 ru.StartProgram=Запустить DeckDisplay
 
 [Tasks]
-Name: "virtualdisplay"; Description: "{cm:VirtualDisplay}"
+Name: "virtualdisplay"; Description: "{cm:VirtualDisplay}"; Flags: unchecked checkedonce
 Name: "desktopicon"; Description: "{cm:DesktopIcon}"
 
 [InstallDelete]

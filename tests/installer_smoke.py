@@ -2,9 +2,10 @@
 
     python tests/installer_smoke.py host/dist/DeckDisplay-Setup-x64.exe
 
-It walks the path a person takes. First the previous release goes in, with the virtual
-display driver it used (MttVDD). Then this installer goes in over it, with the default
-choices: the old driver must be gone and Parsec's virtual display driver installed - and
+On hosted Windows, the fresh default installs the app without a virtual driver,
+then uninstalls cleanly. The previous release then goes in, with the virtual
+display driver it used (MttVDD). This installer goes in over it with the virtual
+display task explicitly selected: the old driver must be gone and Parsec's virtual display driver installed - and
 still no extra monitor, because the virtual screen exists only while a Steam Deck is
 connected. The installed program then streams to a client: the virtual screen appears in
 the Deck's 1280x800 at 60 Hz, and when the program is killed outright, the driver takes the
@@ -36,6 +37,7 @@ from fake_client import FakeClient  # noqa: E402
 APP_ID = "{6B1F3C52-7B0A-4E0B-9D5C-DECCD15B1A20}_is1"
 UNINSTALL_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall" + "\\" + APP_ID
 SILENT = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"]
+VIRTUAL_DISPLAY_OPT_IN = "/MERGETASKS=virtualdisplay"
 PREVIOUS = "https://github.com/Roskud/steamdeck-display/releases/download/v2.1.3/DeckDisplay-Setup-x64.exe"
 
 
@@ -644,6 +646,44 @@ def reconnect_virtual_display(exe, work, case):
             if root is not None:
                 root.destroy()
 
+def default_install_without_driver(setup, work, app, exe, menu, desktop):
+    """Prove the shipped default installs only the app on a fresh hosted machine."""
+    if (os.name != "nt" or os.getenv("GITHUB_ACTIONS") != "true"
+            or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"):
+        print("Skipping hosted-only default installer driver opt-in check")
+        return
+
+    log = os.path.join(work, "setup-default.log")
+    uninstaller = os.path.join(app, "unins000.exe")
+    check(uninstall_entry() is None and not os.path.exists(app),
+          "the default installer proof starts from a clean application state")
+    try:
+        # No /TASKS or /MERGETASKS: exercise exactly the installer's defaults.
+        done = subprocess.run([setup, *SILENT, "/LOG=" + log], timeout=120)
+        if done.returncode != 0:
+            print(read(log)[-4000:])
+        check(done.returncode == 0, "fresh default install succeeds")
+        check(os.path.isfile(exe) and os.path.isfile(os.path.join(app, "deckdisplay-video.exe")),
+              "fresh default install contains the app and its video helper")
+        check(os.path.isfile(menu) and os.path.isfile(desktop),
+              "fresh default install keeps the Start menu and desktop shortcuts")
+        check(not vdisplay.driver_installed() and not parsecvdd.driver_installed(),
+              "fresh default install did not add MttVDD or Parsec")
+        check(not os.path.exists(os.path.join(app, "virtual-display.log")),
+              "fresh default install never invoked the virtual-display setup task")
+    finally:
+        if os.path.isfile(uninstaller):
+            done = subprocess.run([uninstaller, *SILENT], timeout=90)
+            check(done.returncode == 0, "default installation uninstalls cleanly")
+    check(wait_for(lambda: not os.path.exists(app), 25) and uninstall_entry() is None,
+          "default proof left no package or saved installer task selection before legacy upgrade")
+    check(not os.path.exists(menu) and not os.path.exists(desktop),
+          "default proof removed its shortcuts before the legacy install")
+    check(not vdisplay.driver_installed() and not parsecvdd.driver_installed(),
+          "default uninstall left no driver")
+
+
+
 def install_previous_release(work):
     """The release before this one, as a person had it: with the old virtual display driver."""
     import urllib.request
@@ -672,10 +712,12 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         os.environ["DECKDISPLAY_CONFIG_DIR"] = os.path.join(work, "config")
 
-        # ---- the previous release, then this one over it, with the default choices -------------------
+        default_install_without_driver(setup, work, app, exe, menu, desktop)
+
+        # ---- upgrade the previous release and opt into the new virtual display ----------------------
         install_previous_release(work)
         log = os.path.join(work, "setup.log")
-        done = subprocess.run([setup, *SILENT, "/LOG=" + log], timeout=900)
+        done = subprocess.run([setup, *SILENT, VIRTUAL_DISPLAY_OPT_IN, "/LOG=" + log], timeout=900)
         if done.returncode != 0:
             print(read(log)[-4000:])
         check(done.returncode == 0, "the installer finishes without asking anything (exit code %d)" % done.returncode)
@@ -706,7 +748,7 @@ def main():
             reconnect_virtual_display(exe, work, case)
 
         # ---- installing again (an update) must not disturb anything --------------------------------
-        done = subprocess.run([setup, *SILENT, "/LOG=" + os.path.join(work, "setup2.log")], timeout=900)
+        done = subprocess.run([setup, *SILENT, VIRTUAL_DISPLAY_OPT_IN, "/LOG=" + os.path.join(work, "setup2.log")], timeout=900)
         check(done.returncode == 0, "installing over the existing copy works")
         check("RESULT present" in read(os.path.join(app, "virtual-display.log")), "the second run leaves the driver alone")
         check(parsecvdd.driver_installed() and not virtual_screens(), "the driver is still there, with no monitor")
