@@ -186,6 +186,7 @@ impl OneTimeConsent {
                 let mut title_seen = false;
                 let mut publisher_seen = false;
                 let mut button_seen = false;
+                let mut controls_dumped = false;
                 while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
                     let mut windows = Vec::new();
                     unsafe { EnumWindows(Some(top), &mut windows as *mut _ as LPARAM) };
@@ -208,6 +209,13 @@ impl OneTimeConsent {
                             .map(|(_, class, label)| (class.clone(), label.clone()))
                             .collect();
                         if !consent_matches(&title, &descriptions) {
+                            if !controls_dumped {
+                                controls_dumped = true;
+                                for (class, label) in descriptions.iter().take(24) {
+                                    let label = label.replace(['\r', '\n'], " ");
+                                    consent_trace(&format!("security control {class}: {label}"));
+                                }
+                            }
                             continue;
                         }
                         if !publisher_seen {
