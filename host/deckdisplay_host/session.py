@@ -502,7 +502,6 @@ class StreamSession:
         encoder: Optional[EncoderProcess] = None
         got_frame = False
         observed_frames, last_progress = 0, 0.0
-        last_virtual_stall = None
         virtual = False
         runtime_failures = 0
         next_start = 0.0
@@ -605,12 +604,10 @@ class StreamSession:
                           and (got_frame or virtual)
                           and now - last_progress > (GDI_STALL_TIMEOUT if got_frame else FIRST_FRAME_TIMEOUT)):
                         # WGC can legitimately go quiet on a static desktop. GDI
-                        # cannot. Allow one retry per minute on virtual screens.
+                        # cannot. Do not reopen an unresponsive virtual output.
                         if virtual:
-                            if last_virtual_stall is not None and now - last_virtual_stall < 60:
-                                self._end("capture_stalled", "repeated GDI stall")
-                                break
-                            last_virtual_stall = now
+                            self._end("capture_stalled", "virtual GDI frame timeout")
+                            break
                         self._generation += 1
                         encoder.stop()
                         encoder = None
@@ -692,6 +689,9 @@ class StreamSession:
                 params.width, params.height, params.encoder, params.capture, params.x264_preset, params.draw_cursor)
 
     def _on_ffmpeg_log(self, line: str) -> None:
+        if line.startswith("GDI stall:"):
+            log.warning("%s", line)
+            return
         lowered = line.lower()
         if any(word in lowered for word in ("error", "fail", "cannot", "could not", "denied", "invalid", "unable")):
             self._emit("ffmpeg", line=line)

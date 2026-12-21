@@ -9,7 +9,7 @@ from deckdisplay_host import gdi_capture as g
 
 
 def _config(**kwargs):
-    config = dict(x=-7, y=12, width=2, height=2, fps=30, draw_cursor=True)
+    config = dict(device=r"\\.\DISPLAY6", x=-7, y=12, width=2, height=2, fps=30, draw_cursor=True)
     config.update(kwargs)
     return SimpleNamespace(**config)
 
@@ -36,11 +36,12 @@ class _Gdi:
     def monitor_info(self, monitor, ptr):
         assert monitor == self.monitor
         assert ptr._obj.cbSize == ctypes.sizeof(g._MonitorInfo)
+        ptr._obj.szDevice = r"\\.\DISPLAY6"
         ptr._obj.rcMonitor = g._Rect(-10, 0, 0, 20)
         return 1
 
-    def get_dc(self, hwnd):
-        assert hwnd is None
+    def display_dc(self, driver, device, output, init):
+        assert driver == device == r"\\.\DISPLAY6" and not output and not init
         return 21
 
     def create_dc(self, dc):
@@ -119,10 +120,10 @@ def test_frame_uses_only_srccopy_flushes_and_releases_owned_objects(monkeypatch)
     assert not p.closed
     assert api.calls == [
         ("dpi", -4), ("select", 22, 24),
-        ("blt", 22, 0, 0, 2, 2, 21, -7, 12, 0x00CC0020),
+        ("blt", 22, 0, 0, 2, 2, 21, 3, 12, 0x00CC0020),
         ("cursor",), ("delete", 63), ("delete", 62),
         ("draw", 22, -1, -1, 61, 0, 0, 0, None, 3), ("flush",),
-        ("select", 22, 23), ("delete", 24), ("delete_dc", 22), ("release_dc", None, 21), ("dpi", 17),
+        ("select", 22, 23), ("delete", 24), ("delete_dc", 22), ("delete_dc", 21), ("dpi", 17),
     ]
 
 
@@ -139,7 +140,7 @@ def test_hidden_suppressed_or_disabled_cursor_is_never_drawn(monkeypatch, flags,
     g.capture_frames(_config(draw_cursor=draw), ClosedPipe(), Event())
     assert ("cursor",) in api.calls if draw else ("cursor",) not in api.calls
     assert not [event for event in api.calls if event[0] == "draw"]
-    assert api.calls[-3:] == [("delete_dc", 22), ("release_dc", None, 21), ("dpi", 17)]
+    assert api.calls[-3:] == [("delete_dc", 22), ("delete_dc", 21), ("dpi", 17)]
 
 
 def test_select_object_failure_cleans_unselected_dib_and_dcs(monkeypatch):
@@ -149,7 +150,7 @@ def test_select_object_failure_cleans_unselected_dib_and_dcs(monkeypatch):
     monkeypatch.setattr(g, "_win_error", lambda n: OSError(n))
     with pytest.raises(OSError, match="SelectObject"):
         g.capture_frames(_config(), io.BytesIO(), Event())
-    assert api.calls[-4:] == [("delete", 24), ("delete_dc", 22), ("release_dc", None, 21), ("dpi", 17)]
+    assert api.calls[-4:] == [("delete", 24), ("delete_dc", 22), ("delete_dc", 21), ("dpi", 17)]
 
 
 def test_monitor_move_aborts_and_releases_dc(monkeypatch):
@@ -170,7 +171,15 @@ def test_monitor_move_aborts_and_releases_dc(monkeypatch):
     with pytest.raises(OSError, match="monitor changed"):
         g.capture_frames(_config(draw_cursor=False), io.BytesIO(), SimulatedStop())
     assert len([c for c in api.calls if c[0] == "blt"]) == 1
-    assert api.calls[-2:] == [("release_dc", None, 21), ("dpi", 17)]
+    assert api.calls[-2:] == [("delete_dc", 21), ("dpi", 17)]
+
+
+def test_wrong_monitor_never_opens_a_dc(monkeypatch):
+    api = _Gdi()
+    monkeypatch.setattr(g, "_Windows", lambda: api)
+    with pytest.raises(OSError, match="Selected display changed"):
+        g.capture_frames(_config(device="another"), io.BytesIO(), Event())
+    assert api.calls == [("dpi", -4), ("dpi", 17)]
 
 
 def test_partial_pipe_write_stops_when_event_set():

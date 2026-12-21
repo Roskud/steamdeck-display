@@ -543,7 +543,7 @@ def test_stalled_gdi_restarts_without_reconnecting(ffmpeg_info, monkeypatch):
 
 
 @pytest.mark.parametrize("initial_frames", [0, 1])
-def test_repeated_virtual_gdi_stall_stops_instead_of_looping(ffmpeg_info, monkeypatch, initial_frames):
+def test_first_virtual_gdi_stall_stops_without_reopening_capture(ffmpeg_info, monkeypatch, initial_frames):
     from deckdisplay_host import session as module
     from deckdisplay_host.encoder import EncoderProcess
 
@@ -563,7 +563,7 @@ def test_repeated_virtual_gdi_stall_stops_instead_of_looping(ffmpeg_info, monkey
     screen.virtual = True
     with FakeClient() as client, SessionRunner(client, ffmpeg_info, display=screen) as run:
         assert run.join(3) == "capture_stalled"
-        assert run.events.names().count("starting") == 2
+        assert run.events.names().count("starting") == 1
 
 
 def test_blocked_supervisor_stops_encoder_while_gui_responds(ffmpeg_info, tmp_path, monkeypatch):

@@ -101,6 +101,8 @@ i18n.register({
     "status_idle": ("STANDBY", "ОЖИДАНИЕ"),
     "status_busy": ("CONNECTING", "ПОДКЛЮЧЕНИЕ"),
     "status_error": ("NEEDS ATTENTION", "ТРЕБУЕТСЯ ВНИМАНИЕ"),
+    "capture_guard": ("Capture stopped. Choose a monitor or explicitly enable the virtual screen.",
+                      "Захват остановлен. Выберите монитор или включите виртуальный экран вручную."),
     "vd_recovered": ("Unclean shutdown. Auto-connect and virtual display are off. Select a screen before connecting.",
                      "После сбоя автоподключение и виртуальный экран отключены. Выберите экран перед подключением."),
     "mirror_hint": ("The Deck will mirror the selected screen.", "Deck будет показывать копию выбранного экрана."),
@@ -655,7 +657,7 @@ class MainWindow(ctk.CTk):
         self.auto_switch = self._switch(app, tr("auto_connect"), s["auto_connect"],
                                         lambda v: self._set("auto_connect", v, restart=False))
         if sys.platform == "win32":
-            self._switch(app, tr("virtual_display"), s["virtual_display"],
+            self.virtual_switch = self._switch(app, tr("virtual_display"), s["virtual_display"],
                          lambda v: self._set("virtual_display", v, restart=False))
         if autostart.supported():
             self._switch(app, tr("autostart"), autostart.is_enabled(), self._set_autostart)
@@ -685,6 +687,12 @@ class MainWindow(ctk.CTk):
 
     # ---- settings ---------------------------------------------------------------------------
     def _set(self, key: str, value, restart: bool = True) -> None:
+        if key == "virtual_display" and value:
+            self.settings.set("capture_guard", False, save=False)
+        if key == "auto_connect" and value and self.settings["capture_guard"]:
+            self.auto_switch.deselect()
+            self._update_vdd_button()
+            return
         self.settings.set(key, value)
         if key in ("virtual_display", "auto_connect"):
             self.service.recovered = False
@@ -772,6 +780,9 @@ class MainWindow(ctk.CTk):
             index = self._display_labels.index(label)
             if index > 0:
                 key = self._displays[index - 1].key()
+        if key and self.settings["capture_guard"]:
+            self.settings.set("capture_guard", False, save=False)
+            self._update_vdd_button()
         self.settings.set("display", key)
         self.service.display_changed()
 
@@ -816,7 +827,9 @@ class MainWindow(ctk.CTk):
             self.display_hint.configure(text=tr("display_hint"), text_color=DIM)
             self.vdd_button.configure(text=tr("display_help"), fg_color=ACCENT, hover_color=ACCENT_HOVER)
 
-        if self.service.recovered:
+        if self.settings["capture_guard"]:
+            self.display_hint.configure(text=tr("capture_guard"), text_color=AMBER)
+        elif self.service.recovered:
             self.display_hint.configure(text=tr("vd_recovered"), text_color=AMBER)
         elif not self.settings["virtual_display"]:
             self.display_hint.configure(text=tr("mirror_hint"), text_color=DIM)
@@ -1069,6 +1082,10 @@ class MainWindow(ctk.CTk):
             self._refresh_displays()
         elif name in ("ui_stalled", "capture_stalled", "display_stalled"):
             self.auto_switch.deselect()
+            if self.settings["capture_guard"]:
+                if hasattr(self, "virtual_switch"):
+                    self.virtual_switch.deselect()
+                self._refresh_displays(force=True)
             if name == "display_stalled":
                 self.auto_switch.configure(state="disabled")
                 self.toggle_button.configure(state="disabled")

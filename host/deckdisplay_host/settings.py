@@ -13,6 +13,7 @@ log = logging.getLogger("deckdisplay.settings")
 DEFAULTS: Dict[str, Any] = {
     "language": "auto",          # auto | ru | en
     "auto_update": True,
+    "capture_guard": False,  # require explicit display selection after a stall
     "virtual_session_open": False,  # cleared on clean virtual display shutdown
     "auto_connect": True,        # start streaming as soon as a Deck shows up
     "manual_address": "",        # optional "ip[:port]" that is always probed

@@ -170,9 +170,10 @@ class GDICapture:
     height: int
     fps: int
     draw_cursor: bool
+    device: str
 
     def worker_args(self) -> Tuple[str, ...]:
-        return tuple(str(value) for value in (self.x, self.y, self.width, self.height, self.fps, int(self.draw_cursor)))
+        return tuple(str(value) for value in (self.x, self.y, self.width, self.height, self.fps, int(self.draw_cursor), self.device))
 
     def command(self) -> List[str]:
         if getattr(sys, "frozen", False):
@@ -185,6 +186,22 @@ class GDICapture:
 
 class _CaptureWorkerStop:
     """The parent ends this worker by closing the pipe or terminating the process."""
+
+    def __init__(self):
+        self.progress = time.monotonic()
+        self.stage = "initializing"
+
+    def monitor(self, done):
+        # The GDI calls and pipe writes release the GIL. Report the blocked
+        # operation once, without saving any screen content or per-frame logs.
+        reported = False
+        while not done.wait(1):
+            elapsed = time.monotonic() - self.progress
+            if elapsed >= 2 and not reported and sys.stderr is not None:
+                print("GDI stall: %s (%.1f s)" % (self.stage, elapsed), file=sys.stderr, flush=True)
+                reported = True
+            elif elapsed < 2:
+                reported = False
 
     @staticmethod
     def is_set() -> bool:
@@ -201,17 +218,25 @@ class _CaptureWorkerStop:
 
 def run_gdi_worker(argv: Sequence[str]) -> int:
     """Private entry point. The worker's stdout is nothing but BGR0 pixels."""
-    if sys.platform != "win32" or sys.stdout is None or len(argv) != 6:
+    if sys.platform != "win32" or sys.stdout is None or len(argv) != 7:
         return 2
     from .gdi_capture import capture_frames
 
     try:
-        x, y, width, height, fps, cursor = map(int, argv)
+        x, y, width, height, fps, cursor = map(int, argv[:6])
         if not (0 < width <= 16384 and 0 < height <= 16384 and 0 < fps <= 60 and cursor in (0, 1)):
             raise ValueError("invalid GDI capture format")
-        cfg = GDICapture(x, y, width, height, fps, bool(cursor))
+        cfg = GDICapture(x, y, width, height, fps, bool(cursor), argv[6])
         with os.fdopen(os.dup(sys.stdout.fileno()), "wb", buffering=0) as sink:
-            capture_frames(cfg, sink, _CaptureWorkerStop())
+            worker = _CaptureWorkerStop()
+            done = threading.Event()
+            observer = threading.Thread(target=worker.monitor, args=(done,), daemon=True)
+            observer.start()
+            try:
+                capture_frames(cfg, sink, worker, worker)
+            finally:
+                done.set()
+                observer.join(timeout=0.3)
     except BrokenPipeError:
         return 0  # FFmpeg intentionally closed its input.
     except (OSError, ValueError) as exc:
@@ -413,7 +438,7 @@ def build_pipelines(display: Display, params: StreamParams, info: FFmpegInfo, ve
         captures = capture_methods(display, info, params.capture)
         encoders = encoder_order(display, info, vendors, params.encoder)
     for capture in captures:
-        gdi = (GDICapture(display.x, display.y, display.width, display.height, params.fps, params.draw_cursor)
+        gdi = (GDICapture(display.x, display.y, display.width, display.height, params.fps, params.draw_cursor, display.device)
                if capture == "gdigrab" else None)
         for enc in encoders:
             variants = [False]

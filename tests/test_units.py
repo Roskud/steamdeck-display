@@ -177,7 +177,7 @@ def test_pipelines_prefer_gpu_path_and_end_with_software():
     gdi = " ".join(pipes[-1].args)
     assert "-f rawvideo -pixel_format bgr0 -video_size 1280x800 -framerate 60 -i pipe:0" in gdi
     assert "-f gdigrab" not in gdi
-    assert pipes[-1].gdi.worker_args() == ("1920", "0", "1280", "800", "60", "1")
+    assert pipes[-1].gdi.worker_args() == ("1920", "0", "1280", "800", "60", "1", r"\\.\DISPLAY2")
     assert all(p.gdi is None for p in pipes if p.capture != "gdigrab")
 
 
@@ -187,7 +187,7 @@ def test_gdi_worker_does_not_depend_on_ffmpegs_gdigrab_demuxer():
     display = replace(_windows_display(virtual=True, vendor=VENDOR_AMD), x=-1280, y=-800)
     pipes = build_pipelines(display, StreamParams(draw_cursor=False), info)
     assert [pipeline.key for pipeline in pipes] == ["gdigrab/libx264/cpu"]
-    assert pipes[0].gdi.worker_args() == ("-1280", "-800", "1280", "800", "60", "0")
+    assert pipes[0].gdi.worker_args() == ("-1280", "-800", "1280", "800", "60", "0", r"\\.\DISPLAY2")
 
 
 def test_gdi_worker_ffmpeg_pipe_streams_and_reaps_both_children(ffmpeg_info, monkeypatch):
@@ -845,6 +845,21 @@ def test_after_virtual_display_crash_no_automatic_reconnect_or_mirroring(tmp_pat
     saved = Settings(s.path)
     assert not any(saved[k] for k in ("auto_connect", "start_minimized", "virtual_display", "virtual_session_open"))
     assert not HostService(saved, lambda e, d: None).recovered
+
+
+def test_virtual_capture_stall_blocks_next_connection_until_user_choice(tmp_path, monkeypatch):
+    from deckdisplay_host.service import HostService
+    s = Settings(str(tmp_path / "s.json"))
+    svc = HostService(s, lambda e, d: None)
+    svc._after_session("capture_stalled", "", "")
+    again = Settings(s.path)
+    assert not again["auto_connect"] and not again["virtual_display"]
+    assert again["capture_guard"]
+    restored = HostService(again, lambda e, d: None)
+    monkeypatch.setattr(restored, "displays", lambda refresh=False: pytest.fail("no desktop fallback"))
+    assert restored.current_display() is None
+    restored.request_start()
+    assert not restored.wants_stream
 
 
 def test_a_failed_plug_is_not_retried_at_once(tmp_path, monkeypatch):

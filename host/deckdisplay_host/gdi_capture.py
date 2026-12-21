@@ -34,6 +34,7 @@ class _Config(Protocol):
     height: int
     fps: int
     draw_cursor: bool
+    device: str
 
 
 class _Stop(Protocol):
@@ -63,7 +64,8 @@ class _Rect(C.Structure):
 
 
 class _MonitorInfo(C.Structure):
-    _fields_ = [("cbSize", _DWORD), ("rcMonitor", _Rect), ("rcWork", _Rect), ("dwFlags", _DWORD)]
+    _fields_ = [("cbSize", _DWORD), ("rcMonitor", _Rect), ("rcWork", _Rect), ("dwFlags", _DWORD),
+                ("szDevice", C.c_wchar * 32)]
 
 
 class _CursorInfo(C.Structure):
@@ -100,8 +102,7 @@ class _Windows:
         self.set_dpi = _bind(u, "SetThreadDpiAwarenessContext", _HANDLE, _HANDLE)
         self.monitor_from_rect = _bind(u, "MonitorFromRect", _HANDLE, C.POINTER(_Rect), _DWORD)
         self.monitor_info = _bind(u, "GetMonitorInfoW", _BOOL, _HANDLE, C.POINTER(_MonitorInfo))
-        self.get_dc = _bind(u, "GetDC", _HANDLE, _HANDLE)
-        self.release_dc = _bind(u, "ReleaseDC", C.c_int, _HANDLE, _HANDLE)
+        self.display_dc = _bind(g, "CreateDCW", _HANDLE, C.c_wchar_p, C.c_wchar_p, _HANDLE, _HANDLE)
         self.create_dc = _bind(g, "CreateCompatibleDC", _HANDLE, _HANDLE)
         self.delete_dc = _bind(g, "DeleteDC", _BOOL, _HANDLE)
         self.create_dib = _bind(
@@ -133,7 +134,9 @@ def _source_monitor(api, rect: _Rect) -> tuple:
     if not (bounds.left <= rect.left < rect.right <= bounds.right
             and bounds.top <= rect.top < rect.bottom <= bounds.bottom):
         raise OSError("GDI capture rectangle is outside its monitor")
-    return (monitor, bounds.left, bounds.top, bounds.right, bounds.bottom)
+    if not mi.szDevice:
+        raise OSError("Missing monitor device name")
+    return (monitor, bounds.left, bounds.top, bounds.right, bounds.bottom, mi.szDevice)
 
 
 def _draw_cursor(api, dc, config: _Config) -> None:
@@ -179,7 +182,7 @@ def _write_frame(sink: BinaryIO, data: memoryview, stop: _Stop) -> bool:
     return offset == len(data)
 
 
-def capture_frames(config: _Config, sink: BinaryIO, stop: _Stop) -> None:
+def capture_frames(config: _Config, sink: BinaryIO, stop: _Stop, probe=None) -> None:
     """Write tightly packed top-down BGR0 frames until stopped or the pipe closes.
 
     Coordinates are screen pixels (including negative virtual desktop origins).
@@ -203,9 +206,15 @@ def capture_frames(config: _Config, sink: BinaryIO, stop: _Stop) -> None:
     try:
         rect = _Rect(config.x, config.y, config.x + w, config.y + h)
         monitor = _source_monitor(api, rect)
-        desktop = api.get_dc(None)
+        # A desktop DC spans every output, including unrelated fullscreen
+        # games. Read only the chosen output, in that monitor's coordinates.
+        device = monitor[-1]
+        if device.casefold() != config.device.casefold():
+            raise OSError("Selected display changed before GDI capture started")
+        src_x, src_y = config.x - monitor[1], config.y - monitor[2]
+        desktop = api.display_dc(device, device, None, None)
         if not desktop:
-            raise _win_error("GetDC")
+            raise _win_error("CreateDCW")
         dc = api.create_dc(desktop)
         if not dc:
             raise _win_error("CreateCompatibleDC")
@@ -228,18 +237,29 @@ def capture_frames(config: _Config, sink: BinaryIO, stop: _Stop) -> None:
         monitor_check = deadline + 1.0
         while not stop.is_set():
             now = time.perf_counter()
+            if probe is not None:
+                probe.stage = "monitor check"
             if now >= monitor_check:
                 if _source_monitor(api, rect) != monitor:
                     raise OSError("GDI capture monitor changed during streaming")
                 monitor_check = now + 1.0
-            if not api.bit_blt(dc, 0, 0, w, h, desktop, config.x, config.y, SRCCOPY):
+            if probe is not None:
+                probe.stage = "BitBlt"
+            if not api.bit_blt(dc, 0, 0, w, h, desktop, src_x, src_y, SRCCOPY):
                 raise _win_error("BitBlt")
+            if probe is not None:
+                probe.stage = "cursor / GdiFlush"
             if config.draw_cursor:
                 _draw_cursor(api, dc, config)
             if not api.flush():
                 raise _win_error("GdiFlush")
+            if probe is not None:
+                probe.stage = "encoder pipe"
             if not _write_frame(sink, data, stop):
                 break
+            if probe is not None:
+                probe.stage = "frame pacing"
+                probe.progress = time.monotonic()
             # Keep a stable cadence, but never burst frames to catch up after
             # encoder backpressure or a slow capture.
             deadline += period
@@ -260,5 +280,5 @@ def capture_frames(config: _Config, sink: BinaryIO, stop: _Stop) -> None:
         if dc:
             api.delete_dc(dc)
         if desktop:
-            api.release_dc(None, desktop)
+            api.delete_dc(desktop)
         api.set_dpi(dpi)

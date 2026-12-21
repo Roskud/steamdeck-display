@@ -22,7 +22,7 @@ _STRINGS: Dict[str, Tuple[str, str]] = {
                         "Windows не завершила запрос к экрану. Автоподключение выключено. Перед подключением перезапустите DeckDisplay."),
     "capture_stalled": ("Virtual screen unavailable. Stream stopped and auto-connect disabled.",
                         "Виртуальный экран недоступен. Трансляция остановлена, автоподключение отключено."),
-    "end_capture_stalled": ("Capture stalled again", "Захват снова перестал выдавать кадры"),
+    "end_capture_stalled": ("Virtual capture stalled", "Захват виртуального экрана перестал выдавать кадры"),
     "ui_stalled": ("Window stopped responding. Stream stopped and auto-connect disabled.",
                    "Окно перестало отвечать. Трансляция остановлена, автоподключение отключено."),
     "log_ffmpeg_missing": ("FFmpeg was not found. It ships with DeckDisplay - re-download the program, or set the "

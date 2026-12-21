@@ -92,7 +92,7 @@ class HostService:
         self.session: Optional[StreamSession] = None
         self.display_override: Optional[Display] = None  # e.g. the test pattern, from the command line
 
-        self._want_stream = bool(settings["auto_connect"])
+        self._want_stream = bool(settings["auto_connect"] and not settings["capture_guard"])
         self._connection_revision = 0  # invalidates a target chosen before a newer command
         self._direct: Optional[Tuple[str, int]] = None      # an address to connect to next
         self._direct_by_user = False                         # ... typed in by the user (then the link mode is not applied)
@@ -163,6 +163,9 @@ class HostService:
             if self.settings["auto_connect"] and not self.settings.readonly:
                 self.settings.set("auto_connect", False)
             self._emit("display_stalled")
+            return
+        if self.settings["capture_guard"]:
+            self._emit("capture_stalled")
             return
         target = parse_address(address)
         with self._lock:
@@ -283,7 +286,7 @@ class HostService:
         return self._displays
 
     def current_display(self) -> Optional[Display]:
-        if self._display_failed:
+        if self._display_failed or self.settings["capture_guard"]:
             return None
         if self.display_override is not None:
             return self.display_override
@@ -688,7 +691,13 @@ class HostService:
 
     def _after_session(self, reason: str, address: str, instance: str) -> None:
         if reason == "capture_stalled":
-            self._safety_stop("repeated capture stall")
+            # Closing the monitor successfully doesn't prove that the Windows
+            # desktop recovered. Keep this latch across a clean shutdown.
+            self.settings.set("capture_guard", True, save=False)
+            self.settings.set("virtual_display", False, save=False)
+            self.settings.set("display", "", save=False)
+            self.settings.set("start_minimized", False, save=False)
+            self._safety_stop("virtual capture stalled")
         elif reason == "stopped":
             pass  # request_stop() already cleared _want_stream; shutdown needs nothing
         elif reason == "client_disconnect":
