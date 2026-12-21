@@ -187,18 +187,32 @@ def main():
     origin = (canvas.winfo_rootx(), canvas.winfo_rooty())
     point = (origin[0] + POINTER[0], origin[1] + POINTER[1])
     previous = None
+    cursor_shows = 0
     try:
         require(user.SetCursorPos(*point), "could not position the hosted fixture pointer")
         root.update()
         previous = user.SetCursor(handle)
+        # A hosted desktop can start with this thread's display count below
+        # zero. Balance every ShowCursor call in teardown.
+        for _ in range(32):
+            cursor_shows += 1
+            if user.ShowCursor(True) >= 0:
+                break
+        else:
+            raise AssertionError("Hosted cursor display count did not become nonnegative")
 
         def paint(tick):
             canvas.itemconfigure(marker, fill="#c059ac" if tick % 2 else "#32bfbe")
             root.update()
             user.SetCursor(handle)
-            require(user.GetCursorInfo(ctypes.byref(info)) and info.flags & 1
-                    and info.handle == handle and (info.point.x, info.point.y) == point,
-                    "hosted Windows did not expose the visible fixture pointer")
+            ctypes.set_last_error(0)
+            ok = user.GetCursorInfo(ctypes.byref(info))
+            require(ok and info.flags & 1 and info.handle == handle
+                    and (info.point.x, info.point.y) == point,
+                    f"hosted fixture pointer unavailable: GetCursorInfo={ok}, "
+                    f"last_error={ctypes.get_last_error()}, flags={info.flags:#x}, "
+                    f"handle={info.handle!r} (expected {handle!r}), "
+                    f"point={(info.point.x, info.point.y)} (expected {point})")
 
         with tempfile.TemporaryDirectory(prefix="deckdisplay-cursor-") as directory:
             for show in (False, True):
@@ -212,6 +226,8 @@ def main():
                         f"draw_cursor={show}: unexpected pointer coverage per frame: {cursor}")
     finally:
         user.SetCursor(previous)
+        for _ in range(cursor_shows):
+            user.ShowCursor(False)
         user.SetCursorPos(original.x, original.y)
         root.destroy()
         user.DestroyCursor(handle)
