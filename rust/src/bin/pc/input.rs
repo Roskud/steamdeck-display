@@ -125,17 +125,22 @@ impl Input {
         let enabled = settings["allow_input"].as_bool().unwrap_or(true);
         let mode = settings["touch_mode"].as_str().unwrap_or("touch");
         let touch = mode == "touch" && unsafe { InitializeTouchInjection(10, 3) } != 0;
-        while let Ok((kind, _, bytes)) = recv(&mut stream) {
+        while !state.done.load(Ordering::Acquire) {
+            let (kind, _, bytes) = match recv(&mut stream) {
+                Ok(packet) => packet,
+                Err(err) => {
+                    stream::record_link_loss(&state, &err);
+                    break;
+                }
+            };
             match kind {
                 5 if bytes.len() == 24 => state.rtt.store(
                     us().saturating_sub(le64(&bytes[8..])).min(10000000) as u32,
                     Ordering::Relaxed,
                 ),
                 DD_MSG_BYE => {
-                    let reason = String::from_utf8_lossy(&bytes);
-                    if !stream::retry_bye(reason.trim()) {
-                        state.no_retry.store(true, Ordering::Release);
-                    }
+                    // A decoded BYE is an explicit disconnect, not transport loss.
+                    state.no_retry.store(true, Ordering::Release);
                     break;
                 }
                 10 => state.idr.store(true, Ordering::Release),
@@ -192,9 +197,7 @@ impl Input {
                 _ => {}
             }
         }
-        if !state.done.swap(true, Ordering::AcqRel) {
-            state.retryable.store(true, Ordering::Release);
-        }
+        state.done.store(true, Ordering::Release);
     }
 }
 impl Drop for Input {

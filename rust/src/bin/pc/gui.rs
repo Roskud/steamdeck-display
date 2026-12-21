@@ -402,6 +402,11 @@ pub fn run(mut cfg: Value) -> Result<()> {
                         }
                     } else if at(toggle) && !recovery_pending {
                         auto = !auto;
+                        if !auto && let Some(state) = &active {
+                            // Disabling Auto cancels any current resume intent;
+                            // re-enabling applies to the next supervisor.
+                            state.allow_resume.store(false, Ordering::Release);
+                        }
                         cfg["auto_connect"] = auto.into();
                         connect = None;
                         if auto {
@@ -464,6 +469,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 save(&cfg)?;
             }
             let state = Arc::new(Signals::default());
+            state.allow_resume.store(auto, Ordering::Release);
             active = Some(state.clone());
             let opt = cfg.clone();
             let tx = tx.clone();

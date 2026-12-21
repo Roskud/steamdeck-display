@@ -387,8 +387,42 @@ def soak(exe, work):
 
 
 
-def reconnect_virtual_display(exe, work):
-    """Repeatedly drop only the TCP link while exercising installed GUI auto-connect."""
+def click_deckdisplay_button(pid, x, y):
+    """Post one mouse click to the disposable runner's specific installed GUI HWND."""
+    import ctypes
+    from ctypes import wintypes
+
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+    user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user.IsWindowVisible.argtypes = [wintypes.HWND]
+    user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+
+    @callback_type
+    def visit(handle, _):
+        owner = wintypes.DWORD()
+        user.GetWindowThreadProcessId(handle, ctypes.byref(owner))
+        if owner.value == pid and user.IsWindowVisible(handle):
+            title = ctypes.create_unicode_buffer(80)
+            user.GetWindowTextW(handle, title, len(title))
+            if title.value == "DeckDisplay":
+                windows.append(handle)
+        return True
+
+    windows = []
+    user.EnumWindows(visit, 0)
+    if len(windows) != 1:
+        raise AssertionError(f"expected exactly one visible DeckDisplay HWND, got {windows}")
+    position = (y << 16) | x
+    for message, flags in [(0x0201, 1), (0x0202, 0)]:  # WM_LBUTTONDOWN / WM_LBUTTONUP
+        if not user.PostMessageW(windows[0], message, flags, position):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+
+def reconnect_virtual_display(exe, work, case):
+    """Exercise installed GUI recovery and reject out-of-intent auto-resume."""
     if os.getenv("GITHUB_ACTIONS") != "true" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         print("Skipping hosted-only repeated virtual-display reconnect checks")
         return
@@ -398,7 +432,7 @@ def reconnect_virtual_display(exe, work):
     from deckdisplay_host import winapi
 
     winapi.enable_dpi_awareness()
-    profile = os.path.join(work, "reconnect")
+    profile = os.path.join(work, "reconnect-" + case)
     os.makedirs(profile)
     log = os.path.join(profile, "deckdisplay.log")
     with FakeClient(width=1280, height=800, refresh=60) as client:
@@ -425,6 +459,8 @@ def reconnect_virtual_display(exe, work):
             monitors = []
             children, helpers = {}, set()
             tick = 0
+            retained = None
+            only_encoder = None
 
             def pump():
                 nonlocal last_probe, monitors, children, helpers, shown, tick
@@ -440,6 +476,16 @@ def reconnect_virtual_display(exe, work):
                         raise AssertionError(
                             f"overlapping capture resources: {len(monitors)} monitors, "
                             f"encoder={children}, display-helper={helpers}")
+                    if only_encoder is not None and any(child != only_encoder for child in children):
+                        raise AssertionError(f"{case}: a new encoder started without user intent")
+                    if retained is not None and (
+                        helpers != {retained[0]}
+                        or [monitor.hmonitor for monitor in monitors] != [retained[1]]
+                    ):
+                        raise AssertionError(
+                            f"recoverable outage replaced or removed the virtual display: "
+                            f"expected {retained}, got {helpers}, "
+                            f"{[monitor.hmonitor for monitor in monitors]}")
                     if monitors:
                         x, y = monitors[0].x + 25, monitors[0].y + 25
                         if not shown or (root.winfo_rootx(), root.winfo_rooty()) != (x, y):
@@ -463,10 +509,10 @@ def reconnect_virtual_display(exe, work):
                         return True
                 return False
 
-            def live(connections, config_count, old_frame_count, previous_child=None, previous_helper=None):
+            def live(connections, config_count, old_frame_count, previous_child=None):
                 if (client.connections != connections or len(client.configs) <= config_count
                         or len(monitors) != 1 or len(children) != 1 or len(helpers) != 1
-                        or previous_child in children or previous_helper in helpers):
+                        or previous_child in children):
                     return False
                 cfg = client.configs[config_count]
                 first = cfg["first_frame"]
@@ -474,28 +520,70 @@ def reconnect_virtual_display(exe, work):
                         and first >= old_frame_count and len(client.frames) >= first + 8
                         and client.frames[first][0])
 
-            check(wait_state(lambda: live(1, 0, 0), 25),
-                  "installed GUI streams a new IDR before reconnect testing")
-            for cycle in range(1, 4):
-                connections, configs, frames = client.connections, len(client.configs), len(client.frames)
-                before = next(iter(children))
-                helper_before = next(iter(helpers))
-                client.disconnect()
-                check(wait_state(lambda: live(connections + 1, configs, frames, before, helper_before), 20),
-                      f"TCP loss {cycle}/3: rediscovery, new IDR, and old encoder cleaned up")
+            def released():
+                return not monitors and not children and not helpers
 
-            connections = client.connections
-            client.bye("user")
-            check(wait_state(lambda: not monitors and not children and not helpers, 18),
-                  "explicit Deck disconnect releases the last virtual display and encoder")
-            # Leave discovery answering on the same socket throughout this
-            # observation. Auto-retry after explicit user intent is a failure.
+            check(wait_state(lambda: live(1, 0, 0), 25),
+                  f"{case}: installed GUI streams an IDR before cutting the TCP link")
+            banned_connections = client.connections
+            saved_configs = len(client.configs)
+            peer_frame_limit = None
+            if case == "retained":
+                for cycle in range(1, 4):
+                    connections, configs, frames = client.connections, len(client.configs), len(client.frames)
+                    before = next(iter(children))
+                    monitor = monitors[0].hmonitor
+                    check(monitor != 0, "observed a real Windows virtual-monitor handle")
+                    old_helper = next(iter(helpers))
+                    # An attachment has one in-place recovery; a second drop
+                    # must use ordinary cleanup and reconnect. A fresh
+                    # attachment can then recover in place once again.
+                    expect_retention = cycle != 2
+                    if expect_retention:
+                        retained = (old_helper, monitor)
+                    client.disconnect()
+                    check(wait_state(lambda: live(connections + 1, configs, frames, before)
+                                     and (expect_retention or old_helper not in helpers), 20),
+                          f"TCP loss {cycle}/3: {'same' if expect_retention else 'fresh'} "
+                          "display helper, new encoder and IDR")
+                    retained = None
+                banned_connections = client.connections
+                saved_configs = len(client.configs)
+                only_encoder = next(iter(children))
+                client.bye("user")
+            elif case == "wrong-peer":
+                only_encoder = next(iter(children))
+                replacement = client.instance + "-replacement"
+                client.disconnect(replacement_instance=replacement)
+                check(wait_state(lambda: replacement in client.hello_frames, 12),
+                      "replacement peer actually completes HELLO on the same TCP endpoint")
+                peer_frame_limit = client.hello_frames[replacement]
+                banned_connections += 1
+            elif case == "auto-off":
+                # Disable auto-connect by the same SDL mouse event used by the GUI.
+                only_encoder = next(iter(children))
+                click_deckdisplay_button(proc.pid, 552, 397)
+                settings_file = os.path.join(profile, "settings.json")
+                check(wait_state(lambda: json.loads(read(settings_file)).get("auto_connect") is False, 6),
+                      "GUI persisted the user's Auto-connect off choice")
+                # The interface may keep the active stream or stop it immediately.
+                # Either way, the idle client must not trigger a new connection.
+                client.disconnect()
+            else:
+                raise AssertionError(f"unknown reconnect case: {case}")
+
+            check(wait_state(released, 18), f"{case}: display and both worker processes are released")
+            # Leave discovery answering on the same endpoint through the negative
+            # observation. A policy failure cannot pass because the faux Deck vanished.
             deadline = time.monotonic() + 7
             while time.monotonic() < deadline:
                 pump()
-                if client.connections != connections or monitors or children or helpers:
-                    raise AssertionError("an explicit Deck disconnect was automatically retried")
-            check(client.connections == connections, "explicit Deck disconnect did not auto-reconnect")
+                if peer_frame_limit is not None and len(client.frames) != peer_frame_limit:
+                    raise AssertionError("the replacement Deck received a video frame")
+                if client.connections != banned_connections or len(client.configs) != saved_configs or not released():
+                    raise AssertionError(f"{case}: unauthorized new capture or connection attempt")
+            check(client.connections == banned_connections and len(client.configs) == saved_configs,
+                  f"{case}: no unauthorized connection or video configuration")
         except (Exception, SystemExit):
             print(read(log)[-12000:], flush=True)
             raise
@@ -562,7 +650,8 @@ def main():
         stream_virtual_display(exe, work)
         test_helper_loss(exe, work)
         soak(exe, work)
-        reconnect_virtual_display(exe, work)
+        for case in ("retained", "wrong-peer", "auto-off"):
+            reconnect_virtual_display(exe, work, case)
 
         # ---- installing again (an update) must not disturb anything --------------------------------
         done = subprocess.run([setup, *SILENT, "/LOG=" + os.path.join(work, "setup2.log")], timeout=900)

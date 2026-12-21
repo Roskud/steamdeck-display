@@ -45,6 +45,7 @@ class FakeClient:
         self.connections = 0
         self.reached_at: List[str] = []      # the local address each connection arrived on
         self.host_hello: Dict[str, str] = {}
+        self.hello_frames: Dict[str, int] = {}     # frame count before responding to an instance's HELLO
         self.configs: List[dict] = []
         self.frames: List[Tuple[bool, int, int, int, int]] = []  # keyframe, index, pts, host_us, size
         self.statuses: List[Dict[str, str]] = []
@@ -103,9 +104,11 @@ class FakeClient:
             if self._conn is not None:
                 self._conn.sendall(P.pack_input(events))
 
-    def disconnect(self) -> None:
-        """Drop only the active stream, without a BYE; keep TCP/UDP discovery alive."""
+    def disconnect(self, replacement_instance: Optional[str] = None) -> None:
+        """Drop TCP without BYE; optionally simulate a different peer at the same endpoint."""
         with self._send_lock:
+            if replacement_instance is not None:
+                self.instance = replacement_instance
             conn, self._conn = self._conn, None
             if conn is not None:
                 try:
@@ -219,10 +222,15 @@ class FakeClient:
     def _handle(self, msg_type: int, flags: int, payload: bytes) -> None:
         if msg_type == P.MSG_HELLO:
             self.host_hello = P.parse_kv(payload)
-            self.send(P.MSG_HELLO, P.pack_kv({
-                "proto": self.proto, "role": "client", "name": self.name, "version": "test",
-                "instance": self.instance, "model": "Fake Deck", "width": self.width, "height": self.height,
-                "refresh": self.refresh, "decoder": "software"}))
+            instance = self.instance
+            with self._send_lock:
+                if self._conn is not None:
+                    frames_before = len(self.frames)
+                    self._conn.sendall(P.pack_message(P.MSG_HELLO, P.pack_kv({
+                        "proto": self.proto, "role": "client", "name": self.name, "version": "test",
+                        "instance": instance, "model": "Fake Deck", "width": self.width, "height": self.height,
+                        "refresh": self.refresh, "decoder": "software"})))
+                    self.hello_frames[instance] = frames_before
         elif msg_type == P.MSG_VIDEO_CONFIG:
             codec, _r, width, height, fps, kbps, extra_len, name_len = P.VIDEO_CONFIG.unpack_from(payload)
             extra = payload[P.VIDEO_CONFIG.size:P.VIDEO_CONFIG.size + extra_len]

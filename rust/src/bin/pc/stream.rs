@@ -125,6 +125,7 @@ const CANCEL_POLL: Duration = Duration::from_millis(200);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(8);
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(8);
+const RESUME_WINDOW: Duration = Duration::from_secs(6);
 
 struct FirstFrame {
     deadline: Instant,
@@ -175,9 +176,12 @@ fn read_until(
     mut buffer: &mut [u8],
     state: &Signals,
     deadline: Instant,
+    resuming: bool,
 ) -> io::Result<()> {
     while !buffer.is_empty() {
-        if state.done.load(Ordering::Acquire) {
+        if state.done.load(Ordering::Acquire)
+            || (resuming && !state.allow_resume.load(Ordering::Acquire))
+        {
             return Err(canceled());
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -195,10 +199,14 @@ fn read_until(
     Ok(())
 }
 
-fn read_greeting(s: &mut TcpStream, state: &Signals) -> io::Result<(u8, Vec<u8>)> {
-    let deadline = Instant::now() + HELLO_TIMEOUT;
+fn read_greeting(
+    s: &mut TcpStream,
+    state: &Signals,
+    deadline: Instant,
+    resuming: bool,
+) -> io::Result<(u8, Vec<u8>)> {
     let mut header = [0; DD_HEADER_SIZE];
-    read_until(s, &mut header, state, deadline)?;
+    read_until(s, &mut header, state, deadline, resuming)?;
     let len = le32(&header) as usize;
     if !matches!(header[4], DD_MSG_HELLO | DD_MSG_BYE) || len > 8388608 {
         return Err(io::Error::new(
@@ -207,17 +215,165 @@ fn read_greeting(s: &mut TcpStream, state: &Signals) -> io::Result<(u8, Vec<u8>)
         ));
     }
     let mut body = vec![0; len];
-    read_until(s, &mut body, state, deadline)?;
+    read_until(s, &mut body, state, deadline, resuming)?;
     Ok((header[4], body))
+}
+
+pub(super) fn record_link_loss(state: &Signals, error: &io::Error) {
+    if state.done.load(Ordering::Acquire) || state.no_retry.load(Ordering::Acquire) {
+        return;
+    }
+    if matches!(
+        error.kind(),
+        io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::NotConnected
+            | io::ErrorKind::TimedOut
+            | io::ErrorKind::WouldBlock
+    ) {
+        let _ = state.lost_at.set(Instant::now());
+        state.retryable.store(true, Ordering::Release);
+    }
 }
 
 fn transport<T>(state: &Signals, result: io::Result<T>) -> io::Result<T> {
     if let Err(e) = &result {
-        if !state.done.load(Ordering::Acquire) && e.kind() != io::ErrorKind::InvalidData {
+        record_link_loss(state, e);
+    }
+    result
+}
+
+fn opening_transport<T>(state: &Signals, result: io::Result<T>) -> io::Result<T> {
+    if let Err(error) = &result {
+        if !state.done.load(Ordering::Acquire) && error.kind() != io::ErrorKind::InvalidData {
             state.retryable.store(true, Ordering::Release);
         }
     }
     result
+}
+
+fn resume_deadline(
+    lost: Option<Instant>,
+    established: bool,
+    already_resumed: bool,
+    opted_in: bool,
+    blocked: bool,
+    now: Instant,
+) -> Option<Instant> {
+    let deadline = lost? + RESUME_WINDOW;
+    (established && !already_resumed && opted_in && !blocked && now < deadline).then_some(deadline)
+}
+
+fn same_deck(first: &str, second: &str) -> bool {
+    // The TCP socket address is pinned by the caller. The application instance
+    // and stable HELLO fields correlate that peer; they are not authentication.
+    let instance = val(first, "instance");
+    !instance.is_empty()
+        && instance == val(second, "instance")
+        && [
+            "name", "version", "model", "width", "height", "refresh", "link",
+        ]
+        .into_iter()
+        .all(|key| val(first, key) == val(second, key))
+}
+
+fn same_virtual_screen(old: &win::Screen, new: &win::Screen) -> bool {
+    old.virtual_deck
+        && new.virtual_deck
+        && !old.primary
+        && !new.primary
+        && old.id != 0
+        && old.id == new.id
+        && old.name == new.name
+        && (old.x, old.y, old.w, old.h) == (new.x, new.y, new.w, new.h)
+}
+
+fn resume_pending(state: &Signals, deadline: Instant) -> bool {
+    !state.done.load(Ordering::Acquire)
+        && state.allow_resume.load(Ordering::Acquire)
+        && !state.no_retry.load(Ordering::Acquire)
+        && Instant::now() < deadline
+}
+
+fn configure_link(
+    connection: &mut Link,
+    state: &Signals,
+    deadline: Instant,
+    resuming: bool,
+) -> Result<Option<String>> {
+    let s = &mut connection.0;
+    s.set_nodelay(true)?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(timeout("Deck greeting timed out").into());
+    }
+    s.set_write_timeout(Some(remaining.min(Duration::from_secs(2))))?;
+    opening_transport(
+        state,
+        send(
+            s,
+            DD_MSG_HELLO,
+            0,
+            format!(
+                "proto=1\nrole=host\nname={}\nversion={VERSION}\n",
+                text(&std::env::var("COMPUTERNAME").unwrap_or("PC".into()))
+            )
+            .as_bytes(),
+        ),
+    )?;
+    let (kind, data) = opening_transport(state, read_greeting(s, state, deadline, resuming))?;
+    let hello = String::from_utf8_lossy(&data);
+    if kind == DD_MSG_BYE {
+        let reason = hello.trim();
+        if resuming {
+            state.no_retry.store(true, Ordering::Release);
+            return Ok(None);
+        } else {
+            state.retryable.store(retry_bye(reason), Ordering::Release);
+        }
+        return Err(format!("Deck declined the connection: {reason:?}").into());
+    }
+    if val(&hello, "role") != "client" || val(&hello, "proto") != "1" {
+        return Err("incompatible Deck".into());
+    }
+    s.set_read_timeout(Some(Duration::from_secs(8)))?;
+    s.set_write_timeout(Some(Duration::from_secs(2)))?;
+    Ok(Some(hello.into_owned()))
+}
+
+fn resume_socket(
+    address: SocketAddr,
+    state: &Signals,
+    deadline: Instant,
+) -> io::Result<Option<Link>> {
+    while resume_pending(state, deadline) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match TcpStream::connect_timeout(&address, remaining.min(CANCEL_POLL)) {
+            Ok(socket) => return Ok(Some(Link(socket))),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::ConnectionRefused
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::WouldBlock
+                        | io::ErrorKind::NotConnected
+                        | io::ErrorKind::AddrNotAvailable
+                ) =>
+            {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                thread::sleep(remaining.min(Duration::from_millis(100)));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(None)
 }
 
 struct InputReader {
@@ -250,7 +406,7 @@ fn negotiated_fps(settings: &Value, refresh: &str) -> u64 {
 }
 
 pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Result<()> {
-    let mut connection = match transport(&state, connect_until(address, &state)) {
+    let mut connection = match opening_transport(&state, connect_until(address, &state)) {
         Ok(stream) => Link(stream),
         Err(_) if state.done.load(Ordering::Acquire) => return Ok(()),
         Err(e) => return Err(e.into()),
@@ -258,40 +414,20 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
     if state.done.load(Ordering::Acquire) {
         return Ok(());
     }
-    let s = &mut connection.0;
-    s.set_nodelay(true)?;
-    s.set_write_timeout(Some(Duration::from_secs(2)))?;
-    transport(
+    let hello = match configure_link(
+        &mut connection,
         &state,
-        send(
-            s,
-            1,
-            0,
-            format!(
-                "proto=1\nrole=host\nname={}\nversion={VERSION}\n",
-                text(&std::env::var("COMPUTERNAME").unwrap_or("PC".into()))
-            )
-            .as_bytes(),
-        ),
-    )?;
-    let (kind, data) = match transport(&state, read_greeting(s, &state)) {
-        Ok(v) => v,
+        Instant::now() + HELLO_TIMEOUT,
+        false,
+    ) {
+        Ok(Some(hello)) => hello,
+        Ok(None) => return Ok(()),
         Err(_) if state.done.load(Ordering::Acquire) => return Ok(()),
-        Err(e) => return Err(e.into()),
+        Err(error) => return Err(error),
     };
     if state.done.load(Ordering::Acquire) {
         return Ok(());
     }
-    let hello = String::from_utf8_lossy(&data);
-    if kind == DD_MSG_BYE {
-        let reason = hello.trim();
-        state.retryable.store(retry_bye(reason), Ordering::Release);
-        return Err(format!("Deck declined the connection: {reason:?}").into());
-    }
-    if val(&hello, "role") != "client" || val(&hello, "proto") != "1" {
-        return Err("incompatible Deck".into());
-    }
-    s.set_read_timeout(Some(Duration::from_secs(8)))?;
     let pattern = flag("--test-pattern");
     if pattern && !address.ip().is_loopback() {
         return Err("only loopback".into());
@@ -333,7 +469,114 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
             .ok_or("no display")?
             .clone()
     };
-    let fps = negotiated_fps(&settings, val(&hello, "refresh"));
+    // One supervisor owns the original monitor and encoder quarantine across
+    // both links. The inner attempt always drops its encoder/input before return.
+    let mut resumed_at_deadline = None;
+    loop {
+        let attempt = Arc::new(Signals::default());
+        let result = run_link(
+            connection,
+            &hello,
+            &settings,
+            &d,
+            pattern,
+            &mut display,
+            &mut encoder_slot,
+            &state,
+            &attempt,
+            resumed_at_deadline,
+        );
+        let blocked = state.done.load(Ordering::Acquire)
+            || state.no_retry.load(Ordering::Acquire)
+            || attempt.no_retry.load(Ordering::Acquire)
+            || encoder_slot.is_some();
+        if attempt.no_retry.load(Ordering::Acquire) || encoder_slot.is_some() {
+            state.no_retry.store(true, Ordering::Release);
+        }
+        if attempt.retryable.load(Ordering::Acquire) && !blocked {
+            state.retryable.store(true, Ordering::Release);
+        }
+        let deadline = resume_deadline(
+            attempt.lost_at.get().copied(),
+            attempt.live.load(Ordering::Acquire),
+            resumed_at_deadline.is_some(),
+            state.allow_resume.load(Ordering::Acquire),
+            blocked,
+            Instant::now(),
+        );
+        let (Some(deadline), Some(driver)) = (deadline, display.as_mut()) else {
+            return result;
+        };
+        if val(&hello, "instance").is_empty() {
+            return result;
+        }
+        state.live.store(false, Ordering::Release);
+        state.rtt.store(0, Ordering::Relaxed);
+        driver.progress()?;
+        let Some(mut next) = resume_socket(address, &state, deadline)? else {
+            return result;
+        };
+        if !resume_pending(&state, deadline) {
+            return result;
+        }
+        let successor = match configure_link(&mut next, &state, deadline, true) {
+            Ok(Some(hello)) => hello,
+            Ok(None) => return Ok(()), // Explicit Deck BYE: clean teardown, no retry.
+            Err(_) if !resume_pending(&state, deadline) => return result,
+            Err(error) => {
+                drop(next);
+                return Err(error);
+            }
+        };
+        if !resume_pending(&state, deadline) {
+            return result;
+        }
+        if !same_deck(&hello, &successor) {
+            state.no_retry.store(true, Ordering::Release);
+            log("Retained virtual desktop: Deck identity changed");
+            return Ok(());
+        }
+        if !win::screens()
+            .iter()
+            .any(|screen| same_virtual_screen(&d, screen))
+        {
+            state.virtual_failure.store(true, Ordering::Release);
+            state.no_retry.store(true, Ordering::Release);
+            return Err("Retained virtual desktop: original Parsec screen changed".into());
+        }
+        driver.progress()?;
+        if !resume_pending(&state, deadline) {
+            return result;
+        }
+        // The socket has been revalidated and the previous workers are gone.
+        // Another loss gets normal teardown, not another retained reconnect.
+        resumed_at_deadline = Some(deadline);
+        state.retryable.store(false, Ordering::Release);
+        connection = next;
+        log("Resuming existing Parsec virtual display after TCP loss");
+    }
+}
+
+fn run_link(
+    mut connection: Link,
+    hello: &str,
+    settings: &Value,
+    d: &win::Screen,
+    pattern: bool,
+    display: &mut Option<win::Display>,
+    encoder_slot: &mut Option<Child>,
+    owner: &Signals,
+    state: &Arc<Signals>,
+    mut resume_before: Option<Instant>,
+) -> Result<()> {
+    if owner.done.load(Ordering::Acquire)
+        || owner.no_retry.load(Ordering::Acquire)
+        || (resume_before.is_some() && !owner.allow_resume.load(Ordering::Acquire))
+    {
+        return Ok(());
+    }
+    let s = &mut connection.0;
+    let fps = negotiated_fps(settings, val(hello, "refresh"));
     let bitrate = settings["bitrate_mbps"].as_u64().unwrap_or(18).clamp(2, 80) * 1000000;
     let cursor = if settings["draw_cursor"] == false {
         "0"
@@ -343,7 +586,7 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
     let scale = (1280. / d.w as f64).min(800. / d.h as f64);
     let w = (d.w as f64 * scale).round() as u16 & !1;
     let h = (d.h as f64 * scale).round() as u16 & !1;
-    let mut settings = settings;
+    let mut settings = settings.clone();
     if pattern {
         settings["touch_mode"] = "off".into();
         settings["allow_input"] = false.into();
@@ -385,7 +628,11 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
         if encoder_slot.is_some() {
             return Err(ENCODER_STILL_RUNNING.into());
         }
-        if state.done.load(Ordering::Acquire) || state.no_retry.load(Ordering::Acquire) {
+        if state.done.load(Ordering::Acquire)
+            || owner.done.load(Ordering::Acquire)
+            || state.no_retry.load(Ordering::Acquire)
+            || owner.no_retry.load(Ordering::Acquire)
+        {
             break;
         }
         if let Some(driver) = display.as_mut() {
@@ -414,11 +661,12 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
                     )
                     .spawn()?,
             ),
-            quarantine: &mut encoder_slot,
-            state: &state,
+            quarantine: encoder_slot,
+            state,
         };
         let child = worker.child.as_mut().unwrap();
         let mut first_frame = FirstFrame::new(Instant::now());
+        let mut has_video_config = false;
         let mut meter = meter::Meter::start(child);
         let mut stdout = child.stdout.take().unwrap();
         // rx is dropped before worker on every exit (reverse declaration order),
@@ -433,9 +681,22 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
         });
         loop {
             if state.done.load(Ordering::Acquire)
+                || owner.done.load(Ordering::Acquire)
+                || owner.no_retry.load(Ordering::Acquire)
+                || (resume_before.is_some() && !owner.allow_resume.load(Ordering::Acquire))
                 || duration != 0 && us() - start >= duration * 1000000
             {
                 break 'restart;
+            }
+            if !first_frame.sent
+                && let Some(deadline) = resume_before
+            {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    state.no_retry.store(true, Ordering::Release);
+                    return Err("Retained virtual desktop: no keyframe within resume window".into());
+                }
+                s.set_write_timeout(Some(left.min(Duration::from_secs(2))))?;
             }
             if first_frame.expired(Instant::now()) {
                 state.no_retry.store(true, Ordering::Release);
@@ -463,6 +724,7 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
                 continue 'restart;
             }
             let rtt = state.rtt.load(Ordering::Relaxed);
+            owner.rtt.store(rtt, Ordering::Relaxed);
             meter.rtt = meter.rtt.max(rtt);
             meter.update(child);
             if ping == 0 || us() - ping >= 750000 {
@@ -472,7 +734,7 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
                 buf.extend(rtt.to_le_bytes());
                 buf.extend(ping.to_le_bytes());
                 buf.extend([0; 8]);
-                transport(&state, send(s, DD_MSG_PING, 0, &buf))?;
+                transport(state, send(s, DD_MSG_PING, 0, &buf))?;
             }
             let (kind, ts, mut p) = match rx.recv_timeout(Duration::from_millis(40)) {
                 Ok(p) => p,
@@ -493,8 +755,16 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
                 cfg.extend((name.len() as u16).to_le_bytes());
                 cfg.extend(p);
                 cfg.extend(name);
-                transport(&state, send(s, DD_MSG_VIDEO_CONFIG, 0, &cfg))?;
+                transport(state, send(s, DD_MSG_VIDEO_CONFIG, 0, &cfg))?;
+                has_video_config = true;
             } else {
+                if resume_before.is_some() && !first_frame.sent && (!has_video_config || kind != 2)
+                {
+                    state.no_retry.store(true, Ordering::Release);
+                    return Err(
+                        "Retained virtual desktop: expected codec setup and keyframe".into(),
+                    );
+                }
                 let t = us();
                 let len = (p.len() - 8) as u32;
                 p[..4].copy_from_slice(&len.to_le_bytes());
@@ -503,11 +773,17 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
                 p[8..12].copy_from_slice(&index.to_le_bytes());
                 p[12..16].copy_from_slice(&ts.to_le_bytes());
                 p[16..24].copy_from_slice(&t.to_le_bytes());
-                transport(&state, s.write_all(&p))?;
+                transport(state, s.write_all(&p))?;
                 meter.peak = meter.peak.max(us() - t);
                 index = index.wrapping_add(1);
+                if !first_frame.sent && resume_before.take().is_some() {
+                    // Future IDR-driven encoder restarts are normal; the
+                    // bounded retained-resume window has been satisfied.
+                    s.set_write_timeout(Some(Duration::from_secs(2)))?;
+                }
                 first_frame.sent = true;
                 state.live.store(true, Ordering::Release);
+                owner.live.store(true, Ordering::Release);
             }
         }
     }
@@ -523,6 +799,143 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
 mod tests {
     use super::*;
     use std::{net::TcpListener, sync::mpsc::channel};
+
+    #[test]
+    fn retention_requires_an_established_opted_in_link_and_expires_once() {
+        let start = Instant::now();
+        assert_eq!(
+            resume_deadline(Some(start), true, false, true, false, start),
+            Some(start + RESUME_WINDOW)
+        );
+        assert_eq!(resume_deadline(None, true, false, true, false, start), None);
+        for (live, resumed, opted_in, blocked) in [
+            (false, false, true, false),
+            (true, true, true, false),
+            (true, false, false, false),
+            (true, false, true, true),
+        ] {
+            assert_eq!(
+                resume_deadline(Some(start), live, resumed, opted_in, blocked, start),
+                None
+            );
+        }
+        assert_eq!(
+            resume_deadline(Some(start), true, false, true, false, start + RESUME_WINDOW),
+            None
+        );
+    }
+
+    #[test]
+    fn retained_display_requires_exact_instance_and_topology() {
+        let hello = "name=deck\ninstance=a11\nrefresh=60\nlink=usb\n";
+        assert!(same_deck(hello, hello));
+        assert!(!same_deck("", hello));
+        for other in [
+            hello.replace("a11", "b22"),
+            hello.replace("60", "90"),
+            hello.replace("usb", "wifi"),
+        ] {
+            assert!(!same_deck(hello, &other));
+        }
+        let current = win::Screen {
+            id: 8,
+            name: "Deck".into(),
+            w: 1280,
+            h: 800,
+            virtual_deck: true,
+            ..Default::default()
+        };
+        assert!(same_virtual_screen(&current, &current));
+        for next in [
+            win::Screen {
+                primary: true,
+                ..current.clone()
+            },
+            win::Screen {
+                virtual_deck: false,
+                ..current.clone()
+            },
+            win::Screen {
+                id: 12,
+                ..current.clone()
+            },
+            win::Screen {
+                x: 16,
+                ..current.clone()
+            },
+        ] {
+            assert!(!same_virtual_screen(&current, &next));
+        }
+    }
+
+    #[test]
+    fn input_eof_and_explicit_disconnect_are_distinct_and_link_local() {
+        let owner = Signals::default();
+        owner.allow_resume.store(true, Ordering::Release);
+        let first = Signals::default();
+        let other = Signals::default();
+        record_link_loss(&first, &io::ErrorKind::UnexpectedEof.into());
+        assert!(first.lost_at.get().is_some());
+        assert!(first.retryable.load(Ordering::Acquire));
+        assert!(owner.lost_at.get().is_none());
+        assert!(other.lost_at.get().is_none());
+        other.no_retry.store(true, Ordering::Release);
+        record_link_loss(&other, &io::ErrorKind::UnexpectedEof.into());
+        assert!(other.lost_at.get().is_none());
+        assert!(!other.retryable.load(Ordering::Acquire));
+        assert!(resume_pending(&owner, Instant::now() + RESUME_WINDOW));
+        owner.done.store(true, Ordering::Release);
+        assert!(!resume_pending(&owner, Instant::now() + RESUME_WINDOW));
+    }
+
+    #[test]
+    fn explicit_bye_during_retained_handshake_fences_another_retry() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let peer = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            assert_eq!(recv(&mut socket).unwrap().0, DD_MSG_HELLO);
+            send(&mut socket, DD_MSG_BYE, 0, b"user").unwrap();
+        });
+        let owner = Signals::default();
+        owner.allow_resume.store(true, Ordering::Release);
+        let deadline = Instant::now() + RESUME_WINDOW;
+        let mut conn = resume_socket(addr, &owner, deadline).unwrap().unwrap();
+        assert_eq!(conn.0.peer_addr().unwrap(), addr);
+        assert!(
+            configure_link(&mut conn, &owner, deadline, true)
+                .unwrap()
+                .is_none()
+        );
+        assert!(owner.no_retry.load(Ordering::Acquire));
+        assert!(!resume_pending(&owner, deadline));
+        peer.join().unwrap();
+    }
+
+    #[test]
+    fn manual_cancel_interrupts_partial_retained_greeting() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let owner = Arc::new(Signals::default());
+        owner.allow_resume.store(true, Ordering::Release);
+        let other_owner = owner.clone();
+        let deadline = Instant::now() + RESUME_WINDOW;
+        let (tx, rx) = channel();
+        let worker = thread::spawn(move || {
+            let mut conn = resume_socket(addr, &other_owner, deadline)
+                .unwrap()
+                .unwrap();
+            tx.send(configure_link(&mut conn, &other_owner, deadline, true))
+                .unwrap();
+        });
+        let (mut peer, _) = listener.accept().unwrap();
+        assert_eq!(recv(&mut peer).unwrap().0, DD_MSG_HELLO);
+        peer.write_all(&[10, 0, 0]).unwrap();
+        owner.done.store(true, Ordering::Release);
+        assert!(rx.recv_timeout(Duration::from_secs(1)).unwrap().is_err());
+        assert!(!owner.retryable.load(Ordering::Acquire));
+        worker.join().unwrap();
+    }
 
     #[test]
     fn encoder_exit_wait_is_bounded_even_when_exit_cannot_be_confirmed() {
