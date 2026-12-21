@@ -86,6 +86,7 @@ jobs:
       - name: Build DeckDisplay.exe and the installer
         run: python host/build_windows.py --installer
       - name: Rust host and receiver over loopback
+        timeout-minutes: 3
         shell: pwsh
         run: |
           $env:CMAKE_POLICY_VERSION_MINIMUM = "3.5"
