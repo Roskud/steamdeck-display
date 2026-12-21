@@ -43,6 +43,8 @@ def cursor_properties(user):
         ctypes.c_void_p, ctypes.c_void_p,
     ]
     user.CreateCursor.restype = wintypes.HANDLE
+    user.LoadCursorW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
+    user.LoadCursorW.restype = wintypes.HANDLE
     user.SetCursor.argtypes = [wintypes.HANDLE]
     user.SetCursor.restype = wintypes.HANDLE
     user.DestroyCursor.argtypes = [wintypes.HANDLE]
@@ -67,7 +69,9 @@ def cursor_properties(user):
     require(handle, f"Could not create fixture cursor: {ctypes.get_last_error()}")
     info = CursorInfo()
     info.size = ctypes.sizeof(info)
-    return handle, width, height, info
+    arrow = user.LoadCursorW(None, ctypes.c_void_p(32512))  # IDC_ARROW; shared, not destroyed
+    require(arrow, "Hosted desktop has no standard arrow cursor")
+    return handle, arrow, width, height, info
 
 
 def stream(exe, work, show, paint):
@@ -110,7 +114,7 @@ def stream(exe, work, show, paint):
                 proc.wait(timeout=12)
 
 
-def evaluate(clip, dimensions, desktop, origin, cursor_size):
+def evaluate(clip, dimensions, desktop, origin, cursor_size, arrow=False):
     import imageio_ffmpeg
     width, height = dimensions
     screen_w, screen_h = desktop
@@ -142,7 +146,8 @@ def evaluate(clip, dimensions, desktop, origin, cursor_size):
 
     px, py = POINTER
     cw, ch = cursor_size
-    pointer_roi = (px + cw // 4, py + ch // 4, px + cw * 3 // 4, py + ch * 3 // 4)
+    pointer_roi = ((px, py, px + cw, py + ch) if arrow else
+                   (px + cw // 4, py + ch // 4, px + cw * 3 // 4, py + ch * 3 // 4))
     patch_errors, pointer_occupancy = [], []
     # Ignore encoder startup and test individual frames, not a single lucky screenshot.
     for frame in frames[4:]:
@@ -195,7 +200,7 @@ def main():
             f"hosted desktop too small: {desktop}")
 
     original = wintypes.POINT()
-    handle, cw, ch, info = cursor_properties(user)
+    handle, arrow, cw, ch, info = cursor_properties(user)
     user.GetCursorPos(ctypes.byref(original))
     root = tkinter.Tk()
     root.overrideredirect(True)
@@ -211,6 +216,7 @@ def main():
     point = (origin[0] + POINTER[0], origin[1] + POINTER[1])
     previous = None
     cursor_shows = 0
+    observed = None
     try:
         if not options.colors_only:
             count = wake_test_pointer(user)
@@ -230,6 +236,7 @@ def main():
                 raise AssertionError("Hosted cursor display count did not become nonnegative")
 
         def paint(tick):
+            nonlocal observed
             canvas.itemconfigure(marker, fill="#c059ac" if tick % 2 else "#32bfbe")
             root.update()
             if options.colors_only:
@@ -237,23 +244,30 @@ def main():
             user.SetCursor(handle)
             ctypes.set_last_error(0)
             ok = user.GetCursorInfo(ctypes.byref(info))
-            require(ok and info.flags & 1 and info.handle == handle
+            require(ok and info.flags & 1 and info.handle in (handle, arrow)
                     and (info.point.x, info.point.y) == point,
                     f"hosted fixture pointer unavailable: GetCursorInfo={ok}, "
                     f"last_error={ctypes.get_last_error()}, flags={info.flags:#x}, "
-                    f"handle={info.handle!r} (expected {handle!r}), "
+                    f"handle={info.handle!r} (expected {handle!r} or {arrow!r}), "
                     f"point={(info.point.x, info.point.y)} (expected {point})")
+            if observed is None:
+                observed = info.handle
+                print(f"Fixture cursor is {'system arrow' if observed == arrow else 'white square'}", flush=True)
+            require(info.handle == observed, "Hosted Windows changed the native cursor during capture")
 
         with tempfile.TemporaryDirectory(prefix="deckdisplay-cursor-") as directory:
             for show in ((False,) if options.colors_only else (False, True)):
                 clip, dimensions, packets = stream(exe, Path(directory), show, paint)
-                count, errors, cursor = evaluate(clip, dimensions, desktop, origin, (cw, ch))
+                using_arrow = observed == arrow
+                count, errors, cursor = evaluate(clip, dimensions, desktop, origin, (cw, ch), arrow=using_arrow)
                 print(f"cursor={show}, {dimensions[0]}x{dimensions[1]}, packets={packets}, "
                       f"decoded={count}, max_patch_error={max(errors):.1f}, "
                       f"white_cursor_roi={min(cursor):.2f}..{max(cursor):.2f}", flush=True)
                 require(max(errors) <= 32, "decoded color patch exceeds 32 RGB levels of error")
                 if not options.colors_only:
-                    require(all(value >= 0.70 if show else value <= 0.10 for value in cursor),
+                    # The stock arrow occupies only a small fraction of its bitmap.
+                    visible_min, hidden_max = (0.025, 0.005) if using_arrow else (0.70, 0.10)
+                    require(all(value >= visible_min if show else value <= hidden_max for value in cursor),
                             f"draw_cursor={show}: unexpected pointer coverage per frame: {cursor}")
     finally:
         if not options.colors_only:
