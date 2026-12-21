@@ -223,6 +223,20 @@ def capture_workers(host, exe):
     return result
 
 
+def display_workers(host, exe):
+    import psutil
+    same_exe = os.path.normcase(os.path.realpath(exe))
+    result = set()
+    for child in host.children():
+        try:
+            if (os.path.normcase(os.path.realpath(child.exe())) == same_exe
+                    and child.cmdline()[1:2] == ["--display-worker"]):
+                result.add((child.pid, child.create_time()))
+        except psutil.NoSuchProcess:
+            continue
+    return result
+
+
 def power_requests():
     """Who asks Windows to keep the screens on / the system awake right now."""
     done = subprocess.run(["powercfg", "/requests"], capture_output=True, text=True)
@@ -268,13 +282,16 @@ def soak(exe, work):
     canvas = tkinter.Canvas(root, width=screen.width, height=screen.height, highlightthickness=0, bg="black")
     canvas.pack()
 
+    paint_callback = None
+
     def paint():
+        nonlocal paint_callback
         canvas.delete("all")
         for _ in range(100):
             x, y = random.randrange(screen.width), random.randrange(screen.height)
             canvas.create_rectangle(x, y, x + random.randrange(30, 320), y + random.randrange(30, 220),
                                     fill="#%06x" % random.randrange(1 << 24), outline="")
-        root.after(12, paint)
+        paint_callback = root.after(12, paint)
 
     paint()
 
@@ -324,6 +341,8 @@ def soak(exe, work):
             check(client.connections == 1, "quitting did not start another stream")
         finally:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+            if paint_callback is not None:
+                root.after_cancel(paint_callback)
             root.destroy()
             client.__exit__(None, None, None)
         megabits = sum(frame[-1] for frame in client.frames[frames_then:frames_now]) * 8 / 1e6 / SOAK_SECONDS
@@ -404,11 +423,11 @@ def reconnect_virtual_display(exe, work):
             shown = False
             last_probe = 0.0
             monitors = []
-            children = {}
+            children, helpers = {}, set()
             tick = 0
 
             def pump():
-                nonlocal last_probe, monitors, children, shown, tick
+                nonlocal last_probe, monitors, children, helpers, shown, tick
                 if proc.poll() is not None:
                     raise AssertionError(f"installed GUI exited during reconnect: {proc.returncode}")
                 now = time.monotonic()
@@ -416,9 +435,11 @@ def reconnect_virtual_display(exe, work):
                     last_probe = now
                     monitors = virtual_screens()
                     children = capture_workers(host, exe)
-                    if len(monitors) > 1 or len(children) > 1:
+                    helpers = display_workers(host, exe)
+                    if len(monitors) > 1 or len(children) > 1 or len(helpers) > 1:
                         raise AssertionError(
-                            f"overlapping capture resources: {len(monitors)} monitors, {children}")
+                            f"overlapping capture resources: {len(monitors)} monitors, "
+                            f"encoder={children}, display-helper={helpers}")
                     if monitors:
                         x, y = monitors[0].x + 25, monitors[0].y + 25
                         if not shown or (root.winfo_rootx(), root.winfo_rooty()) != (x, y):
@@ -442,10 +463,10 @@ def reconnect_virtual_display(exe, work):
                         return True
                 return False
 
-            def live(connections, config_count, old_frame_count, previous_child=None):
+            def live(connections, config_count, old_frame_count, previous_child=None, previous_helper=None):
                 if (client.connections != connections or len(client.configs) <= config_count
-                        or len(monitors) != 1 or len(children) != 1
-                        or previous_child is not None and previous_child in children):
+                        or len(monitors) != 1 or len(children) != 1 or len(helpers) != 1
+                        or previous_child in children or previous_helper in helpers):
                     return False
                 cfg = client.configs[config_count]
                 first = cfg["first_frame"]
@@ -458,20 +479,21 @@ def reconnect_virtual_display(exe, work):
             for cycle in range(1, 4):
                 connections, configs, frames = client.connections, len(client.configs), len(client.frames)
                 before = next(iter(children))
+                helper_before = next(iter(helpers))
                 client.disconnect()
-                check(wait_state(lambda: live(connections + 1, configs, frames, before), 20),
+                check(wait_state(lambda: live(connections + 1, configs, frames, before, helper_before), 20),
                       f"TCP loss {cycle}/3: rediscovery, new IDR, and old encoder cleaned up")
 
             connections = client.connections
             client.bye("user")
-            check(wait_state(lambda: not monitors and not children, 18),
+            check(wait_state(lambda: not monitors and not children and not helpers, 18),
                   "explicit Deck disconnect releases the last virtual display and encoder")
             # Leave discovery answering on the same socket throughout this
             # observation. Auto-retry after explicit user intent is a failure.
             deadline = time.monotonic() + 7
             while time.monotonic() < deadline:
                 pump()
-                if client.connections != connections or monitors or children:
+                if client.connections != connections or monitors or children or helpers:
                     raise AssertionError("an explicit Deck disconnect was automatically retried")
             check(client.connections == connections, "explicit Deck disconnect did not auto-reconnect")
         except (Exception, SystemExit):

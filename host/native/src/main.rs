@@ -77,7 +77,7 @@ struct Capture {
     staging: StagingTexture,
     pacer: Option<SoftwarePacer>,
     start: Instant,
-    resize: Resizer,
+    converter: Converter,
 }
 impl GraphicsCaptureApiHandler for Capture {
     type Flags = (Config, SyncSender<()>, Latest, bool);
@@ -95,7 +95,7 @@ impl GraphicsCaptureApiHandler for Capture {
             )?,
             pacer: ctx.flags.3.then(|| SoftwarePacer::new(ctx.flags.0.fps)),
             start: Instant::now(),
-            resize: Resizer::new(),
+            converter: Converter::new(ctx.flags.0),
         })
     }
     fn on_frame_arrived(&mut self, frame: &mut Frame, _: InternalCaptureControl) -> Result<()> {
@@ -104,7 +104,11 @@ impl GraphicsCaptureApiHandler for Capture {
             return Err(format!("size changed {fw}x{fh}").into());
         }
         let ticks = (self.start.elapsed().as_nanos() / 100) as i64;
-        if self.pacer.as_mut().is_some_and(|pacer| !pacer.accept(ticks)) {
+        if self
+            .pacer
+            .as_mut()
+            .is_some_and(|pacer| !pacer.accept(ticks))
+        {
             return Ok(());
         }
         // Allocate one staging resource per session instead of one per presentation.
@@ -120,7 +124,7 @@ impl GraphicsCaptureApiHandler for Capture {
             }
             let len = mapped.RowPitch as usize * fh as usize;
             let source = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), len);
-            convert(self.cfg, source, mapped.RowPitch, &mut self.resize)?
+            self.converter.convert(source, mapped.RowPitch)?
         };
         *self.latest.lock().unwrap() = Some((ticks, pixels));
         if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = self.tx.try_send(()) {
@@ -129,57 +133,82 @@ impl GraphicsCaptureApiHandler for Capture {
         Ok(())
     }
 }
-fn convert(cfg: Config, source: &[u8], pitch: u32, resize: &mut Resizer) -> Result<Vec<u8>> {
-    let Config { w, h, sw, sh, .. } = cfg;
-    let packed;
-    let scaled;
-    let (bgra, stride) = if (sw, sh) == (w, h) {
-        (source, pitch)
-    } else {
-        let bytes = if pitch != sw * 4 {
-            packed = source
-                .chunks_exact(pitch as usize)
-                .take(sh as usize)
-                .flat_map(|row| &row[..(sw * 4) as usize])
-                .copied()
-                .collect::<Vec<_>>();
-            &packed[..]
-        } else {
-            source
-        };
-        let src = ImageRef::new(sw, sh, bytes, PixelType::U8x4)?;
-        let mut dst = Image::new(w, h, PixelType::U8x4);
-        resize.resize(
-            &src,
-            &mut dst,
-            &ResizeOptions::new()
-                .use_alpha(false)
-                .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear)),
-        )?;
-        scaled = dst;
-        (scaled.buffer(), w * 4)
-    };
-    let n = (w * h) as usize;
-    let mut pixels = vec![0; n + n / 2];
-    let (y, uv) = pixels.split_at_mut(n);
-    let mut image = YuvBiPlanarImageMut {
-        y_plane: BufferStoreMut::Borrowed(y),
-        uv_plane: BufferStoreMut::Borrowed(uv),
-        width: w,
-        height: h,
-        y_stride: w,
-        uv_stride: w,
-    };
-    bgra_to_yuv_nv12(
-        &mut image,
-        bgra,
-        stride,
-        YuvRange::Limited,
-        YuvStandardMatrix::Bt709,
-        YuvConversionMode::Balanced,
-    )?;
-    Ok(pixels)
+// The BGRA scratch never crosses threads. Only the owned NV12 output can
+// outlive a conversion or be replaced in the latest-frame slot.
+struct Converter {
+    cfg: Config,
+    resize: Resizer,
+    packed: Vec<u8>,
+    scaled: Option<Image<'static>>,
 }
+impl Converter {
+    fn new(cfg: Config) -> Self {
+        Self {
+            cfg,
+            resize: Resizer::new(),
+            packed: Vec::new(),
+            scaled: None,
+        }
+    }
+
+    fn convert(&mut self, source: &[u8], pitch: u32) -> Result<Vec<u8>> {
+        let Config { w, h, sw, sh, .. } = self.cfg;
+        let (bgra, stride) = if (sw, sh) == (w, h) {
+            (source, pitch)
+        } else {
+            let row_bytes = (sw * 4) as usize;
+            let source_pitch = pitch as usize;
+            let bytes = if source_pitch != row_bytes {
+                if source_pitch < row_bytes || source.len() < source_pitch * sh as usize {
+                    return Err("invalid padded pixel source".into());
+                }
+                self.packed.resize(row_bytes * sh as usize, 0);
+                for (src, dst) in source
+                    .chunks_exact(source_pitch)
+                    .zip(self.packed.chunks_exact_mut(row_bytes))
+                {
+                    dst.copy_from_slice(&src[..row_bytes]);
+                }
+                self.packed.as_slice()
+            } else {
+                source
+            };
+            let src = ImageRef::new(sw, sh, bytes, PixelType::U8x4)?;
+            let dst = self
+                .scaled
+                .get_or_insert_with(|| Image::new(w, h, PixelType::U8x4));
+            self.resize.resize(
+                &src,
+                dst,
+                &ResizeOptions::new()
+                    .use_alpha(false)
+                    .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear)),
+            )?;
+            (dst.buffer(), w * 4)
+        };
+        let n = (w * h) as usize;
+        let mut pixels = vec![0; n + n / 2];
+        let (y, uv) = pixels.split_at_mut(n);
+        let mut image = YuvBiPlanarImageMut {
+            y_plane: BufferStoreMut::Borrowed(y),
+            uv_plane: BufferStoreMut::Borrowed(uv),
+            width: w,
+            height: h,
+            y_stride: w,
+            uv_stride: w,
+        };
+        bgra_to_yuv_nv12(
+            &mut image,
+            bgra,
+            stride,
+            YuvRange::Limited,
+            YuvStandardMatrix::Bt709,
+            YuvConversionMode::Balanced,
+        )?;
+        Ok(pixels)
+    }
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.len() != 9 {
@@ -246,7 +275,7 @@ fn main() -> Result<()> {
         let reader = std::thread::spawn(move || -> Result<()> {
             let mut input = std::io::stdin().lock();
             let mut buf = vec![0; (cfg.sw * cfg.sh * 4) as usize];
-            let mut resizer = Resizer::new();
+            let mut converter = Converter::new(cfg);
             let start = Instant::now();
             loop {
                 if let Err(e) = input.read_exact(&mut buf) {
@@ -255,7 +284,7 @@ fn main() -> Result<()> {
                     }
                     return Err(e.into());
                 }
-                let pixels = convert(cfg, &buf, cfg.sw * 4, &mut resizer)?;
+                let pixels = converter.convert(&buf, cfg.sw * 4)?;
                 tx.send(((start.elapsed().as_nanos() / 100) as i64, pixels))?;
             }
         });
@@ -298,13 +327,14 @@ fn main() -> Result<()> {
         MinimumUpdateIntervalSettings::Default
     };
     // Windows 10 can control cursor capture but not the newer border property.
-    let border = if windows_capture::graphics_capture_api::GraphicsCaptureApi::is_border_settings_supported()
-        .unwrap_or(false)
-    {
-        DrawBorderSettings::WithoutBorder
-    } else {
-        DrawBorderSettings::Default
-    };
+    let border =
+        if windows_capture::graphics_capture_api::GraphicsCaptureApi::is_border_settings_supported()
+            .unwrap_or(false)
+        {
+            DrawBorderSettings::WithoutBorder
+        } else {
+            DrawBorderSettings::Default
+        };
     let settings = Settings::new(
         item,
         cursor,
@@ -321,7 +351,71 @@ fn main() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::SoftwarePacer;
+    use super::*;
+
+    fn cfg(sw: u32, sh: u32, w: u32, h: u32) -> Config {
+        Config {
+            w,
+            h,
+            sw,
+            sh,
+            fps: 60,
+            bitrate: 18_000_000,
+        }
+    }
+
+    fn frame(row_bytes: usize, height: usize, salt: usize) -> Vec<u8> {
+        (0..row_bytes * height)
+            .map(|i| (i * 13 + (i / row_bytes) * 31 + salt * 17) as u8)
+            .collect()
+    }
+
+    fn pad(source: &[u8], row_bytes: usize, pitch: usize) -> Vec<u8> {
+        let mut pixels = vec![0xE7; source.len() / row_bytes * pitch];
+        for (src, dst) in source
+            .chunks_exact(row_bytes)
+            .zip(pixels.chunks_exact_mut(pitch))
+        {
+            dst[..row_bytes].copy_from_slice(src);
+        }
+        pixels
+    }
+
+    #[test]
+    fn padded_scaled_frames_match_tight_frames_with_reused_scratch() {
+        let config = cfg(30, 18, 18, 10);
+        let mut padded_converter = Converter::new(config);
+        let mut packed_address = None;
+        let mut scaled_address = None;
+        let mut previous = None;
+        for salt in 0..4 {
+            let tight = frame(120, 18, salt);
+            let padded = pad(&tight, 120, 160);
+            let nv12 = padded_converter.convert(&padded, 160).unwrap();
+            let mut tight_converter = Converter::new(config);
+            assert_eq!(nv12, tight_converter.convert(&tight, 120).unwrap());
+            assert!(tight_converter.packed.is_empty());
+            assert!(previous.as_ref().is_none_or(|v| v != &nv12));
+            previous = Some(nv12);
+            let packed = padded_converter.packed.as_ptr();
+            let scaled = padded_converter.scaled.as_ref().unwrap().buffer().as_ptr();
+            assert_eq!(*packed_address.get_or_insert(packed), packed);
+            assert_eq!(*scaled_address.get_or_insert(scaled), scaled);
+        }
+    }
+
+    #[test]
+    fn straight_conversion_uses_stride_without_allocating_bgra_scratch() {
+        let mut converter = Converter::new(cfg(30, 18, 30, 18));
+        let tight = frame(120, 18, 3);
+        let padded = pad(&tight, 120, 160);
+        assert_eq!(
+            converter.convert(&tight, 120).unwrap(),
+            converter.convert(&padded, 160).unwrap(),
+        );
+        assert_eq!(converter.packed.capacity(), 0);
+        assert!(converter.scaled.is_none());
+    }
 
     #[test]
     fn caps_a_high_refresh_source_without_delaying_the_first_frame() {

@@ -221,17 +221,43 @@ pub fn worker() -> Result<()> {
     let index = u16::try_from(ctl(0x22e004, 0)?)?;
     let mut b = [0];
     let mut stdin = io::stdin().lock();
-    while ctl(0x22a00c, 0).is_ok() && stdin.read_exact(&mut b).is_ok() && b[0] == 1 {}
+    // Consume a lease byte before touching the adapter. On EOF the owner is
+    // already stopping; do not let an extra periodic heartbeat delay unplug.
+    while stdin.read_exact(&mut b).is_ok() && b[0] == 1 && ctl(0x22a00c, 0).is_ok() {}
+    let stopped = Instant::now();
+    log("Parsec display worker: unplug requested");
     let unplug = ctl(0x22a008, index);
-    let _ = ctl(0x22a00c, 0);
-    unsafe {
-        CloseHandle(h);
+    log(&format!(
+        "Parsec display worker: unplug returned after {} ms ({})",
+        stopped.elapsed().as_millis(),
+        if unplug.is_ok() { "ok" } else { "failed" }
+    ));
+    if unplug.is_ok() {
+        // Preserve the driver's existing post-remove update; it is distinct
+        // from the periodic heartbeat stopped by closing the lease.
+        log("Parsec display worker: post-unplug update requested");
+        let update = ctl(0x22a00c, 0);
+        log(&format!(
+            "Parsec display worker: post-unplug update returned after {} ms ({})",
+            stopped.elapsed().as_millis(),
+            if update.is_ok() { "ok" } else { "failed" }
+        ));
     }
+    let close_result = unsafe { CloseHandle(h) };
+    log(&format!(
+        "Parsec display worker: adapter handle closed after {} ms ({})",
+        stopped.elapsed().as_millis(),
+        if close_result != 0 { "ok" } else { "failed" }
+    ));
     unplug?;
+    if close_result == 0 {
+        return Err("Parsec adapter handle did not close cleanly".into());
+    }
     Ok(())
 }
 // The plug-in worker is only kept alive while its owning session advances.
 const LEASE_TIMEOUT: Duration = Duration::from_secs(10);
+const DISPLAY_STOP_BUDGET: Duration = Duration::from_secs(5);
 
 enum Lease {
     Active(Instant),
@@ -342,7 +368,8 @@ impl Drop for Display {
                 *lease = Lease::Closed;
             }
         }
-        for _ in 0..30 {
+        let stopping = Instant::now();
+        loop {
             if let Ok(Some(status)) = self.child.try_wait() {
                 if !status.success() {
                     mark_virtual_failure(&self.state);
@@ -350,10 +377,17 @@ impl Drop for Display {
                 }
                 return;
             }
-            sleep_ms(50);
+            let time_left = DISPLAY_STOP_BUDGET.saturating_sub(stopping.elapsed());
+            if time_left.is_zero() {
+                break;
+            }
+            thread::sleep(time_left.min(Duration::from_millis(50)));
         }
         mark_virtual_failure(&self.state);
-        log("Parsec display helper did not exit; forcing stop and disabling automatic reconnect");
+        log(&format!(
+            "Parsec display helper did not exit after {} ms; forcing stop and disabling automatic reconnect",
+            DISPLAY_STOP_BUDGET.as_millis()
+        ));
         let _ = self.child.kill();
         // Windows might not complete a process termination until pending driver I/O
         // returns. Never wait indefinitely for that on the stream supervisor.
