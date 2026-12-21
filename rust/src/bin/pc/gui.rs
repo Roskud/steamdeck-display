@@ -672,8 +672,8 @@ pub fn run(mut cfg: Value) -> Result<()> {
             );
             let detail = if needs_mode && !has_driver && failure.is_none() {
                 tr(
-                    "Driver missing. Choose Mirror",
-                    "Нет драйвера. Выбери Дублировать",
+                    "VDD unavailable. Choose Mirror",
+                    "VDD недоступен. Выбери Дублировать",
                 )
                 .to_string()
             } else if let Some(reason) = failure {
@@ -761,7 +761,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 if has_driver {
                     tr("Extend", "Расширить")
                 } else {
-                    tr("Extend (driver needed)", "Расширить (нет драйвера)")
+                    tr("Extend (VDD unavailable)", "Расширить (VDD недоступен)")
                 },
                 if extend && !needs_mode { BLUE } else { FIELD },
             );
