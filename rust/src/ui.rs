@@ -74,6 +74,7 @@ impl<'a> Font<'a> {
             }
         }
         tex.update(None, &px, 4096).unwrap();
+        tex.set_scale_mode(sdl2::render::ScaleMode::Linear);
         tex.set_blend_mode(BlendMode::Blend);
         Self { tex }
     }

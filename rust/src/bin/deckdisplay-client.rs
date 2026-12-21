@@ -20,6 +20,7 @@ struct Frame {
 #[derive(Default)]
 struct State {
     frame: Option<Frame>,
+    spare: Option<Frame>,
     tx: Option<TcpStream>,
     retry: u64,
     count: u64,
@@ -52,7 +53,7 @@ fn session(mut stream: TcpStream, shared: &Shared, info: &str) -> io::Result<()>
     stream.set_write_timeout(Some(Duration::from_millis(250)))?;
     let (kind, _, data) = recv(&mut stream)?;
     let msg = String::from_utf8_lossy(&data);
-    if kind != 1 || val(&msg, "proto") != "1" || val(&msg, "role") != "host" {
+    if kind != DD_MSG_HELLO || val(&msg, "proto") != "1" || val(&msg, "role") != "host" {
         return Err(io::Error::other("invalid hello"));
     }
     let link = link(stream.local_addr()?.ip());
@@ -75,7 +76,7 @@ fn session(mut stream: TcpStream, shared: &Shared, info: &str) -> io::Result<()>
     loop {
         let (t, flags, mut bytes) = recv(&mut stream)?;
         match t {
-            2 if bytes.len() >= 16 && bytes[0] == 1 => {
+            DD_MSG_VIDEO_CONFIG if bytes.len() >= DD_VIDEO_CONFIG_FIXED && bytes[0] == 1 => {
                 let n = le16(&bytes[12..]) as usize;
                 if 16 + n + le16(&bytes[14..]) as usize != bytes.len() {
                     return Err(io::Error::other("invalid config"));
@@ -83,23 +84,36 @@ fn session(mut stream: TcpStream, shared: &Shared, info: &str) -> io::Result<()>
                 extra = bytes[16..16 + n].to_vec();
                 decoder = Some(Decoder::new().map_err(io::Error::other)?);
             }
-            3 if bytes.len() > 16 => {
+            DD_MSG_VIDEO_FRAME if bytes.len() > DD_VIDEO_FRAME_FIXED => {
                 let Some(d) = decoder.as_mut() else { continue };
                 let start = us();
-                let mut pkt = Vec::new();
-                if flags & 1 != 0 {
-                    pkt.extend_from_slice(&extra)
-                }
-                pkt.extend_from_slice(&bytes[16..]);
-                let frame = d.decode(&pkt).ok().flatten().and_then(|v| {
+                let joined;
+                let pkt = if flags & 1 != 0 && !extra.is_empty() {
+                    joined = [extra.as_slice(), &bytes[16..]].concat();
+                    &joined[..]
+                } else {
+                    &bytes[16..]
+                };
+                let frame = d.decode(pkt).ok().flatten().and_then(|v| {
                     let (w, h) = v.dimensions();
                     if w > 4096 || h > 4096 || w * h == 0 {
                         return None;
                     }
+                    let mut planes = shared
+                        .lock()
+                        .unwrap()
+                        .spare
+                        .take()
+                        .map(|old| old.p)
+                        .unwrap_or_default();
+                    for (dst, src) in planes.iter_mut().zip([v.y(), v.u(), v.v()]) {
+                        dst.clear();
+                        dst.extend_from_slice(src);
+                    }
                     Some(Frame {
                         w: w as u32,
                         h: h as u32,
-                        p: [v.y().to_vec(), v.u().to_vec(), v.v().to_vec()],
+                        p: planes,
                         stride: v.strides(),
                     })
                 });
@@ -112,30 +126,38 @@ fn session(mut stream: TcpStream, shared: &Shared, info: &str) -> io::Result<()>
                         eprintln!("picture from {host} over {link}");
                         first = false;
                     }
-                    if a.frame.replace(frame).is_some() {
+                    if let Some(old) = a.frame.replace(frame) {
+                        a.spare = Some(old);
                         a.drop += 1
                     }
                     a.retry = 0;
                 } else if a.retry == 0 {
                     a.retry = us() + 1500000;
-                    a.write(10, &[]);
+                    a.write(DD_MSG_REQUEST_IDR, &[]);
                 }
             }
-            4 if bytes.len() == 24 => {
+            DD_MSG_PING if bytes.len() == DD_PING_SIZE => {
                 let mut a = shared.lock().unwrap();
                 a.rtt = le32(&bytes[4..]);
                 bytes[4..8].fill(0);
                 bytes[16..].copy_from_slice(&us().to_le_bytes());
-                a.write(5, &bytes);
+                a.write(DD_MSG_PONG, &bytes);
             }
-            7 => return Ok(()),
+            DD_MSG_BYE => return Ok(()),
             _ => {}
         }
     }
 }
 fn listen(a: Shared, refresh: i32) -> io::Result<()> {
     let port = arg("--port").and_then(|x| x.parse().ok()).unwrap_or(PORT);
-    let listener = TcpListener::bind(("0.0.0.0", port))?;
+    let listener = TcpListener::bind((
+        if flag("--local-test") {
+            "127.0.0.1"
+        } else {
+            "0.0.0.0"
+        },
+        port,
+    ))?;
     let name = text(
         &arg("--name")
             .or_else(|| std::env::var("DECKDISPLAY_NAME").ok())
@@ -152,7 +174,7 @@ fn listen(a: Shared, refresh: i32) -> io::Result<()> {
         thread::spawn(move || {
             let mut buf = [0; 512];
             while let Ok((n, peer)) = sock.recv_from(&mut buf) {
-                if buf[..n].starts_with(b"DECKDISPLAY?1") {
+                if buf[..n].starts_with(DD_DISCOVERY_PROBE.as_bytes()) {
                     let state = if b.lock().unwrap().tx.is_some() {
                         "busy"
                     } else {
@@ -186,7 +208,7 @@ fn input(a: &Shared, k: u8, id: u8, state: bool, x: i32, y: i32) {
     let mut p = vec![k, id, state as u8, 0];
     p.extend(x.to_le_bytes());
     p.extend(y.to_le_bytes());
-    a.lock().unwrap().write(8, &p);
+    a.lock().unwrap().write(DD_MSG_INPUT, &p);
 }
 fn usb(ru: bool) -> &'static str {
     let path =
@@ -221,7 +243,9 @@ fn main() -> Result<(), String> {
     let tr = |en, rus| if ru { rus } else { en };
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
-    video.disable_screen_saver();
+    if !flag("--local-test") {
+        video.disable_screen_saver();
+    }
     sdl2::hint::set("SDL_TOUCH_MOUSE_EVENTS", "0");
     sdl2::hint::set("SDL_MOUSE_TOUCH_EVENTS", "0");
     let mut win = video.window("DeckDisplay", 1280, 800);
@@ -428,7 +452,7 @@ fn main() -> Result<(), String> {
             }
             if s.retry != 0 && now >= s.retry {
                 s.retry = now + 1500000;
-                s.write(10, &[])
+                s.write(DD_MSG_REQUEST_IDR, &[])
             }
             if now - last >= 1000000 {
                 let fps = rendered - baseline.0;
@@ -442,7 +466,7 @@ fn main() -> Result<(), String> {
                     "fps={fps}\nmbit={rate:.1}\ndecode_ms={decode:.2}\ndropped={}\ndecoder=CPU\nqueue=0\n",
                     s.drop
                 );
-                s.write(9, line.as_bytes());
+                s.write(DD_MSG_STATS, line.as_bytes());
                 baseline = (rendered, s.bytes);
                 last = now;
                 dirty |= stats;
@@ -466,6 +490,7 @@ fn main() -> Result<(), String> {
                     None, &f.p[0], f.stride.0, &f.p[1], f.stride.1, &f.p[2], f.stride.2,
                 )
                 .map_err(|e| e.to_string())?;
+            a.lock().unwrap().spare = Some(f);
             rendered += 1;
             dirty = true;
             if rendered == 1 && flag("--test-touch") {

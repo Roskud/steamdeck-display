@@ -1,6 +1,6 @@
 """DeckDisplay wire protocol, version 1.
 
-Must stay in sync with client/src/proto.h. All integers are little-endian.
+Must stay in sync with rust/src/protocol.rs. All integers are little-endian.
 See docs/PROTOCOL.md for the prose description.
 """
 from __future__ import annotations

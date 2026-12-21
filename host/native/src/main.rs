@@ -158,11 +158,26 @@ fn main() -> Result<()> {
     }
     let handle = args[1].parse::<usize>()? as *mut std::ffi::c_void;
     let (tx, rx) = sync_channel(1);
-    if args[0] == "test" {
+    if args[0] == "test" || args[0] == "pattern" {
+        let pace = args[0] == "pattern";
         std::thread::spawn(move || {
-            for i in 0..60 {
+            let start = Instant::now();
+            for i in 0..if pace { 36000 } else { 60 } {
+                if pace {
+                    std::thread::sleep(
+                        std::time::Duration::from_secs_f64(i as f64 / cfg.fps as f64)
+                            .saturating_sub(start.elapsed()),
+                    );
+                }
                 let mut buf = vec![128; (cfg.w * cfg.h * 3 / 2) as usize];
-                buf[..(cfg.w * cfg.h) as usize].fill(16 + i * 3);
+                buf[..(cfg.w * cfg.h) as usize].fill(16 + (i % 60) as u8 * 3);
+                if pace {
+                    let w = cfg.w as usize;
+                    for y in 0..cfg.h as usize {
+                        let x = (y + i * 4) % w;
+                        buf[y * w + x..y * w + (x + 64).min(w)].fill(224);
+                    }
+                }
                 if tx
                     .send((i as i64 * 10_000_000 / cfg.fps as i64, buf))
                     .is_err()

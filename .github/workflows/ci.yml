@@ -72,6 +72,13 @@ jobs:
         run: rustup default stable
       - name: Build DeckDisplay.exe and the installer
         run: python host/build_windows.py --installer
+      - name: Rust host and receiver over loopback
+        shell: pwsh
+        run: |
+          $env:CMAKE_POLICY_VERSION_MINIMUM = "3.5"
+          cargo build --manifest-path rust/Cargo.toml --release --locked --features openh264 --bin deckdisplay-client
+          Copy-Item host/dist/DeckDisplay/deckdisplay-video.exe rust/target/release/
+          python tests/rust_pair.py rust/target/release
       - name: Smoke-test the packaged program (diagnostics, streaming, window)
         run: python tests/exe_smoke.py host/dist/DeckDisplay/DeckDisplay.exe host/dist/window.png
       - name: Test the installer (silent install, virtual display driver, minutes of measured streaming from it, uninstall)

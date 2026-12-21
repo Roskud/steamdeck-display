@@ -98,12 +98,14 @@ pub fn run(mut cfg: Value) -> Result<()> {
     let mut blocked = false;
     let mut failed = false;
     let mut editing = false;
-    let mut advanced = false;
+    let mut advanced = flag("--settings");
     let mut ip = cfg["manual_address"].as_str().unwrap_or("").to_string();
-    let mut ru = cfg["language"] == "ru";
+    let mut ru = cfg["language"] == "ru"
+        || (cfg["language"].is_null()
+            && std::env::var("LANG").unwrap_or_default().starts_with("ru"));
     let mut auto = cfg["auto_connect"].as_bool().unwrap_or(!ip.is_empty());
     let has_driver = win::installed();
-    let mut extend = cfg["virtual_display"].as_bool().unwrap_or(has_driver);
+    let mut extend = has_driver && cfg["virtual_display"].as_bool().unwrap_or(true);
     let mut updater = 0;
     let mut ready = None;
     let mut updates = cfg["auto_update"].as_bool().unwrap_or(true);

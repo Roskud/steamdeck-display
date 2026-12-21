@@ -110,6 +110,30 @@ def virtual_screens():
     return [d for d in list_displays() if d.virtual]
 
 
+def moving_frames(client, count, timeout):
+    """WGC may deliver no frames for an unchanged desktop. Exercise real damage."""
+    import tkinter
+    screen = wait_for(lambda: next(iter(virtual_screens()), None), 20)
+    if not screen:
+        return False
+    root = tkinter.Tk()
+    root.overrideredirect(True)
+    root.geometry("480x320+%d+%d" % (screen.x + 10, screen.y + 10))
+    root.attributes("-topmost", True)
+    try:
+        until = time.monotonic() + timeout
+        initial = len(client.frames)
+        i = 0
+        while len(client.frames) - initial < count and time.monotonic() < until:
+            root.configure(background="#%06x" % (i * 148171 % 16777216))
+            root.update()
+            i += 1
+            time.sleep(.018)
+        return len(client.frames) - initial >= count
+    finally:
+        root.destroy()
+
+
 def stream_virtual_display(exe, work):
     """The installed program connects to a client: the virtual screen comes with it, in 1280x800."""
     log = os.path.join(work, "stream.log")
@@ -117,7 +141,7 @@ def stream_virtual_display(exe, work):
         proc = subprocess.Popen([exe, "--headless", "--connect", "127.0.0.1:%d" % client.port,
                                  "--fps", "30", "--bitrate", "8", "--duration", "90", "--exit-when-ended",
                                  "--log-file", log])
-        got = client.wait_frames(45, 120)
+        got = moving_frames(client, 45, 120)
         if not got:
             proc.kill()
             print(read(log))
@@ -149,7 +173,7 @@ def test_helper_loss(exe, work):
         proc = subprocess.Popen([exe, "--headless", "--connect", "127.0.0.1:%d" % client.port,
                                  "--fps", "30", "--duration", "90", "--exit-when-ended", "--log-file", log])
         try:
-            check(client.wait_frames(30, 30), "the installed app streams before helper loss")
+            check(moving_frames(client, 30, 30), "the installed app streams before helper loss")
             helpers = [child for child in psutil.Process(proc.pid).children()
                        if os.path.samefile(child.exe(), exe) and "--display-worker" in child.cmdline()]
             check(len(helpers) == 1, "one separate process owns the virtual monitor")
@@ -243,7 +267,7 @@ def soak(exe, work):
             x, y = random.randrange(screen.width), random.randrange(screen.height)
             canvas.create_rectangle(x, y, x + random.randrange(30, 320), y + random.randrange(30, 220),
                                     fill="#%06x" % random.randrange(1 << 24), outline="")
-        root.after(70, paint)
+        root.after(12, paint)
 
     paint()
 
@@ -251,7 +275,7 @@ def soak(exe, work):
         end = time.monotonic() + seconds
         while time.monotonic() < end:
             root.update()
-            time.sleep(0.01)
+            time.sleep(0.003)
 
     def samples():
         return [tuple(int(v) if v else 0 for v in m.groups()) for m in RESOURCES.finditer(read(log))]

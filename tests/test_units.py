@@ -39,8 +39,8 @@ def test_oversized_message_is_rejected():
         reader.feed(P.HEADER.pack(P.MAX_PAYLOAD + 1, P.MSG_VIDEO_FRAME, 0, 0))
 
 
-def test_wire_sizes_match_the_c_client():
-    # These constants are duplicated in client/src/proto.h.
+def test_wire_sizes_match_rust():
+    # These constants are duplicated in rust/src/protocol.rs.
     assert P.HEADER.size == 8
     assert P.VIDEO_CONFIG.size == 16
     assert P.VIDEO_FRAME.size == 16
@@ -51,9 +51,8 @@ def test_wire_sizes_match_the_c_client():
 def test_proto_header_constants_match_python(repo_root):
     import os
     import re
-    text = open(os.path.join(repo_root, "client", "src", "proto.h"), encoding="utf-8").read()
-    constants = {name: int(value, 0) for name, value in re.findall(r"^\s*#define\s+(DD_\w+)\s+(0x[0-9A-Fa-f]+|\d+)\b", text, re.M)}
-    constants.update({name: int(value) for name, value in re.findall(r"\b(DD_\w+) = (\d+)", text)})
+    text = open(os.path.join(repo_root, "rust", "src", "protocol.rs"), encoding="utf-8").read()
+    constants = {name: int(value, 0) for name, value in re.findall(r"pub const (DD_\w+): \w+ = (0x[0-9A-Fa-f]+|\d+);", text)}
     expected = {
         "DD_PROTO_VERSION": P.PROTO_VERSION, "DD_DEFAULT_PORT": P.DEFAULT_PORT, "DD_HEADER_SIZE": P.HEADER_SIZE,
         "DD_MSG_HELLO": P.MSG_HELLO, "DD_MSG_VIDEO_CONFIG": P.MSG_VIDEO_CONFIG, "DD_MSG_VIDEO_FRAME": P.MSG_VIDEO_FRAME,

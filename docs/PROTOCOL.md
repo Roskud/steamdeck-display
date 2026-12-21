@@ -9,7 +9,7 @@ The client listens, the host connects. That way nothing has to be opened in the 
 firewall, and the same code works over any IP link: the USB cable (where the Deck is
 `10.77.77.2` and the PC `10.77.77.1`), Wi‑Fi or Ethernet.
 
-The definitions live in [`client/src/proto.h`](../client/src/proto.h) and
+The definitions live in [`rust/src/protocol.rs`](../rust/src/protocol.rs) and
 [`host/deckdisplay_host/protocol.py`](../host/deckdisplay_host/protocol.py); a unit test keeps
 the two in step. All integers are little-endian.
 

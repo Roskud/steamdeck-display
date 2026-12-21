@@ -1,12 +1,14 @@
 //! DeckDisplay v1 wire protocol and shared UI.
+pub mod protocol;
 pub mod ui;
+pub use protocol::*;
 use std::{
     io::{self, Read, Write},
     net::TcpStream,
     sync::OnceLock,
     time::Instant,
 };
-pub const PORT: u16 = 47800;
+pub const PORT: u16 = DD_DEFAULT_PORT;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub fn us() -> u64 {
     static BASE: OnceLock<Instant> = OnceLock::new();
@@ -66,7 +68,7 @@ pub fn send(s: &mut TcpStream, t: u8, flags: u8, data: &[u8]) -> io::Result<()> 
     s.write_all(&buf)
 }
 pub fn recv(s: &mut TcpStream) -> io::Result<(u8, u8, Vec<u8>)> {
-    let mut h = [0; 8];
+    let mut h = [0; DD_HEADER_SIZE];
     s.read_exact(&mut h)?;
     let n = le32(&h) as usize;
     if n > 8388608 {

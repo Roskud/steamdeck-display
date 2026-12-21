@@ -32,8 +32,10 @@ fn packet(input: &mut impl Read) -> io::Result<(u8, u32, Vec<u8>)> {
     if n > 8388592 || n == 0 || h[0] > 2 {
         return Err(io::Error::other("invalid encoder packet"));
     }
-    let mut data = vec![0; n];
-    input.read_exact(&mut data)?;
+    // Reserve room for both protocol headers. Send each video frame in one write.
+    let prefix = if h[0] == 0 { 0 } else { 24 };
+    let mut data = vec![0; n + prefix];
+    input.read_exact(&mut data[prefix..])?;
     Ok((h[0], le32(&h[1..]), data))
 }
 pub fn selftest() -> Result<()> {
@@ -85,9 +87,19 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
     if state.done.load(Ordering::Acquire) {
         return Ok(());
     }
-    let before = win::screens();
+    let pattern = flag("--test-pattern");
+    if pattern && !address.ip().is_loopback() {
+        return Err("only loopback".into());
+    }
+    let before = if pattern { vec![] } else { win::screens() };
     let mut display = None;
-    let d = if settings["virtual_display"]
+    let d = if pattern {
+        win::Screen {
+            w: 1280,
+            h: 800,
+            ..Default::default()
+        }
+    } else if settings["virtual_display"]
         .as_bool()
         .unwrap_or_else(win::installed)
     {
@@ -116,13 +128,20 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
     let scale = (1280. / d.w as f64).min(800. / d.h as f64);
     let w = (d.w as f64 * scale).round() as u16 & !1;
     let h = (d.h as f64 * scale).round() as u16 & !1;
+    let mut settings = settings;
+    if pattern {
+        settings["touch_mode"] = "off".into();
+        settings["allow_input"] = false.into();
+    }
     let reader = s.try_clone()?;
     let signals = state.clone();
     let target = d.clone();
     thread::spawn(move || input::Input::run(reader, target, settings, signals));
     let _awake = Awake;
-    if unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) }
-        != 0
+    if !pattern
+        && unsafe {
+            SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
+        } != 0
     {
         log("PC kept awake")
     }
@@ -134,14 +153,17 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
     let mut index = 0u32;
     let mut restarted = 0;
     log(&format!(
-        "Streaming {}x{} at {fps} fps from {:?} via WGC",
-        w, h, d
+        "Streaming {}x{} at {fps} fps from {:?} via {}",
+        w,
+        h,
+        d,
+        if pattern { "test pattern" } else { "WGC" }
     ));
     'restart: loop {
         let mut worker = Encoder(
             hidden(helper())
                 .args([
-                    "monitor",
+                    if pattern { "pattern" } else { "monitor" },
                     &d.id.to_string(),
                     &w.to_string(),
                     &h.to_string(),
@@ -196,9 +218,9 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
                 buf.extend(rtt.to_le_bytes());
                 buf.extend(ping.to_le_bytes());
                 buf.extend([0; 8]);
-                send(s, 4, 0, &buf)?;
+                send(s, DD_MSG_PING, 0, &buf)?;
             }
-            let (kind, ts, p) = match rx.recv_timeout(Duration::from_millis(40)) {
+            let (kind, ts, mut p) = match rx.recv_timeout(Duration::from_millis(40)) {
                 Ok(p) => p,
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(_) => return Err("WGC encoder stopped".into()),
@@ -214,15 +236,17 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
                 cfg.extend((name.len() as u16).to_le_bytes());
                 cfg.extend(p);
                 cfg.extend(name);
-                send(s, 2, 0, &cfg)?;
+                send(s, DD_MSG_VIDEO_CONFIG, 0, &cfg)?;
             } else {
-                let mut frame = Vec::with_capacity(p.len() + 16);
-                frame.extend(index.to_le_bytes());
-                frame.extend(ts.to_le_bytes());
                 let t = us();
-                frame.extend(t.to_le_bytes());
-                frame.extend(p);
-                send(s, 3, (kind == 2) as u8, &frame)?;
+                let len = (p.len() - 8) as u32;
+                p[..4].copy_from_slice(&len.to_le_bytes());
+                p[4] = DD_MSG_VIDEO_FRAME;
+                p[5] = (kind == 2) as u8;
+                p[8..12].copy_from_slice(&index.to_le_bytes());
+                p[12..16].copy_from_slice(&ts.to_le_bytes());
+                p[16..24].copy_from_slice(&t.to_le_bytes());
+                s.write_all(&p)?;
                 meter.peak = meter.peak.max(us() - t);
                 index = index.wrapping_add(1);
                 state.live.store(true, Ordering::Release);

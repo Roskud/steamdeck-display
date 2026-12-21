@@ -1,6 +1,6 @@
-"""End to end on Linux: the real host streams to the real C client under virtual X servers.
+"""End to end on Linux: the reference host streams to the Rust client under virtual X servers.
 
-Needs the client built (make -C client), Xvfb and ffmpeg. The client runs with its test
+Needs the client built (client/build-release.sh), Xvfb and ffmpeg. The client runs with its test
 hooks (--screenshot, --test-touch) so that what it rendered can be inspected.
 """
 import json
@@ -19,7 +19,7 @@ CLIENT = os.environ.get("DECKDISPLAY_CLIENT") or os.path.join(ROOT, "client", "b
 
 pytestmark = [
     pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs Linux"),
-    pytest.mark.skipif(not os.path.exists(CLIENT), reason="client is not built (run: make -C client)"),
+    pytest.mark.skipif(not os.path.exists(CLIENT), reason="client is not built (run: client/build-release.sh)"),
     pytest.mark.skipif(shutil.which("Xvfb") is None, reason="Xvfb is not installed"),
 ]
 
