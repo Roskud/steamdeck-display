@@ -177,6 +177,13 @@ impl Drop for InputReader {
     }
 }
 
+fn negotiated_fps(settings: &Value, refresh: &str) -> u64 {
+    // Older releases stored 0 for automatic; never clamp that sentinel to 15.
+    let requested = settings["fps"].as_u64().filter(|&fps| fps != 0).unwrap_or(60);
+    let peer = refresh.parse::<u64>().ok().filter(|&hz| hz != 0).unwrap_or(60);
+    requested.clamp(15, 60).min(peer.clamp(15, 60))
+}
+
 pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Result<()> {
     let mut connection = match transport(&state, connect_until(address, &state)) {
         Ok(stream) => Link(stream),
@@ -251,10 +258,7 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
             .ok_or("no display")?
             .clone()
     };
-    let mut fps = settings["fps"].as_u64().unwrap_or(60).clamp(15, 60);
-    if let Ok(hz) = val(&hello, "refresh").parse::<u64>() {
-        fps = fps.min(hz.clamp(15, 60))
-    }
+    let fps = negotiated_fps(&settings, val(&hello, "refresh"));
     let bitrate = settings["bitrate_mbps"].as_u64().unwrap_or(18).clamp(2, 80) * 1000000;
     let cursor = if settings["draw_cursor"] == false {
         "0"
@@ -431,6 +435,14 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
 mod tests {
     use super::*;
     use std::{net::TcpListener, sync::mpsc::channel};
+
+    #[test]
+    fn upgrade_preserves_automatic_and_explicit_capture_rates() {
+        assert_eq!(negotiated_fps(&json!({"fps": 0}), "60"), 60);
+        assert_eq!(negotiated_fps(&json!({"fps": 0}), "40"), 40);
+        assert_eq!(negotiated_fps(&json!({"fps": 30}), "60"), 30);
+        assert_eq!(negotiated_fps(&json!({}), "0"), 60);
+    }
 
     #[test]
     fn first_frame_deadline_does_not_limit_a_healthy_idle_capture() {

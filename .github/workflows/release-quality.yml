@@ -1,0 +1,73 @@
+name: Release quality on disposable Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run:
+        description: Non-publishing CI run containing the Windows package
+        type: string
+        required: true
+      candidate_sha:
+        description: Exact SHA the Windows package must have been built from
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  visual:
+    name: Rust cursor and decoded picture (mirror, no display driver)
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Confirm build provenance
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_RUN: ${{ inputs.candidate_run }}
+          CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          if ($env:CANDIDATE_RUN -notmatch '^[0-9]{1,20}$' -or
+              $env:CANDIDATE_SHA -notmatch '^[a-f0-9]{40}$') { throw 'Invalid build reference' }
+          $run = gh run view $env:CANDIDATE_RUN --repo $env:GITHUB_REPOSITORY --json headSha,conclusion,status | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.headSha -ne $env:CANDIDATE_SHA -or
+              $run.status -ne 'completed' -or $run.conclusion -ne 'success') { throw 'Unverified CI build' }
+      - uses: actions/download-artifact@v4
+        with:
+          name: DeckDisplay-Windows-x64
+          path: candidate-files
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run }}
+      - name: Install test dependencies and unpack the portable build
+        id: unpack
+        shell: pwsh
+        run: |
+          python -m pip install --disable-pip-version-check -r tests/requirements.txt imageio-ffmpeg pillow
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath 'candidate-files/DeckDisplay-Windows-x64.zip' -DestinationPath 'candidate'
+      - name: Validate cursor switch, frame geometry and decoded colors
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python -u tests/rust_cursor.py candidate/DeckDisplay/DeckDisplay.exe
+      - name: Fetch and verify the actual v2.5.4 portable encoder
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $asset = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/v2.5.4" --jq '.assets[] | select(.name == "DeckDisplay-Windows-x64.zip") | {browser_download_url,digest}' | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $asset.digest -notmatch '^sha256:[a-f0-9]{64}$') { throw 'Baseline digest unavailable' }
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile 'stable.zip'
+          if (('sha256:' + (Get-FileHash -LiteralPath 'stable.zip' -Algorithm SHA256).Hash.ToLowerInvariant()) -ne $asset.digest) {
+            throw 'Unexpected v2.5.4 portable ZIP digest'
+          }
+          Expand-Archive -LiteralPath 'stable.zip' -DestinationPath 'stable'
+      - name: Compare encoding speed, CPU, RSS and reconstructed picture
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
+        run: python -u tests/encoder_compare.py stable/DeckDisplay/ffmpeg.exe candidate/DeckDisplay/deckdisplay-video.exe --quality
