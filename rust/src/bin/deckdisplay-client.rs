@@ -56,6 +56,7 @@ struct State {
     bytes: u64,
     decode: u64,
     host: String,
+    transport: &'static str,
     serial: u64,
     rtt: u32,
 }
@@ -143,6 +144,7 @@ fn session(mut stream: TcpStream, shared: &Shared, info: &str) -> io::Result<()>
         a.tx = Some(tx::Tx::start(&stream)?);
         a.serial += 1;
         a.host = host.clone();
+        a.transport = link;
     }
     let mut extra = vec![];
     let mut decoder = None;
@@ -465,6 +467,8 @@ fn main() -> Result<(), String> {
     let mut dirty = true;
     let mut active = false;
     let mut last_ui = 0;
+    let mut last_picture = 0;
+    let mut quiet = false;
     'app: loop {
         let mut action = None;
         let mut restore_picture = false;
@@ -637,18 +641,24 @@ fn main() -> Result<(), String> {
                 dirty = true;
                 tex = None;
                 displayed.clear();
+                last_picture = now;
+                report.clear();
+                baseline = (rendered, s.bytes);
+                last = now;
+                size = (0, 0);
                 sdl.mouse().show_cursor(!active);
             }
             if s.retry.poll(now) {
                 s.write(DD_MSG_REQUEST_IDR, &[])
             }
             if now - last >= 1000000 {
-                let fps = rendered - baseline.0;
+                let fps = (rendered - baseline.0) * 1_000_000 / (now - last);
                 let rate = (s.bytes - baseline.1) as f64 * 8. / (now - last) as f64;
                 let decode = s.decode as f64 / 1000.;
                 let rtt = s.rtt as f64 / 1000.;
                 report = format!(
-                    "{fps} FPS     {rate:.1} Mbps     RTT {rtt:.1} ms     CPU {decode:.1} ms"
+                    "{}x{}   {fps} FPS   {} TCP   {rate:.1} Mbps   RTT {rtt:.1} ms   CPU {decode:.1} ms",
+                    size.0, size.1, s.transport
                 );
                 let line = format!(
                     "fps={fps}\nmbit={rate:.1}\ndecode_ms={decode:.2}\ndropped={}\ndecoder=CPU\nqueue=0\n",
@@ -686,6 +696,7 @@ fn main() -> Result<(), String> {
             a.lock().unwrap().spare = Some(old);
         }
         if new_picture {
+            last_picture = now;
             rendered += 1;
             if rendered == 1 && flag("--test-touch") {
                 // Exercise the same SDL event dispatch as a real gesture.
@@ -695,6 +706,9 @@ fn main() -> Result<(), String> {
                 );
             }
         }
+        let gap = tex.is_some() && now.saturating_sub(last_picture) >= 3_000_000;
+        dirty |= gap != quiet;
+        quiet = gap;
         if tex.is_none() && now - last_ui > 66000 {
             dirty = true
         }
@@ -709,8 +723,13 @@ fn main() -> Result<(), String> {
         if let Some(v) = &tex {
             c.copy(v, None, None)?;
             if stats {
-                panel(&mut c, Rect::new(18, 20, 590, 68), 14, 0x0a1220);
-                font.draw(&mut c, &report, 38, 38, 22, MINT, false)
+                panel(&mut c, Rect::new(18, 20, 1020, 68), 14, 0x0a1220);
+                let label = if quiet {
+                    tr("No new frames", "Нет новых кадров")
+                } else {
+                    &report
+                };
+                font.draw(&mut c, label, 38, 38, 22, MINT, false)
             }
         } else {
             panel(&mut c, Rect::new(184, 120, 912, 550), 38, PANEL);
@@ -727,7 +746,7 @@ fn main() -> Result<(), String> {
             font.draw(
                 &mut c,
                 if active {
-                    tr("Connecting", "Подключение")
+                    tr("Waiting for first frame", "Ожидание первого кадра")
                 } else {
                     tr("Ready to connect", "Готов к подключению")
                 },
@@ -739,10 +758,17 @@ fn main() -> Result<(), String> {
             );
             font.draw(
                 &mut c,
-                tr(
-                    "Open DeckDisplay on your PC",
-                    "Открой DeckDisplay на компьютере",
-                ),
+                if active {
+                    tr(
+                        "Check the display on your PC",
+                        "Проверь дисплей на компьютере",
+                    )
+                } else {
+                    tr(
+                        "Open DeckDisplay on your PC",
+                        "Открой DeckDisplay на компьютере",
+                    )
+                },
                 640,
                 435,
                 26,
