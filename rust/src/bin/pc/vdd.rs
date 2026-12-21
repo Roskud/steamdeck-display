@@ -105,7 +105,7 @@ fn identity(p: &PathInfo) -> Result<String> {
     }
     Ok(format!("{instance}|{}|{monitor}", name.connectorInstance))
 }
-pub(super) fn list() -> Result<()> {
+pub(crate) fn list() -> Result<()> {
     for p in topology()?.0 {
         if let Ok(id) = identity(&p) {
             log(&format!(
@@ -225,7 +225,7 @@ fn detach(owned: &PathInfo) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn ready() -> Result<Screen> {
+pub(crate) fn ready() -> Result<Screen> {
     let p = selected(&topology()?.0)?;
     if !active(&p) {
         return Err("VDD activation pending".into());
@@ -307,7 +307,7 @@ fn probe(d: &Screen) -> Result<()> {
     }
     result.map_err(|_| "WGC: no configuration and keyframe".into())
 }
-pub(super) fn primary_probe() -> Result<()> {
+pub(crate) fn primary_probe() -> Result<()> {
     probe(
         &screens()
             .into_iter()
@@ -315,7 +315,7 @@ pub(super) fn primary_probe() -> Result<()> {
             .ok_or("no primary")?,
     )
 }
-pub(super) fn cycles() -> Result<()> {
+pub(crate) fn cycles() -> Result<()> {
     if rollback() {
         return Err("MttVDD only".into());
     }
@@ -347,7 +347,7 @@ pub(super) fn cycles() -> Result<()> {
 
 // Called exclusively by the disposable lab workflow after fresh provisioning.
 // The target must still match the path explicitly supplied by the caller.
-pub(super) fn park_lab() -> Result<()> {
+pub(crate) fn park_lab() -> Result<()> {
     if std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
         || std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
         || rollback()
