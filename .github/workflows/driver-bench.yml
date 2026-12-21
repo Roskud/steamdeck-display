@@ -1,0 +1,17 @@
+name: Virtual display comparison
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r host/requirements.txt psutil
+      - run: python -u tests/driver_bench.py
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
