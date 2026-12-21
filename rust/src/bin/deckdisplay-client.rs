@@ -49,6 +49,7 @@ struct State {
     spare: Option<Frame>,
     tx: Option<tx::Tx>,
     input_ready: bool,
+    held: Vec<(u8, u8, i32)>,
     retry: tx::IdrRetry,
     count: u64,
     drop: u64,
@@ -60,6 +61,35 @@ struct State {
 }
 type Shared = Arc<Mutex<State>>;
 impl State {
+    fn input(&mut self, kind: u8, id: u8, down: bool, x: i32, y: i32) {
+        if !self.input_ready || self.tx.is_none() {
+            return;
+        }
+        if matches!(kind, DD_IN_KEY | DD_IN_MOUSE_BUTTON) {
+            let key = (kind, id, x);
+            match (down, self.held.iter().position(|k| *k == key)) {
+                (true, None) => self.held.push(key),
+                (false, Some(index)) => {
+                    self.held.remove(index);
+                }
+                _ => return,
+            }
+        }
+        self.write(DD_MSG_INPUT, &input_packet(kind, id, down, x, y));
+    }
+
+    fn interrupt(&mut self, fingers: &mut TouchContacts) {
+        if fingers.cancel() && fingers.epoch == (self.serial, true) {
+            self.write(
+                DD_MSG_INPUT,
+                &input_packet(DD_IN_TOUCH_CANCEL, 0, false, 0, 0),
+            );
+        }
+        while let Some((kind, id, x)) = self.held.pop() {
+            self.write(DD_MSG_INPUT, &input_packet(kind, id, false, x, 0));
+        }
+    }
+
     fn write(&self, kind: u8, p: &[u8]) {
         if matches!(kind, DD_MSG_INPUT | DD_MSG_STATS) && !self.input_ready {
             return;
@@ -85,6 +115,7 @@ impl State {
         if self.tx.is_some() { frame } else { None }
     }
     fn bye(&mut self, reason: &str) -> Option<thread::JoinHandle<()>> {
+        self.held.clear();
         self.input_ready = false;
         self.frame = None;
         self.tx.take().and_then(|tx| tx.finish(reason))
@@ -311,6 +342,7 @@ fn listen(a: Shared, refresh: i32) -> io::Result<()> {
                     s.frame = None;
                     s.tx = None;
                     s.input_ready = false;
+                    s.held.clear();
                     s.retry = tx::IdrRetry::default();
                 }
                 active.store(false, Ordering::Release);
@@ -328,9 +360,7 @@ fn listen(a: Shared, refresh: i32) -> io::Result<()> {
     Ok(())
 }
 fn input(a: &Shared, k: u8, id: u8, state: bool, x: i32, y: i32) {
-    a.lock()
-        .unwrap()
-        .write(DD_MSG_INPUT, &input_packet(k, id, state, x, y));
+    a.lock().unwrap().input(k, id, state, x, y);
 }
 fn input_packet(k: u8, id: u8, state: bool, x: i32, y: i32) -> [u8; DD_INPUT_EVENT_SIZE] {
     let mut p = [0; DD_INPUT_EVENT_SIZE];
@@ -448,6 +478,14 @@ fn main() -> Result<(), String> {
             dirty |= menu;
             match event {
                 Event::Quit { .. } => break 'app,
+                Event::Window {
+                    win_event:
+                        sdl2::event::WindowEvent::FocusLost | sdl2::event::WindowEvent::Minimized,
+                    ..
+                } => {
+                    a.lock().unwrap().interrupt(&mut fingers);
+                    dirty = true;
+                }
                 Event::Window { .. } | Event::RenderTargetsReset { .. } => dirty = true,
                 Event::RenderDeviceReset { .. } => restore_picture = true,
                 Event::ControllerDeviceAdded { which, .. } => {
@@ -565,8 +603,8 @@ fn main() -> Result<(), String> {
                 }
                 _ => {}
             }
-            if menu && !was_menu && fingers.cancel() {
-                input(&a, DD_IN_TOUCH_CANCEL, 0, false, 0, 0);
+            if menu && !was_menu {
+                a.lock().unwrap().interrupt(&mut fingers);
             }
         }
         if let Some(i) = action {
@@ -965,6 +1003,43 @@ mod input_transport_tests {
         );
         drop(rejects);
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn focus_loss_cancels_touch_and_releases_only_forwarded_presses_once() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut host, _) = listener.accept().unwrap();
+        host.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut state = State {
+            tx: Some(tx::Tx::start(&client).unwrap()),
+            input_ready: true,
+            ..State::default()
+        };
+        let mut fingers = TouchContacts::default();
+        let down = finger_event(DD_IN_TOUCH_DOWN, 0, 7, 0.5, 0.5);
+        fingers.route(0, true, false, &down);
+        state.input(DD_IN_KEY, 0, true, 42, 0);
+        state.input(DD_IN_MOUSE_BUTTON, 1, true, 0, 0);
+        state.interrupt(&mut fingers);
+        state.interrupt(&mut fingers);
+        state.input(DD_IN_KEY, 0, false, 42, 0);
+        state.input(DD_IN_MOUSE_BUTTON, 1, false, 0, 0);
+        let writer = state.bye("user").unwrap();
+        for expected in [
+            input_packet(DD_IN_KEY, 0, true, 42, 0),
+            input_packet(DD_IN_MOUSE_BUTTON, 1, true, 0, 0),
+            input_packet(DD_IN_TOUCH_CANCEL, 0, false, 0, 0),
+            input_packet(DD_IN_MOUSE_BUTTON, 1, false, 0, 0),
+            input_packet(DD_IN_KEY, 0, false, 42, 0),
+        ] {
+            assert_eq!(
+                recv(&mut host).unwrap(),
+                (DD_MSG_INPUT, 0, expected.to_vec())
+            );
+        }
+        assert_eq!(recv(&mut host).unwrap().0, DD_MSG_BYE);
+        writer.join().unwrap();
     }
 
     #[test]

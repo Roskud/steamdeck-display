@@ -49,7 +49,7 @@ fn inject_held<T: Copy + PartialEq>(
     down: bool,
     inject: impl FnOnce(T, bool) -> bool,
 ) {
-    if inject(id, down) {
+    if (down || held.contains(&id)) && inject(id, down) {
         held.retain(|v| *v != id);
         if down {
             held.push(id);
@@ -194,6 +194,12 @@ fn inject_native(frame: &[POINTER_TOUCH_INFO]) -> TouchResult {
     )
 }
 
+// After the retry budget expires the peer will never resend UP.
+// Do not turn that failed release into periodic long-press updates.
+fn needs_cancel(kind: u8, code: u32) -> bool {
+    code != ERROR_NOT_READY || kind == DD_IN_TOUCH_UP
+}
+
 #[derive(Default)]
 pub struct Input {
     contacts: Contacts,
@@ -227,7 +233,7 @@ impl Input {
             log("Windows accepted native touch input");
         }
         self.report_touch("frame", result.map(|_| ()));
-        if matches!(result, Err(code) if code != ERROR_NOT_READY) {
+        if matches!(result, Err(code) if needs_cancel(kind, code)) {
             self.cancel_native();
         }
     }
@@ -541,6 +547,9 @@ mod tests {
             Err(ERROR_NOT_READY)
         );
         assert_eq!(pauses, 3);
+        assert!(needs_cancel(DD_IN_TOUCH_UP, ERROR_NOT_READY));
+        assert!(!needs_cancel(DD_IN_TOUCH_MOVE, ERROR_NOT_READY));
+        assert!(needs_cancel(DD_IN_TOUCH_MOVE, ERROR_ACCESS_DENIED));
     }
 
     #[test]
@@ -610,6 +619,7 @@ mod tests {
     fn rejected_press_is_not_released_and_rejected_up_retries_at_cleanup() {
         let mut held = Vec::new();
         inject_held(&mut held, 4, true, |_, _| false);
+        inject_held(&mut held, 4, false, |_, _| panic!("unmatched release"));
         inject_held(&mut held, 5, true, |_, _| true);
         inject_held(&mut held, 5, true, |_, _| true);
         inject_held(&mut held, 5, false, |_, _| false);
