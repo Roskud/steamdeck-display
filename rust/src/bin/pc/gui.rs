@@ -175,7 +175,8 @@ pub fn run(mut cfg: Value) -> Result<()> {
     let (tx, rx) = channel();
     let mut busy = false;
     let mut next = 0;
-    let mut device = None;
+    let mut device: Option<SocketAddr> = None;
+    let mut report_status = None;
     let mut active: Option<Arc<Signals>> = None;
     let mut intent = Intent::default();
     let mut failure = None;
@@ -356,6 +357,29 @@ pub fn run(mut cfg: Value) -> Result<()> {
             };
             match event {
                 Event::Quit { .. } => close = true,
+                Event::KeyDown {
+                    scancode: Some(Key::F8),
+                    repeat: false,
+                    ..
+                } => {
+                    // Only fixed fields. Do not copy config, addresses, logs or input events.
+                    let p = active.as_ref().map(|s| *s.progress.lock().unwrap());
+                    let snapshot = json!({
+                        "version": VERSION,
+                        "mode": if needs_mode {"unset"} else if extend {"extend"} else {"mirror"},
+                        "phase": p.map(|x|format!("{:?}",x.stage(now))),
+                        "failed_phase": failure.map(|x:Stage|format!("{x:?}")),
+                        "size":p.map(|x|x.size),
+                        "sent_fps":p.and_then(|x|if x.stage(now)==Stage::Quiet {Some(0)} else {x.fps}),
+                        "transport":device.map(|x|link(x.ip())),
+                        "rtt_us":active.as_ref().map(|s|s.rtt.load(Ordering::Relaxed))
+                    });
+                    report_status = Some((
+                        now,
+                        fs::write(config().join("diagnostics.json"), snapshot.to_string()).is_ok(),
+                    ));
+                    dirty = true;
+                }
                 Event::Window { .. } => dirty = true,
                 Event::MouseMotion { x, y, .. } => {
                     let old = main.contains_point(hover);
@@ -545,6 +569,10 @@ pub fn run(mut cfg: Value) -> Result<()> {
             dirty = true;
         }
         let progress = active.as_ref().map(|s| *s.progress.lock().unwrap());
+        if report_status.is_some_and(|(at, _)| now.saturating_sub(at) > 4_000_000) {
+            report_status = None;
+            dirty = true;
+        }
         let stage = progress.map(|p| p.stage(now));
         dirty |= previous != stage;
         previous = stage;
@@ -695,10 +723,10 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 )
                 .to_string()
             } else if let Some(d) = device {
-                let net = if link(d.ip()) == "usb" {
-                    "USB"
-                } else {
-                    "Wi-Fi"
+                let net = match link(d.ip()) {
+                    "usb" => "USB",
+                    "local" => "Local",
+                    _ => "Wi-Fi",
                 };
                 if let (Some(p), Some(state)) = (progress, active.as_ref())
                     && matches!(stage, Some(Stage::Live | Stage::Quiet))
@@ -795,7 +823,13 @@ pub fn run(mut cfg: Value) -> Result<()> {
         }
         f.draw(
             &mut c,
-            &format!("DeckDisplay    {VERSION}"),
+            &match report_status {
+                Some((_, true)) => {
+                    tr("Saved diagnostics.json", "Сохранён diagnostics.json").to_string()
+                }
+                Some((_, false)) => tr("Report write failed", "Ошибка записи отчёта").to_string(),
+                None => format!("DeckDisplay {VERSION}   F8 - {}", tr("Report", "Отчёт")),
+            },
             40,
             470,
             18,
