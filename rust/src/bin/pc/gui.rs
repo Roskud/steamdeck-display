@@ -1,5 +1,6 @@
 use super::*;
 use deckdisplay::ui::*;
+use progress::Stage;
 use sdl2::{event::Event, keyboard::Scancode as Key, rect::Rect};
 use std::sync::mpsc::{Sender, channel};
 fn save(cfg: &Value) -> Result<()> {
@@ -9,10 +10,10 @@ fn save(cfg: &Value) -> Result<()> {
     Ok(())
 }
 fn save_before_virtual_capture(cfg: &Value) -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{
         MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
     };
-    use std::os::windows::ffi::OsStrExt;
     let path = config().join("settings.tmp");
     let mut file = fs::File::create(&path)?;
     file.write_all(&serde_json::to_vec_pretty(cfg)?)?;
@@ -27,7 +28,8 @@ fn save_before_virtual_capture(cfg: &Value) -> Result<()> {
             destination.as_ptr(),
             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
         )
-    } == 0 {
+    } == 0
+    {
         return Err(io::Error::last_os_error().into());
     }
     Ok(())
@@ -35,6 +37,14 @@ fn save_before_virtual_capture(cfg: &Value) -> Result<()> {
 
 fn guard_ended_virtual_capture(extend: bool, failure: bool, errored: bool, no_retry: bool) -> bool {
     extend && (failure || (errored && no_retry))
+}
+
+fn mode_required(cfg: &Value, has_driver: bool) -> bool {
+    cfg["capture_guard"] == true
+        || match cfg["virtual_display"].as_bool() {
+            Some(extend) => extend && !has_driver,
+            None => true,
+        }
 }
 
 fn discover(settings: &Value) -> Result<Option<SocketAddr>> {
@@ -168,7 +178,8 @@ pub fn run(mut cfg: Value) -> Result<()> {
     let mut device = None;
     let mut active: Option<Arc<Signals>> = None;
     let mut intent = Intent::default();
-    let mut failed = false;
+    let mut failure = None;
+    let mut searching = false;
     let mut editing = false;
     let mut advanced = flag("--settings");
     let mut ip = cfg["manual_address"].as_str().unwrap_or("").to_string();
@@ -177,7 +188,8 @@ pub fn run(mut cfg: Value) -> Result<()> {
             && std::env::var("LANG").unwrap_or_default().starts_with("ru"));
     let mut auto = cfg["auto_connect"].as_bool().unwrap_or(!ip.is_empty());
     let has_driver = win::installed();
-    let mut extend = has_driver && cfg["virtual_display"].as_bool().unwrap_or(true);
+    let mut extend = cfg["virtual_display"] == true;
+    let mut needs_mode = mode_required(&cfg, has_driver);
     let mut recovery_pending = cfg["capture_guard"] == true;
     let mut updater = 0;
     let mut ready = None;
@@ -190,8 +202,8 @@ pub fn run(mut cfg: Value) -> Result<()> {
     let mut close = false;
     let mut hover = (0, 0);
     let main = Rect::new(486, 143, 218, 58);
-    let mode = Rect::new(40, 290, 326, 54);
-    let copy = Rect::new(384, 290, 336, 54);
+    let copy = Rect::new(40, 290, 326, 54);
+    let mode = Rect::new(384, 290, 336, 54);
     let settings = Rect::new(560, 30, 160, 44);
     let check = Rect::new(444, 456, 276, 52);
     let edit = Rect::new(40, 370, 326, 54);
@@ -203,11 +215,11 @@ pub fn run(mut cfg: Value) -> Result<()> {
         "auto_update",
         "language",
     ];
-    let mut live_before = false;
+    let mut previous = None;
     loop {
         let now = us();
         if preview.is_none() && !close {
-            if !busy && active.is_none() && now >= next {
+            if !intent.blocked && !needs_mode && !busy && active.is_none() && now >= next {
                 busy = true;
                 let tx = tx.clone();
                 let opts = cfg.clone();
@@ -225,15 +237,17 @@ pub fn run(mut cfg: Value) -> Result<()> {
         }
         let mut connect = None;
         let main_was_active = active.is_some();
+        let was_searching = searching;
         for msg in rx.try_iter() {
             dirty = true;
             match msg {
                 Msg::Found(generation, addr) => {
                     busy = false;
-                    if generation != intent.generation {
+                    if !intent.accepts(generation) {
                         continue;
                     }
                     device = addr;
+                    searching = addr.is_none() && (searching || auto);
                     next = now + DISCOVER_INTERVAL_US;
                     if auto
                         && intent.accepts(generation)
@@ -254,7 +268,19 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 }
                 Msg::End(result) => {
                     let state = active.take().expect("only an active stream can end");
-                    failed = !intent.blocked && result.is_err();
+                    failure = if intent.blocked {
+                        None
+                    } else if state.virtual_failure.load(Ordering::Acquire) {
+                        Some(Stage::Display)
+                    } else if result.is_err() || state.retryable.load(Ordering::Acquire) {
+                        Some(if state.retryable.load(Ordering::Acquire) {
+                            Stage::Client
+                        } else {
+                            state.progress.lock().unwrap().stage(now)
+                        })
+                    } else {
+                        None
+                    };
                     if extend {
                         if guard_ended_virtual_capture(
                             extend,
@@ -266,6 +292,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                             cfg["capture_guard"] = true.into();
                             apply_capture_recovery(&mut cfg);
                             recovery_pending = true;
+                            needs_mode = true;
                             auto = false;
                             extend = false;
                             intent.stop();
@@ -303,6 +330,30 @@ pub fn run(mut cfg: Value) -> Result<()> {
         }
         let mut commit = false;
         for event in events.poll_iter() {
+            // Keyboard activation shares the same guards and cleanup as taps.
+            let activation = match event {
+                Event::MouseButtonDown { x, y, .. } => Some((x, y)),
+                Event::KeyDown {
+                    scancode: Some(key),
+                    repeat: false,
+                    ..
+                } if !editing
+                    && (!advanced || (key == Key::Escape && (active.is_some() || searching))) =>
+                {
+                    let target = match key {
+                        Key::Num1 => Some(copy),
+                        Key::Num2 => Some(mode),
+                        Key::Return | Key::Space => Some(main),
+                        Key::Escape if active.is_some() || searching => {
+                            advanced = false;
+                            Some(main)
+                        }
+                        _ => None,
+                    };
+                    target.map(|r| (r.center().x, r.center().y))
+                }
+                _ => None,
+            };
             match event {
                 Event::Quit { .. } => close = true,
                 Event::Window { .. } => dirty = true,
@@ -321,7 +372,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 }
                 Event::KeyDown {
                     scancode: Some(k), ..
-                } => {
+                } if activation.is_none() => {
                     dirty = true;
                     match k {
                         Key::Escape => {
@@ -337,9 +388,9 @@ pub fn run(mut cfg: Value) -> Result<()> {
                         _ => {}
                     }
                 }
-                Event::MouseButtonDown { x, y, .. } => {
+                _ if activation.is_some() => {
                     dirty = true;
-                    let at = |r: Rect| r.contains_point((x, y));
+                    let at = |r: Rect| r.contains_point(activation.unwrap());
                     if editing {
                         commit = true;
                         continue;
@@ -386,22 +437,25 @@ pub fn run(mut cfg: Value) -> Result<()> {
                             }
                         }
                     } else if at(main) {
-                        if main_was_active || active.is_some() {
+                        if main_was_active || active.is_some() || was_searching || searching {
+                            searching = false;
                             intent.stop();
                             connect = None;
                             if let Some(s) = &active {
                                 s.done.store(true, Ordering::Release);
                             }
-                        } else if !recovery_pending {
+                        } else if !needs_mode {
                             intent.allow();
                             connect = device.or_else(|| address(&ip));
                             if connect.is_none() {
                                 next = 0;
-                                failed = false;
+                                searching = true;
+                                failure = None;
                             }
                         }
                     } else if at(toggle) && !recovery_pending {
                         auto = !auto;
+                        searching = false;
                         if !auto && let Some(state) = &active {
                             // Disabling Auto cancels any current resume intent;
                             // re-enabling applies to the next supervisor.
@@ -417,7 +471,16 @@ pub fn run(mut cfg: Value) -> Result<()> {
                         }
                         save(&cfg)?
                     } else if active.is_none() {
-                        if (at(mode) && has_driver) || at(copy) {
+                        if at(mode) || at(copy) {
+                            intent.allow();
+                            connect = None;
+                            searching = false;
+                            failure = None;
+                            next = 0;
+                            needs_mode = at(mode) && !has_driver;
+                            if needs_mode {
+                                continue;
+                            }
                             extend = at(mode);
                             cfg["virtual_display"] = extend.into();
                             if recovery_pending {
@@ -428,6 +491,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                             save(&cfg)?
                         }
                         if at(edit) {
+                            searching = false;
                             editing = true;
                             connect = None;
                             video.text_input().start()
@@ -442,7 +506,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
             cfg["manual_address"] = ip.clone().into();
             device = None;
             connect = None;
-            intent.invalidate();
+            intent.allow();
             next = 0;
             video.text_input().stop();
             save(&cfg)?;
@@ -455,15 +519,17 @@ pub fn run(mut cfg: Value) -> Result<()> {
             }
         }
         if let Some(addr) =
-            connect.filter(|_| active.is_none() && !editing && !close && !recovery_pending)
+            connect.filter(|_| active.is_none() && !editing && !close && !needs_mode)
         {
             intent.invalidate();
-            failed = false;
+            searching = false;
+            failure = None;
+            device = Some(addr);
             cfg["last_address"] = addr.to_string().into();
             cfg["virtual_display"] = extend.into();
             if extend {
                 cfg["virtual_session_open"] = true.into();
-                // If this cannot be saved, do not start a Parsec attachment.
+                // If this cannot be saved, do not attach a virtual monitor.
                 save_before_virtual_capture(&cfg)?;
             } else {
                 save(&cfg)?;
@@ -478,14 +544,17 @@ pub fn run(mut cfg: Value) -> Result<()> {
             });
             dirty = true;
         }
-        let live = active
+        let progress = active.as_ref().map(|s| *s.progress.lock().unwrap());
+        let stage = progress.map(|p| p.stage(now));
+        dirty |= previous != stage;
+        previous = stage;
+        let live = stage == Some(Stage::Live);
+        let stopping = active
             .as_ref()
-            .is_some_and(|s| s.live.load(Ordering::Acquire));
-        dirty |= live != live_before;
-        live_before = live;
+            .is_some_and(|s| s.done.load(Ordering::Acquire));
         if !dirty
             && now - painted
-                < if active.is_some() && !live {
+                < if active.is_some() && !live && stage != Some(Stage::Quiet) {
                     50000
                 } else {
                     1000000
@@ -547,14 +616,14 @@ pub fn run(mut cfg: Value) -> Result<()> {
             }
         } else {
             panel(&mut c, Rect::new(40, 106, 680, 132), 22, PANEL);
-            let color = if failed || recovery_pending {
+            let color = if failure.is_some() || needs_mode || stage == Some(Stage::Quiet) {
                 WARN
             } else if live {
                 MINT
             } else {
                 CYAN
             };
-            let radius = if active.is_some() && !live {
+            let radius = if active.is_some() && !live && stage != Some(Stage::Quiet) {
                 9 + (now as f32 / 160000.).sin().mul_add(3., 0.) as i32
             } else {
                 8
@@ -572,12 +641,24 @@ pub fn run(mut cfg: Value) -> Result<()> {
             );
             f.draw(
                 &mut c,
-                if failed {
+                if stopping {
+                    tr("Stopping", "Остановка")
+                } else if needs_mode {
+                    tr("Choose a screen mode", "Выбери режим экрана")
+                } else if failure.is_some() {
                     tr("Connection failed", "Ошибка подключения")
-                } else if live {
-                    tr("Connected", "Подключено")
-                } else if active.is_some() {
-                    tr("Connecting", "Подключение")
+                } else if let Some(stage) = stage {
+                    match stage {
+                        Stage::Client => tr("Waiting for client", "Ожидание клиента"),
+                        Stage::Display => tr("Preparing display", "Подготовка дисплея"),
+                        Stage::FirstFrame => {
+                            tr("Waiting for first frame", "Ожидание первого кадра")
+                        }
+                        Stage::Live => tr("Connected", "Подключено"),
+                        Stage::Quiet => tr("No new frames", "Нет новых кадров"),
+                    }
+                } else if intent.blocked && device.is_none() {
+                    tr("Stopped", "Остановлено")
                 } else if device.is_some() {
                     tr("Steam Deck found", "Steam Deck найден")
                 } else {
@@ -585,33 +666,56 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 },
                 95,
                 132,
-                27,
+                24,
                 WHITE,
                 false,
             );
-            let detail = if recovery_pending {
-                tr("Choose a screen mode before reconnecting", "Выбери режим экрана перед соединением")
-                    .to_string()
-            } else if failed {
-                tr("Check the log and retry", "Проверь журнал и повтори").to_string()
+            let detail = if needs_mode && !has_driver && failure.is_none() {
+                tr(
+                    "Driver missing. Choose Mirror",
+                    "Нет драйвера. Выбери Дублировать",
+                )
+                .to_string()
+            } else if let Some(reason) = failure {
+                match reason {
+                    Stage::Display => tr("Display unavailable", "Дисплей недоступен"),
+                    Stage::Client => tr("Client connection failed", "Нет связи с клиентом"),
+                    Stage::FirstFrame => {
+                        tr("No first frame from WGC", "WGC не передал первый кадр")
+                    }
+                    Stage::Live | Stage::Quiet => tr("Video stopped", "Видеопоток прерван"),
+                }
+                .to_string()
+            } else if recovery_pending {
+                tr("Previous session interrupted", "Прошлый сеанс прерван").to_string()
+            } else if needs_mode {
+                tr(
+                    "1 - Mirror   /   2 - Extend",
+                    "1 - Дублировать   /   2 - Расширить",
+                )
+                .to_string()
             } else if let Some(d) = device {
                 let net = if link(d.ip()) == "usb" {
                     "USB"
                 } else {
                     "Wi-Fi"
                 };
-                format!(
-                    "{net}   /   {}   {} ",
-                    d.ip(),
-                    if live {
-                        format!(
-                            "   {} ms",
-                            active.as_ref().unwrap().rtt.load(Ordering::Relaxed) / 1000
-                        )
+                if let (Some(p), Some(state)) = (progress, active.as_ref())
+                    && matches!(stage, Some(Stage::Live | Stage::Quiet))
+                {
+                    let rate = if live {
+                        p.fps.map_or_else(|| "...".to_string(), |v| v.to_string())
                     } else {
-                        String::new()
-                    }
-                )
+                        "0".to_string()
+                    };
+                    let rtt = state.rtt.load(Ordering::Relaxed) / 1000;
+                    format!(
+                        "{}x{}   {rate} FPS   {net} TCP   {rtt} ms",
+                        p.size.0, p.size.1
+                    )
+                } else {
+                    format!("{net}   /   {}", d.ip())
+                }
             } else {
                 tr(
                     "Open DeckDisplay on your Deck",
@@ -624,14 +728,18 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 &mut c,
                 &mut f,
                 main,
-                if active.is_some() {
-                    tr("Disconnect", "Отключить")
+                if active.is_some() || searching {
+                    tr("Stop", "Стоп")
+                } else if needs_mode {
+                    tr("Select mode below", "Выбери режим")
                 } else if device.is_some() || !ip.is_empty() {
                     tr("Connect", "Подключить")
                 } else {
                     tr("Search again", "Найти снова")
                 },
-                if main.contains_point(hover) {
+                if needs_mode {
+                    FIELD
+                } else if main.contains_point(hover) {
                     0x397bf9
                 } else {
                     BLUE
@@ -651,18 +759,18 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 &mut f,
                 mode,
                 if has_driver {
-                    tr("Extend desktop", "Расширить рабочий стол")
+                    tr("Extend", "Расширить")
                 } else {
-                    tr("Requires Parsec", "Требуется Parsec")
+                    tr("Extend (driver needed)", "Расширить (нет драйвера)")
                 },
-                if extend { BLUE } else { FIELD },
+                if extend && !needs_mode { BLUE } else { FIELD },
             );
             button(
                 &mut c,
                 &mut f,
                 copy,
                 tr("Mirror", "Дублировать"),
-                if !extend && !recovery_pending { BLUE } else { FIELD },
+                if !extend && !needs_mode { BLUE } else { FIELD },
             );
             button(
                 &mut c,
@@ -727,6 +835,22 @@ pub fn run(mut cfg: Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_mode_or_driver_never_silently_selects_mirror() {
+        for driver in [true, false] {
+            assert!(mode_required(&json!({}), driver));
+            assert!(mode_required(
+                &json!({"capture_guard":true,"virtual_display":false}),
+                driver
+            ));
+            assert!(!mode_required(&json!({"virtual_display":false}), driver));
+            assert_eq!(
+                mode_required(&json!({"virtual_display":true}), driver),
+                !driver
+            );
+        }
+    }
 
     #[test]
     fn transient_loss_retries_with_capped_backoff() {
