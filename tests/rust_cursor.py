@@ -2,6 +2,7 @@
 
 python tests/rust_cursor.py host/dist/DeckDisplay/DeckDisplay.exe
 """
+import argparse
 import ctypes
 from ctypes import wintypes
 import json
@@ -156,13 +157,35 @@ def evaluate(clip, dimensions, desktop, origin, cursor_size):
     return len(frames), patch_errors, pointer_occupancy
 
 
+def wake_test_pointer(user):
+    """Select mouse input mode on the disposable runner, without clicking."""
+    class Motion(ctypes.Structure):
+        _fields_ = [
+            ("dx", wintypes.LONG), ("dy", wintypes.LONG), ("data", wintypes.DWORD),
+            ("flags", wintypes.DWORD), ("time", wintypes.DWORD),
+            ("extra", ctypes.c_size_t),
+        ]
+
+    class Input(ctypes.Structure):
+        _fields_ = [("kind", wintypes.DWORD), ("motion", Motion)]
+
+    user.SendInput.argtypes = [wintypes.UINT, ctypes.POINTER(Input), ctypes.c_int]
+    user.SendInput.restype = wintypes.UINT
+    motion = Input(0, Motion(4, 0, 0, 0x0001, 0, 0))  # INPUT_MOUSE / MOUSEEVENTF_MOVE
+    return user.SendInput(1, ctypes.byref(motion), ctypes.sizeof(motion))
+
+
 def main():
     if (os.name != "nt" or os.getenv("GITHUB_ACTIONS") != "true"
             or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"):
         raise SystemExit("Only run on a disposable GitHub-hosted Windows desktop")
     import tkinter
 
-    exe = Path(sys.argv[1]).resolve(strict=True)
+    args = argparse.ArgumentParser(description=__doc__)
+    args.add_argument("exe")
+    args.add_argument("--colors-only", action="store_true")
+    options = args.parse_args()
+    exe = Path(options.exe).resolve(strict=True)
     require((exe.parent / "deckdisplay-video.exe").is_file(), "not the packaged Windows host")
     user = ctypes.WinDLL("user32", use_last_error=True)
     user.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
@@ -189,21 +212,28 @@ def main():
     previous = None
     cursor_shows = 0
     try:
-        require(user.SetCursorPos(*point), "could not position the hosted fixture pointer")
+        if not options.colors_only:
+            count = wake_test_pointer(user)
+            print(f"Hosted mouse input events: {count}", flush=True)
+            root.update()
+            time.sleep(0.10)
+            require(user.SetCursorPos(*point), "could not position the hosted fixture pointer")
         root.update()
-        previous = user.SetCursor(handle)
-        # A hosted desktop can start with this thread's display count below
-        # zero. Balance every ShowCursor call in teardown.
-        for _ in range(32):
-            cursor_shows += 1
-            if user.ShowCursor(True) >= 0:
-                break
-        else:
-            raise AssertionError("Hosted cursor display count did not become nonnegative")
+        if not options.colors_only:
+            previous = user.SetCursor(handle)
+            # Balance each ShowCursor call in teardown.
+            for _ in range(32):
+                cursor_shows += 1
+                if user.ShowCursor(True) >= 0:
+                    break
+            else:
+                raise AssertionError("Hosted cursor display count did not become nonnegative")
 
         def paint(tick):
             canvas.itemconfigure(marker, fill="#c059ac" if tick % 2 else "#32bfbe")
             root.update()
+            if options.colors_only:
+                return
             user.SetCursor(handle)
             ctypes.set_last_error(0)
             ok = user.GetCursorInfo(ctypes.byref(info))
@@ -215,23 +245,26 @@ def main():
                     f"point={(info.point.x, info.point.y)} (expected {point})")
 
         with tempfile.TemporaryDirectory(prefix="deckdisplay-cursor-") as directory:
-            for show in (False, True):
+            for show in ((False,) if options.colors_only else (False, True)):
                 clip, dimensions, packets = stream(exe, Path(directory), show, paint)
                 count, errors, cursor = evaluate(clip, dimensions, desktop, origin, (cw, ch))
                 print(f"cursor={show}, {dimensions[0]}x{dimensions[1]}, packets={packets}, "
                       f"decoded={count}, max_patch_error={max(errors):.1f}, "
                       f"white_cursor_roi={min(cursor):.2f}..{max(cursor):.2f}", flush=True)
                 require(max(errors) <= 32, "decoded color patch exceeds 32 RGB levels of error")
-                require(all(value >= 0.70 if show else value <= 0.10 for value in cursor),
-                        f"draw_cursor={show}: unexpected pointer coverage per frame: {cursor}")
+                if not options.colors_only:
+                    require(all(value >= 0.70 if show else value <= 0.10 for value in cursor),
+                            f"draw_cursor={show}: unexpected pointer coverage per frame: {cursor}")
     finally:
-        user.SetCursor(previous)
-        for _ in range(cursor_shows):
-            user.ShowCursor(False)
-        user.SetCursorPos(original.x, original.y)
+        if not options.colors_only:
+            user.SetCursor(previous)
+            for _ in range(cursor_shows):
+                user.ShowCursor(False)
+            user.SetCursorPos(original.x, original.y)
         root.destroy()
         user.DestroyCursor(handle)
-    print("RESULT PASS (encoded picture/cursor only; not physical display flicker)", flush=True)
+    scope = "encoded picture only" if options.colors_only else "encoded picture and cursor"
+    print(f"RESULT PASS ({scope}; not physical display flicker)", flush=True)
 
 
 if __name__ == "__main__":

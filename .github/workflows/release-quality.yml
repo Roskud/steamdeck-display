@@ -51,7 +51,12 @@ jobs:
           python -m pip install --disable-pip-version-check -r tests/requirements.txt imageio-ffmpeg pillow
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Expand-Archive -LiteralPath 'candidate-files/DeckDisplay-Windows-x64.zip' -DestinationPath 'candidate'
-      - name: Validate cursor switch, frame geometry and decoded colors
+      - name: Validate frame geometry and decoded colors independently
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python -u tests/rust_cursor.py candidate/DeckDisplay/DeckDisplay.exe --colors-only
+      - name: Validate encoded cursor switch
+        if: ${{ !cancelled() && steps.unpack.outcome == 'success' }}
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: python -u tests/rust_cursor.py candidate/DeckDisplay/DeckDisplay.exe

@@ -31,7 +31,7 @@ def make_scene():
 
 
 def run(name, cmd, scene):
-    times=[]; rss=[]; sizes=[]; encoded=[]
+    times=[]; rss=[]; sizes=[]; encoded=[]; key_frames=0
     t0=time.perf_counter()
     with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW) as p:
         watchdog=threading.Timer(30,lambda: p.kill() if p.poll() is None else None); watchdog.start()
@@ -43,8 +43,8 @@ def run(name, cmd, scene):
                 return data
             first_setup=False
             def output():
-                nonlocal first_setup
-                if name=="stable":
+                nonlocal first_setup, key_frames
+                if name.startswith("stable"):
                     if not first_setup:
                         head=read(9); assert head[:3]==b"FLV"
                         encoded.extend((head, read(int.from_bytes(head[5:9],"big")-9+4)))
@@ -52,12 +52,16 @@ def run(name, cmd, scene):
                     while True:
                         head=read(11); size=int.from_bytes(head[1:4],"big"); assert size<8*1024*1024
                         data=read(size); encoded.extend((head,data,read(4)))
-                        if head[0]==9 and data[1]==1: return size-5
+                        if head[0]==9 and len(data)>=5 and data[1]==1:
+                            key_frames += data[0] >> 4 == 1
+                            return size-5
                 else:
                     while True:
                         typ,_,size=struct.unpack("<BII",read(9)); assert 0<size<8*1024*1024
                         encoded.append(read(size))
-                        if typ in (1,2): return size
+                        if typ in (1,2):
+                            key_frames += typ == 2
+                            return size
                         assert typ==0
             submitted = []
             writer_errors = []
@@ -102,7 +106,8 @@ def run(name, cmd, scene):
             result=dict(fps=len(times)/wall,core_pct=100*cpu,total_pct=100*cpu/os.cpu_count(),RSS_median_MiB=statistics.median(rss),RSS_max_MiB=max(rss),first_spawn_ms=first[0],first_submit_ms=first[1],median_ms=statistics.median(times),p95_ms=statistics.quantiles(times,n=100)[94],p99_ms=statistics.quantiles(times,n=100)[98],over_budget_frames=sum(t>1000/fps for t in times),Mbit=sum(sizes)*8/(n/fps)/1e6)
             if p.wait(timeout=5):
                 raise RuntimeError(f"encoder exited with {p.returncode}")
-            print(name, json.dumps({k: round(v, 3) for k, v in result.items()}), flush=True)
+            print(name, json.dumps({**{k: round(v, 3) for k, v in result.items()},
+                                    "key_frames": key_frames}), flush=True)
             return encoded
         finally:
             watchdog.cancel()
@@ -113,11 +118,14 @@ def commands(stable, candidate):
     return old, new
 
 
-def quality(ffmpeg, input_format, chunks, reference):
-    """Decode as an ordinary player would; preserve the stream’s colour metadata."""
+def quality(ffmpeg, input_format, chunks, reference, deck_colors=False):
+    """Measure default decoding and the limited BT.709 used by the Deck renderer."""
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin",
                   "-f", input_format, "-i", "pipe:0", "-map", "0:v:0", "-fps_mode",
-                  "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
+                  "passthrough"]
+    if deck_colors:
+        cmd += ["-vf", "scale=in_color_matrix=bt709:in_range=tv:out_range=pc"]
+    cmd += ["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"]
     count = squared_error = 0
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                                 creationflags=subprocess.CREATE_NO_WINDOW) as p:
@@ -160,7 +168,8 @@ def main():
     parser.add_argument("stable_ffmpeg", help="ffmpeg.exe from the verified v2.5.4 Windows portable archive")
     parser.add_argument("candidate_helper", help="deckdisplay-video.exe from the Windows candidate archive")
     parser.add_argument("--rounds", default=1, type=int, help="number of ABBA blocks")
-    parser.add_argument("--quality", action="store_true", help="decode one sample per encoder with the baseline FFmpeg after timing")
+    parser.add_argument("--quality", action="store_true",
+                        help="also measure default and Deck-color decoding, with a matched-GOP baseline")
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be at least one")
@@ -173,8 +182,15 @@ def main():
         for label, cmd in [("stable", old), ("rust", new), ("rust", new), ("stable", old)]:
             samples[label] = run(label, cmd, scene)
     if args.quality:
-        for label, fmt in [("stable", "flv"), ("rust", "h264")]:
-            print(label, json.dumps(quality(old[0], fmt, samples[label], reference)), flush=True)
+        # Also compare at the candidate's configured one-second GOP without
+        # replacing the real, long-GOP v2.5.4 production baseline above.
+        matched = old.copy()
+        matched[matched.index("-g") + 1] = str(fps)
+        samples["stable_gop_1s"] = run("stable_gop_1s", matched, scene)
+        for label, fmt in [("stable", "flv"), ("stable_gop_1s", "flv"), ("rust", "h264")]:
+            for mode in ("default", "deck_bt709"):
+                scores = quality(old[0], fmt, samples[label], reference, deck_colors=mode == "deck_bt709")
+                print(label, json.dumps({"color_mode": mode, **scores}), flush=True)
 
 
 if __name__ == "__main__":
