@@ -25,6 +25,25 @@ struct Frame {
     stride: (usize, usize, usize),
 }
 #[derive(Default)]
+struct PictureCache(Option<Frame>);
+impl PictureCache {
+    fn upload(&mut self, fresh: Option<Frame>, restore: bool) -> (Option<&Frame>, Option<Frame>) {
+        if let Some(frame) = fresh {
+            let old = self.0.replace(frame);
+            (self.0.as_ref(), old)
+        } else if restore {
+            (self.0.as_ref(), None)
+        } else {
+            (None, None)
+        }
+    }
+
+    fn clear(&mut self) {
+        self.0 = None;
+    }
+}
+
+#[derive(Default)]
 struct State {
     frame: Option<Frame>,
     spare: Option<Frame>,
@@ -376,6 +395,7 @@ fn main() -> Result<(), String> {
     let tc = c.texture_creator();
     let mut font = Font::new(&tc);
     let mut tex = None;
+    let mut displayed = PictureCache::default();
     let mut events = sdl.event_pump()?;
     let pad = sdl.game_controller()?;
     let mut pads = vec![];
@@ -404,11 +424,13 @@ fn main() -> Result<(), String> {
     let mut last_ui = 0;
     'app: loop {
         let mut action = None;
+        let mut restore_picture = false;
         for event in events.poll_iter() {
             dirty |= menu;
             match event {
                 Event::Quit { .. } => break 'app,
-                Event::Window { .. } => dirty = true,
+                Event::Window { .. } | Event::RenderTargetsReset { .. } => dirty = true,
+                Event::RenderDeviceReset { .. } => restore_picture = true,
                 Event::ControllerDeviceAdded { which, .. } => {
                     if let Ok(p) = pad.open(which) {
                         pads.push(p)
@@ -545,6 +567,12 @@ fn main() -> Result<(), String> {
         if timeout > 0 && now > timeout * 1000000 {
             return Err("timeout".into());
         }
+        if restore_picture {
+            // SDL invalidated every renderer texture, including the font atlas.
+            tex = None;
+            font = Font::new(&tc);
+            dirty = true;
+        }
         let frame = {
             let mut s = a.lock().unwrap();
             if serial != s.serial || active != s.tx.is_some() {
@@ -552,6 +580,7 @@ fn main() -> Result<(), String> {
                 active = s.tx.is_some();
                 dirty = true;
                 tex = None;
+                displayed.clear();
                 fingers.fill(None);
                 sdl.mouse().show_cursor(!active);
             }
@@ -580,7 +609,9 @@ fn main() -> Result<(), String> {
             }
             s.take_picture()
         };
-        if let Some(f) = frame {
+        let new_picture = frame.is_some();
+        let (upload, recycle) = displayed.upload(frame, restore_picture);
+        if let Some(f) = upload {
             if tex.is_none() || size != (f.w, f.h) {
                 size = (f.w, f.h);
                 tex = Some(
@@ -594,9 +625,13 @@ fn main() -> Result<(), String> {
                     None, &f.p[0], f.stride.0, &f.p[1], f.stride.1, &f.p[2], f.stride.2,
                 )
                 .map_err(|e| e.to_string())?;
-            a.lock().unwrap().spare = Some(f);
-            rendered += 1;
             dirty = true;
+        }
+        if let Some(old) = recycle {
+            a.lock().unwrap().spare = Some(old);
+        }
+        if new_picture {
+            rendered += 1;
             if rendered == 1 && flag("--test-touch") {
                 for (k, x) in [(1, 0.25), (2, 0.4), (2, 0.5), (3, 0.5)] {
                     input(&a, k, 0, k != 3, norm(x), norm(x))
@@ -792,6 +827,26 @@ mod input_transport_tests {
             p: [vec![16; 4], vec![128], vec![128]],
             stride: (2, 1, 1),
         }
+    }
+
+    #[test]
+    fn renderer_reset_can_restore_the_last_picture_without_an_incoming_frame() {
+        let mut cache = PictureCache::default();
+        assert!(cache.upload(None, true).0.is_none());
+        let (upload, recycle) = cache.upload(Some(picture()), false);
+        assert!(upload.is_some());
+        assert!(recycle.is_none());
+        assert!(cache.upload(None, false).0.is_none());
+
+        // An idle source may not send another frame when SDL resets its device.
+        let (upload, recycle) = cache.upload(None, true);
+        assert_eq!(upload.map(|f| f.p[0].as_slice()), Some(&[16; 4][..]));
+        assert!(recycle.is_none());
+        assert!(cache.upload(Some(picture()), false).1.is_some());
+
+        // A new connection must never restore the previous host's picture.
+        cache.clear();
+        assert!(cache.upload(None, true).0.is_none());
     }
 
     #[test]

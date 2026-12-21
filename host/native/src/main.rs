@@ -3,7 +3,7 @@ use fast_image_resize::{
     FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
     images::{Image, ImageRef},
 };
-use std::io::Read;
+use std::io::{self, Read};
 use std::{
     sync::{
         Arc, Mutex,
@@ -209,6 +209,26 @@ impl Converter {
     }
 }
 
+// A finite raw input may end between frames, but not inside a BGRA frame.
+fn read_raw_frame(mut input: impl Read, mut frame: &mut [u8]) -> io::Result<bool> {
+    let len = frame.len();
+    while !frame.is_empty() {
+        match input.read(frame) {
+            Ok(0) if frame.len() == len => return Ok(false),
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "incomplete raw BGRA frame",
+                ));
+            }
+            Ok(n) => frame = &mut frame[n..],
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(true)
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.len() != 9 {
@@ -278,11 +298,8 @@ fn main() -> Result<()> {
             let mut converter = Converter::new(cfg);
             let start = Instant::now();
             loop {
-                if let Err(e) = input.read_exact(&mut buf) {
-                    if e.kind() == std::io::ErrorKind::UnexpectedEof {
-                        return Ok(());
-                    }
-                    return Err(e.into());
+                if !read_raw_frame(&mut input, &mut buf)? {
+                    return Ok(());
                 }
                 let pixels = converter.convert(&buf, cfg.sw * 4)?;
                 tx.send(((start.elapsed().as_nanos() / 100) as i64, pixels))?;
@@ -415,6 +432,27 @@ mod tests {
         );
         assert_eq!(converter.packed.capacity(), 0);
         assert!(converter.scaled.is_none());
+    }
+
+    #[test]
+    fn raw_input_distinguishes_clean_eof_from_a_truncated_frame() {
+        let all = [1, 2, 3, 4, 5, 6, 7, 8];
+        let mut frame = [0; 4];
+        let mut complete = io::Cursor::new(all);
+        assert!(read_raw_frame(&mut complete, &mut frame).unwrap());
+        assert_eq!(frame, [1, 2, 3, 4]);
+        assert!(read_raw_frame(&mut complete, &mut frame).unwrap());
+        assert_eq!(frame, [5, 6, 7, 8]);
+        assert!(!read_raw_frame(&mut complete, &mut frame).unwrap());
+
+        let mut truncated = io::Cursor::new(&all[..5]);
+        assert!(read_raw_frame(&mut truncated, &mut frame).unwrap());
+        assert_eq!(
+            read_raw_frame(&mut truncated, &mut frame)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::UnexpectedEof,
+        );
     }
 
     #[test]

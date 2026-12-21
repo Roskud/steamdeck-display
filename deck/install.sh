@@ -228,10 +228,14 @@ fi
 # Already set up by an earlier version: its service runs a root-owned copy of the script,
 # which has to be replaced together with the rest - and it keeps the kind of adapter chosen.
 USB_UNIT="${DECKDISPLAY_SYSROOT:-}/etc/systemd/system/deckdisplay-usb.service"
-USB_OPTION=""
+USB_OPTION=()
 if [ -f "$USB_UNIT" ]; then
     [ "$USB" = ask ] && USB=yes
-    grep -qs 'DECKDISPLAY_USB_FUNCTION=ncm' "$USB_UNIT" && USB_OPTION=--ncm
+    if grep -qsx 'Environment=DECKDISPLAY_USB_FUNCTION=ncm' "$USB_UNIT"; then
+        USB_OPTION=(--ncm)
+    elif grep -qsx 'Environment=DECKDISPLAY_USB_FUNCTION=rndis' "$USB_UNIT"; then
+        USB_OPTION=(--rndis)
+    fi
 fi
 if [ "$USB" = ask ]; then
     USB=no
@@ -254,7 +258,7 @@ if [ "$USB" = yes ]; then
     else
         say "$(t "Setting up the USB cable link (sudo will ask for your password)..." \
                  "Настраиваю подключение по USB-кабелю (sudo спросит пароль)...")"
-        if sudo "$PREFIX/usb-gadget.sh" install $USB_OPTION; then
+        if sudo "$PREFIX/usb-gadget.sh" install "${USB_OPTION[@]}"; then
             USB_DONE=1
         else
             warn "$(t "The USB link could not be set up. Try again later with:" "Не удалось настроить USB-связь. Повторить позже:")  sudo $PREFIX/usb-gadget.sh install"

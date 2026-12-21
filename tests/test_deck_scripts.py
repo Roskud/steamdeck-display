@@ -96,7 +96,8 @@ def test_usb_gadget_script_explains_itself_and_reports_status():
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs Linux")
-def test_installer_installs_into_the_home_directory_and_uninstalls(tmp_path):
+@pytest.mark.parametrize("usb_mode", [None, "ncm", "rndis"])
+def test_installer_installs_into_the_home_directory_and_uninstalls(tmp_path, usb_mode):
     """Runs the real installer against a fake home directory with a stand-in client binary."""
     package = tmp_path / "DeckDisplay-SteamDeck"
     package.mkdir()
@@ -139,7 +140,8 @@ def test_installer_installs_into_the_home_directory_and_uninstalls(tmp_path):
     sysroot = tmp_path / "sysroot"
     unit = sysroot / "etc/systemd/system/deckdisplay-usb.service"
     unit.parent.mkdir(parents=True)
-    unit.write_text("[Service]\nEnvironment=DECKDISPLAY_USB_FUNCTION=ncm\nExecStart=/etc/deckdisplay/usb-gadget.sh run\n")
+    configured_mode = "Environment=DECKDISPLAY_USB_FUNCTION=%s\n" % usb_mode if usb_mode else ""
+    unit.write_text("[Service]\n" + configured_mode + "ExecStart=/etc/deckdisplay/usb-gadget.sh run\n")
     tools = tmp_path / "tools"
     tools.mkdir()
     (tools / "sudo").write_text('#!/bin/sh\necho "$@" >> "%s"\nexec "$@"\n' % (tmp_path / "sudo.log"))
@@ -148,8 +150,12 @@ def test_installer_installs_into_the_home_directory_and_uninstalls(tmp_path):
     again = subprocess.run(["bash", str(package / "install.sh")], env=env, capture_output=True, text=True,
                            stdin=subprocess.DEVNULL, start_new_session=True, timeout=60)
     assert again.returncode == 0, again.stdout + again.stderr
-    assert (tmp_path / "sudo.log").read_text().split() == [str(prefix / "usb-gadget.sh"), "install", "--ncm"]
-    assert "DECKDISPLAY_USB_FUNCTION=ncm" in unit.read_text() and os.access(sysroot / "etc/deckdisplay/usb-gadget.sh", os.X_OK)
+    selected_option = ["--" + usb_mode] if usb_mode else []
+    assert (tmp_path / "sudo.log").read_text().split() == [str(prefix / "usb-gadget.sh"), "install", *selected_option]
+    assert [line for line in unit.read_text().splitlines() if line.startswith("Environment=DECKDISPLAY_USB_FUNCTION=")] == (
+        [configured_mode.rstrip()] if usb_mode else []
+    )
+    assert os.access(sysroot / "etc/deckdisplay/usb-gadget.sh", os.X_OK)
 
     refused = subprocess.run(["bash", str(package / "install.sh"), "--no-usb"], env=env, capture_output=True, text=True,
                              stdin=subprocess.DEVNULL, start_new_session=True, timeout=60)
