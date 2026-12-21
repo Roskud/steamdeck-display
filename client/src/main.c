@@ -879,7 +879,7 @@ static void usage(const char *argv0) {
            "Usage: %s [options]\n"
            "  -p, --port N           TCP/UDP port to listen on (default %d)\n"
            "  -w, --windowed[=WxH]   run in a window instead of full screen\n"
-           "  -d, --decoder MODE     auto (default), vaapi or software\n"
+           "  -d, --decoder MODE     auto (default) or software\n"
            "  -l, --lang LANG        interface language: en or ru (default: auto)\n"
            "  -n, --name NAME        name shown on the PC (default: host name)\n"
            "  -s, --stats            show the statistics overlay from the start\n"
@@ -933,7 +933,7 @@ static void parse_options(int argc, char **argv, Options *o) {
             break;
         case 'd':
             if (strcmp(optarg, "vaapi") == 0) {
-                o->decoder = DEC_VAAPI;
+                o->decoder = DEC_SOFTWARE;
             } else if (strcmp(optarg, "software") == 0 || strcmp(optarg, "cpu") == 0) {
                 o->decoder = DEC_SOFTWARE;
             } else {
@@ -1091,7 +1091,7 @@ int main(int argc, char **argv) {
         uint64_t now = now_us();
 
         /* take a snapshot of the shared state and the newest frame, if any */
-        AVFrame *frame = NULL;
+        VideoFrame *frame = NULL;
         uint64_t frame_host_us = 0;
         SDL_LockMutex(g_app.lock);
         S.conn_state = g_app.conn_state;
@@ -1150,7 +1150,7 @@ int main(int argc, char **argv) {
                 }
                 g_dirty = true;
             }
-            av_frame_free(&frame);
+            video_frame_free(&frame);
         }
         int cursor = U.menu_open || !streaming() ? SDL_ENABLE : SDL_DISABLE;
         if (cursor != cursor_state) {
@@ -1220,7 +1220,7 @@ int main(int argc, char **argv) {
 
     net_stop(g_net);
     SDL_LockMutex(g_app.lock);
-    av_frame_free(&g_app.pending);
+    video_frame_free(&g_app.pending);
     SDL_UnlockMutex(g_app.lock);
     video_free(&g_video);
     if (g_pad) {

@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <libavutil/pixfmt.h>
+
 
 #include "common.h"
 
@@ -118,24 +118,9 @@ void gfx_shutdown(Gfx *g) {
 }
 
 /* SDL only has three YUV matrices; pick the one matching what the stream declares. */
-static int yuv_mode_for(const AVFrame *f) {
-    if (f->color_range == AVCOL_RANGE_JPEG || f->format == AV_PIX_FMT_YUVJ420P) {
-        return SDL_YUV_CONVERSION_JPEG;
-    }
-    switch (f->colorspace) {
-    case AVCOL_SPC_BT709:
-        return SDL_YUV_CONVERSION_BT709;
-    case AVCOL_SPC_BT470BG:
-    case AVCOL_SPC_SMPTE170M:
-        return SDL_YUV_CONVERSION_BT601;
-    default:
-        return f->height > 576 ? SDL_YUV_CONVERSION_BT709 : SDL_YUV_CONVERSION_BT601;
-    }
-}
-
-int gfx_upload_frame(Gfx *g, const AVFrame *f) {
-    Uint32 fmt = f->format == AV_PIX_FMT_NV12 ? SDL_PIXELFORMAT_NV12 : SDL_PIXELFORMAT_IYUV;
-    int mode = yuv_mode_for(f);
+int gfx_upload_frame(Gfx *g, const VideoFrame *f) {
+    Uint32 fmt = SDL_PIXELFORMAT_IYUV;
+    int mode = SDL_YUV_CONVERSION_BT709;
     if (!g->video_tex || g->tex_w != f->width || g->tex_h != f->height || g->tex_fmt != fmt ||
         g->tex_yuv_mode != mode) {
         if (g->video_tex) {

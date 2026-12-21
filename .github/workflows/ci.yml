@@ -33,10 +33,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libsdl2-dev \
-            libavcodec-dev libavutil-dev ffmpeg xvfb xauth xdotool x11-xserver-utils imagemagick libgl1-mesa-dri shellcheck
+            nasm ffmpeg xvfb xauth xdotool x11-xserver-utils imagemagick libgl1-mesa-dri shellcheck
           python -m pip install --disable-pip-version-check -r tests/requirements.txt
       - name: Build the client
-        run: make -C client -j"$(nproc)" CFLAGS="-O2 -g -Werror"
+        run: |
+          OPENH264_ONLY=1 client/build-release.sh
+          PKG_CONFIG_PATH="$PWD/client/build/deps/prefix/lib/pkgconfig" make -C client -j"$(nproc)" CFLAGS="-O2 -g -Werror"
       - name: Tests (unit, streaming, end to end with the real client)
         run: python -m pytest tests -v -rs
 
@@ -150,14 +152,16 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libsdl2-dev \
-            libavcodec-dev libavutil-dev ffmpeg xvfb libgl1-mesa-dri iproute2 iputils-ping dnsmasq-base
+            nasm ffmpeg xvfb libgl1-mesa-dri iproute2 iputils-ping dnsmasq-base
           # The virtual cable is USB/IP: the kernel modules (in the "extra" package on older
           # kernels, in the main one on newer) and the usbip tools built for this very kernel.
           sudo apt-get install -y "linux-modules-extra-$(uname -r)" 2>/dev/null || true
           sudo apt-get install -y "linux-tools-$(uname -r)" || echo "::warning::no usbip tools for kernel $(uname -r)"
           python -m pip install --disable-pip-version-check -r tests/requirements.txt
       - name: Build the client
-        run: make -C client -j"$(nproc)"
+        run: |
+          OPENH264_ONLY=1 client/build-release.sh
+          PKG_CONFIG_PATH="$PWD/client/build/deps/prefix/lib/pkgconfig" make -C client -j"$(nproc)"
       - name: Cable topology on a point-to-point link (the Deck's own setup script, DHCP, discovery, streaming)
         run: sudo env "PATH=$PATH" python -m pytest tests/test_link_namespace.py -v -rs
       - name: The real USB gadget over a virtual USB cable

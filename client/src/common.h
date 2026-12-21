@@ -7,7 +7,7 @@
 #include <stdint.h>
 
 #include <SDL2/SDL.h>
-#include <libavutil/frame.h>
+#include "video.h"
 
 #ifndef DD_VERSION
 #define DD_VERSION "dev"
@@ -78,7 +78,7 @@ typedef struct App {
     int video_w, video_h, video_fps, bitrate_kbps;
     char encoder_name[48];
     char decoder_name[24];
-    AVFrame *pending; /* newest decoded frame not yet taken by the renderer */
+    VideoFrame *pending; /* newest decoded frame not yet taken by the renderer */
     uint64_t pending_host_us;
     bool clock_valid;
     int64_t clock_offset_us; /* client clock - host clock */

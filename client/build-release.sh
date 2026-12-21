@@ -1,9 +1,9 @@
 #!/bin/bash
 # Builds the release client for the Steam Deck.
 #
-# SDL2 and a minimal FFmpeg (only the H.264 decoder and VA-API) are compiled from source
+# SDL2 and OpenH264 are compiled from source
 # and linked in statically, so the resulting program depends only on things every SteamOS
-# release has: glibc, libva, and the X11/Wayland/OpenGL libraries SDL loads at run time.
+# release has: glibc, and the X11/Wayland/OpenGL libraries SDL loads at run time.
 # Build on an older distribution (CI uses Ubuntu 22.04) so that the glibc requirement
 # stays below what SteamOS ships.
 #
@@ -20,10 +20,6 @@ WORK="${WORK:-$HERE/build/deps}"
 PREFIX="$WORK/prefix"
 JOBS="$(nproc)"
 
-# FFmpeg 6.1.1 is the version this exact configuration was verified with. (7.1.x does not
-# link when only the H.264 decoder is enabled: h2645_sei.o needs aom_film_grain.o.)
-FFMPEG_VERSION="${FFMPEG_VERSION:-6.1.1}"
-FFMPEG_SHA256="${FFMPEG_SHA256-8684f4b00f94b85461884c3719382f1261f0d9eb3d59640a1f4ac0873616f968}"
 SDL_VERSION="${SDL_VERSION:-2.30.9}"
 SDL_SHA256="${SDL_SHA256-24b574f71c87a763f50704bbb630cbe38298d544a1f890f099a4696b1d6beba4}"
 
@@ -44,24 +40,13 @@ fetch() { # url file [sha256]
     fi
 }
 
-if [ ! -f "$PREFIX/lib/libavcodec.a" ]; then
-    fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" "$WORK/ffmpeg-$FFMPEG_VERSION.tar.xz" "$FFMPEG_SHA256"
-    rm -rf "$WORK/ffmpeg-$FFMPEG_VERSION"
-    tar -C "$WORK" -xf "$WORK/ffmpeg-$FFMPEG_VERSION.tar.xz"
-    (
-        cd "$WORK/ffmpeg-$FFMPEG_VERSION"
-        ./configure --prefix="$PREFIX" --enable-static --disable-shared --enable-pic \
-            --disable-programs --disable-doc --disable-debug --disable-autodetect --disable-everything \
-            --disable-avdevice --disable-avformat --disable-avfilter --disable-swscale --disable-swresample \
-            --disable-network \
-            --enable-decoder=h264 --enable-parser=h264 --enable-vaapi --enable-hwaccel=h264_vaapi
-        # The whole point of this build: hardware decoding must really be compiled in.
-        grep -q "#define CONFIG_H264_VAAPI_HWACCEL 1" config_components.h config.h 2>/dev/null \
-            || { echo "FFmpeg was configured without the H.264 VA-API decoder" >&2; exit 1; }
-        make -j"$JOBS"
-        make install
-    )
+if [ ! -f "$PREFIX/lib/libopenh264.a" ]; then
+    fetch "https://codeload.github.com/cisco/openh264/tar.gz/refs/tags/v2.7.0" "$WORK/openh264.tar.gz" 5178775c8b440073e70920e97d195efff721c0e56d0a78cc82c919e95d54924d
+    tar -C "$WORK" -xf "$WORK/openh264.tar.gz"
+    make -C "$WORK/openh264-2.7.0" -j"$JOBS" PREFIX="$PREFIX" install-static
 fi
+
+if [ "${OPENH264_ONLY:-0}" = 1 ]; then exit 0; fi
 
 if [ ! -f "$PREFIX/lib/libSDL2.a" ]; then
     fetch "https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VERSION/SDL2-$SDL_VERSION.tar.gz" \
@@ -90,9 +75,8 @@ echo
 echo "built $BIN ($(du -h "$BIN" | cut -f1)), version $("$BIN" --version)"
 echo "shared libraries it needs:"
 ldd "$BIN" | sed 's/^/  /'
-if ldd "$BIN" | grep -Eq 'libSDL2|libav(codec|util)'; then
-    echo "error: SDL2 or FFmpeg were linked dynamically; the release build must be self-contained" >&2
+if ldd "$BIN" | grep -Eq 'libSDL2|libopenh264|libav(codec|util)'; then
+    echo "error: Media libraries were linked dynamically; the release build must be self-contained" >&2
     exit 1
 fi
-ldd "$BIN" | grep -q 'libva\.so\.2' || { echo "error: the binary does not use libva (no hardware decoding)" >&2; exit 1; }
 echo "newest glibc symbol version required: $(objdump -T "$BIN" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n1)"

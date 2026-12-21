@@ -1,218 +1,103 @@
-/* DeckDisplay client - H.264 decoder (VA-API with a software fallback). */
+/* OpenH264 decoder. The network thread owns the decoder and passes owned I420
+ * frames to the renderer. The decoder's own planes expire on the next call. */
 #include "video.h"
-
+#include <limits.h>
+#include <stdlib.h>
 #include <string.h>
-
-#include <libavutil/hwcontext.h>
-#include <libavutil/pixdesc.h>
-
-#include "common.h"
-
-static enum AVPixelFormat pick_format(AVCodecContext *ctx, const enum AVPixelFormat *fmts) {
-    Video *v = ctx->opaque;
-    if (v && v->hw_device && !v->hw_failed) {
-        for (const enum AVPixelFormat *p = fmts; *p != AV_PIX_FMT_NONE; p++) {
-            if (*p == AV_PIX_FMT_VAAPI) {
-                return *p;
-            }
-        }
-    }
-    /* First software format on offer (libavcodec lists hardware formats first). */
-    for (const enum AVPixelFormat *p = fmts; *p != AV_PIX_FMT_NONE; p++) {
-        const AVPixFmtDescriptor *d = av_pix_fmt_desc_get(*p);
-        if (d && !(d->flags & AV_PIX_FMT_FLAG_HWACCEL)) {
-            return *p;
-        }
-    }
-    return AV_PIX_FMT_NONE;
-}
-
-static void open_hw_device(Video *v) {
-    /* The DRM render node works in every session type (gamescope, X11, Wayland, headless);
-     * passing NULL lets libavutil try the X11 display as a last resort. */
-    static const char *const nodes[] = {"/dev/dri/renderD128", "/dev/dri/renderD129", NULL};
-    for (size_t i = 0; i < sizeof(nodes) / sizeof(nodes[0]); i++) {
-        if (av_hwdevice_ctx_create(&v->hw_device, AV_HWDEVICE_TYPE_VAAPI, nodes[i], NULL, 0) >= 0) {
-            LOGI("VA-API device opened (%s)", nodes[i] ? nodes[i] : "default");
-            return;
-        }
-    }
-    v->hw_device = NULL;
-    LOGW("VA-API is not available, decoding on the CPU");
-}
+#include <wels/codec_api.h>
 
 int video_init(Video *v, int pref) {
+    (void)pref;
     memset(v, 0, sizeof(*v));
-    v->pref = pref;
-    v->pkt = av_packet_alloc();
-    v->frame = av_frame_alloc();
-    if (!v->pkt || !v->frame) {
-        return -1;
-    }
-    if (pref != DEC_SOFTWARE) {
-        open_hw_device(v);
-    }
     return 0;
 }
 
 void video_free(Video *v) {
-    avcodec_free_context(&v->ctx);
-    av_buffer_unref(&v->hw_device);
-    av_packet_free(&v->pkt);
-    av_frame_free(&v->frame);
-    av_freep(&v->extradata);
+    ISVCDecoder *dec = v->decoder;
+    if (dec) {
+        (*dec)->Uninitialize(dec);
+        WelsDestroyDecoder(dec);
+    }
+    free(v->extradata);
+    memset(v, 0, sizeof(*v));
 }
 
-static int open_decoder(Video *v) {
-    avcodec_free_context(&v->ctx);
-    const AVCodec *codec = avcodec_find_decoder(AV_CODEC_ID_H264);
-    if (!codec) {
-        LOGE("this FFmpeg build has no H.264 decoder");
+void video_frame_free(VideoFrame **frame) {
+    free(*frame);
+    *frame = NULL;
+}
+
+int video_configure(Video *v, int w, int h, const uint8_t *extra, int len) {
+    video_free(v);
+    if (w <= 0 || h <= 0 || w > 8192 || h > 8192 || (w | h) & 1 || len < 0 || len > 1048576)
+        return -1;
+    ISVCDecoder *dec = NULL;
+    if (WelsCreateDecoder(&dec) != 0 || !dec) return -1;
+    SDecodingParam settings = {0};
+    settings.sVideoProperty.size = sizeof(settings.sVideoProperty);
+    settings.sVideoProperty.eVideoBsType = VIDEO_BITSTREAM_AVC;
+    settings.eEcActiveIdc = ERROR_CON_DISABLE;
+    if ((*dec)->Initialize(dec, &settings) != 0) {
+        WelsDestroyDecoder(dec);
         return -1;
     }
-    AVCodecContext *ctx = avcodec_alloc_context3(codec);
-    if (!ctx) {
-        return -1;
+    v->decoder = dec;
+    v->width = w;
+    v->height = h;
+    if (len) {
+        v->extradata = malloc((size_t)len);
+        if (!v->extradata) { video_free(v); return -1; }
+        memcpy(v->extradata, extra, (size_t)len);
+        v->extradata_len = len;
     }
-    ctx->opaque = v;
-    ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
-    ctx->flags2 |= AV_CODEC_FLAG2_FAST;
-    /* Frame threading would hold back (thread_count - 1) frames; slices add no delay. */
-    ctx->thread_type = FF_THREAD_SLICE;
-    ctx->thread_count = 4;
-    ctx->get_format = pick_format;
-    if (v->width > 0 && v->height > 0) {
-        ctx->width = v->width;
-        ctx->height = v->height;
-    }
-    if (v->hw_device && !v->hw_failed) {
-        ctx->hw_device_ctx = av_buffer_ref(v->hw_device);
-    }
-    if (v->extradata_len > 0) {
-        ctx->extradata = av_mallocz((size_t)v->extradata_len + AV_INPUT_BUFFER_PADDING_SIZE);
-        if (!ctx->extradata) {
-            avcodec_free_context(&ctx);
-            return -1;
-        }
-        memcpy(ctx->extradata, v->extradata, (size_t)v->extradata_len);
-        ctx->extradata_size = v->extradata_len;
-    }
-    if (avcodec_open2(ctx, codec, NULL) < 0) {
-        LOGE("could not open the H.264 decoder");
-        avcodec_free_context(&ctx);
-        return -1;
-    }
-    v->ctx = ctx;
-    /* A new config is not evidence that the hardware decoded a frame. */
-    v->packets_in = v->frames_out = 0;
     return 0;
 }
 
-int video_configure(Video *v, int width, int height, const uint8_t *extradata, int extradata_len) {
-    av_freep(&v->extradata);
-    v->extradata_len = 0;
-    if (extradata_len > 0) {
-        v->extradata = av_malloc((size_t)extradata_len);
-        if (!v->extradata) {
-            return -1;
-        }
-        memcpy(v->extradata, extradata, (size_t)extradata_len);
-        v->extradata_len = extradata_len;
-    }
-    v->width = width;
-    v->height = height;
-    v->hw_in_use = false;
-    return open_decoder(v);
-}
-
-/* Gives up on the hardware decoder and continues in software. */
-static void fall_back_to_software(Video *v) {
-    if (v->hw_failed || !v->hw_device) {
-        return;
-    }
-    LOGW("hardware decoding failed, switching to the software decoder");
-    v->hw_failed = true;
-    v->hw_in_use = false;
-    open_decoder(v);
-}
-
-int video_decode(Video *v, const uint8_t *data, int size, bool keyframe, bool want_output, AVFrame **out) {
+int video_decode(Video *v, const uint8_t *data, int size, bool key, bool want, VideoFrame **out) {
+    ISVCDecoder *dec = v->decoder;
     *out = NULL;
-    if (!v->ctx || size <= 0) {
-        return -1;
+    if (!dec || size <= 0 || size > INT_MAX - v->extradata_len) return -1;
+    uint8_t *joined = NULL;
+    if (key && v->extradata_len) {
+        joined = malloc((size_t)size + v->extradata_len);
+        if (!joined) return -1;
+        memcpy(joined, v->extradata, v->extradata_len);
+        memcpy(joined + v->extradata_len, data, size);
+        data = joined;
+        size += v->extradata_len;
     }
-    av_packet_unref(v->pkt);
-    if (av_new_packet(v->pkt, size) < 0) {
-        return -1;
-    }
-    memcpy(v->pkt->data, data, (size_t)size);
-    if (keyframe) {
-        v->pkt->flags |= AV_PKT_FLAG_KEY;
-    }
-
-    int ret = avcodec_send_packet(v->ctx, v->pkt);
-    if (ret == AVERROR(EAGAIN)) {
-        /* This packet was not consumed. Drain older pictures without a GPU
-         * readback, then submit the exact same reference once more. */
-        while ((ret = avcodec_receive_frame(v->ctx, v->frame)) >= 0) {
-            v->frames_out++;
-            av_frame_unref(v->frame);
-        }
-        if (ret == AVERROR(EAGAIN)) {
-            ret = avcodec_send_packet(v->ctx, v->pkt);
-        }
-    }
-    av_packet_unref(v->pkt);
-    if (ret < 0) {
-        if (++v->errors >= 3) {
-            fall_back_to_software(v);
-        }
-        return -1;
-    }
-
+    unsigned char *planes[3] = {0};
+    SBufferInfo info = {0};
+    DECODING_STATE state = (*dec)->DecodeFrameNoDelay(dec, data, size, planes, &info);
+    free(joined);
+    if (state != dsErrorFree) return -1;
     v->packets_in++;
-    int result = 0;
-    while ((ret = avcodec_receive_frame(v->ctx, v->frame)) >= 0) {
-        bool hw = v->frame->format == AV_PIX_FMT_VAAPI;
-        v->hw_in_use = hw;
-        v->errors = 0;
-        v->frames_out++;
-        if (want_output) {
-            AVFrame *o = av_frame_alloc();
-            int err = o ? 0 : -1;
-            if (!err && hw) {
-                /* Copy the decoded surface out of GPU memory (NV12). */
-                err = av_hwframe_transfer_data(o, v->frame, 0);
-                if (!err) {
-                    av_frame_copy_props(o, v->frame);
-                }
-            } else if (!err) {
-                av_frame_move_ref(o, v->frame);
-            }
-            if (err) {
-                av_frame_free(&o);
-                av_frame_unref(v->frame);
-                if (hw) {
-                    fall_back_to_software(v);
-                }
-                return -1;
-            }
-            av_frame_free(out);
-            *out = o;
-            result = 1;
-        }
-        av_frame_unref(v->frame);
-    }
-    if (ret != AVERROR(EAGAIN)) {
-        av_frame_free(out);
-        if (++v->errors >= 3) {
-            fall_back_to_software(v);
-        }
+    if (info.iBufferStatus != 1) return 0;
+    v->frames_out++;
+    if (!want) return 0;
+    int w = v->width, h = v->height;
+    if (info.UsrData.sSystemBuffer.iWidth != w || info.UsrData.sSystemBuffer.iHeight != h)
         return -1;
+    size_t area = (size_t)w * h;
+    VideoFrame *frame = malloc(sizeof(*frame) + area + area / 2);
+    if (!frame) return -1;
+    frame->width = w;
+    frame->height = h;
+    uint8_t *p = frame->pixels;
+    for (int i = 0; i < 3; i++) {
+        int stride = info.UsrData.sSystemBuffer.iStride[i != 0];
+        int width = i ? w/2 : w, height = i ? h/2 : h;
+        if (!planes[i] || stride < width) { free(frame); return -1; }
+        frame->data[i] = p;
+        frame->linesize[i] = width;
+        for (int j = 0; j < height; j++, p += width)
+            memcpy(p, planes[i] + (size_t)j * stride, width);
     }
-    return result;
+    *out = frame;
+    return 1;
 }
 
 const char *video_decoder_name(const Video *v) {
-    return v->hw_in_use ? "VA-API" : "CPU";
+    (void)v;
+    return "CPU";
 }

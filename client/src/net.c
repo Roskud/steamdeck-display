@@ -18,7 +18,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include <libavutil/pixfmt.h>
+
 
 #include "proto.h"
 
@@ -253,7 +253,7 @@ static void conn_close(Net *n, const char *why, const char *bye_reason) {
     App *a = n->app;
     SDL_LockMutex(a->lock);
     a->conn_state = CONN_WAITING;
-    av_frame_free(&a->pending);
+    video_frame_free(&a->pending);
     a->host_name[0] = '\0';
     a->host_addr[0] = '\0';
     a->status_state[0] = '\0';
@@ -304,7 +304,7 @@ static void handle_hello(Net *n, const uint8_t *p, size_t len) {
              "proto=%d\nrole=client\nname=%s\nversion=%s\ninstance=%s\nmodel=%s\n"
              "width=%d\nheight=%d\nrefresh=%d\ndecoder=%s\nlink=%s\n",
              DD_PROTO_VERSION, a->name, DD_VERSION, a->instance, a->model, a->screen_w, a->screen_h,
-             a->refresh, n->video->hw_device && !n->video->hw_failed ? "vaapi" : "software", link);
+             a->refresh, "software", link);
     tx_append(n, DD_MSG_HELLO, 0, hello, strlen(hello));
     n->hello_done = true;
     LOGI("connected to host \"%s\" over %s", host, link);
@@ -365,9 +365,9 @@ static void handle_video_frame(Net *n, const uint8_t *p, size_t len, int flags, 
     }
     uint64_t host_us = rd64(p + 8);
     bool key = (flags & DD_FLAG_KEYFRAME) != 0;
-    AVFrame *out = NULL;
+    VideoFrame *out = NULL;
     uint64_t spent = 0;
-    bool dropped = false, bad_format = false;
+    bool dropped = false;
 
     if (n->need_keyframe && !key) {
         dropped = true;
@@ -396,11 +396,6 @@ static void handle_video_frame(Net *n, const uint8_t *p, size_t len, int flags, 
                 }
             }
         }
-        if (out && out->format != AV_PIX_FMT_NV12 && out->format != AV_PIX_FMT_YUV420P &&
-            out->format != AV_PIX_FMT_YUVJ420P) {
-            bad_format = true;
-            av_frame_free(&out);
-        }
     }
 
     SDL_LockMutex(a->lock);
@@ -414,13 +409,10 @@ static void handle_video_frame(Net *n, const uint8_t *p, size_t len, int flags, 
         a->frames_decoded++;
         a->decode_us_total += spent;
     }
-    if (bad_format) {
-        a->format_error = true;
-    }
     a->decoder_queue = (int)(n->video->packets_in - n->video->frames_out);
     if (out) {
         if (a->pending) {
-            av_frame_free(&a->pending);
+            video_frame_free(&a->pending);
             a->frames_dropped++;
         }
         a->pending = out;
@@ -434,7 +426,7 @@ static void handle_video_frame(Net *n, const uint8_t *p, size_t len, int flags, 
         n->input_ready = true;
         SDL_UnlockMutex(n->tx_lock);
     }
-    if (out || bad_format) {
+    if (out) {
         app_wake(a);
     }
 }
@@ -476,7 +468,7 @@ static void handle_status(Net *n, const uint8_t *p, size_t len) {
     if (strcmp(state, "streaming") != 0 && a->conn_state == CONN_STREAMING) {
         /* The host stopped sending for now: show its message instead of a frozen frame. */
         a->conn_state = CONN_CONNECTED;
-        av_frame_free(&a->pending);
+        video_frame_free(&a->pending);
     }
     SDL_UnlockMutex(a->lock);
     app_wake(a);

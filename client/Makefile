@@ -1,14 +1,14 @@
 # DeckDisplay client (Steam Deck / Linux).
 #
-#   make                 build against the system SDL2 and FFmpeg (development)
-#   make STATIC=1        link SDL2 and FFmpeg statically (release builds; point
+#   make                 build against the system SDL2 and OpenH264 (development)
+#   make STATIC=1        link SDL2 and OpenH264 statically (release builds; point
 #                        PKG_CONFIG_PATH at a prefix that only holds static libraries)
 #
-# Needs: a C compiler, pkg-config, SDL2 >= 2.0.18 and FFmpeg >= 5.1 (libavcodec, libavutil).
+# Needs: a C compiler, pkg-config, SDL2 >= 2.0.18 and OpenH264 >= 2.3.
 
 CC ?= cc
 PKG_CONFIG ?= pkg-config
-PKGS := sdl2 libavcodec libavutil
+PKGS := sdl2 openh264
 VERSION := $(shell cat ../VERSION 2>/dev/null || echo dev)
 BUILD ?= build
 
@@ -21,7 +21,7 @@ endif
 CFLAGS ?= -O2 -g
 CFLAGS += -std=gnu11 -Wall -Wextra -Wshadow -Wno-unused-parameter -Wno-missing-field-initializers
 CPPFLAGS += -DDD_VERSION=\"$(VERSION)\" $(shell $(PKG_CONFIG) --cflags $(PKGS))
-LDLIBS += $(PKG_LIBS) -lm -lpthread
+LDLIBS += $(PKG_LIBS) -lstdc++ -lm -lpthread
 
 SRC := src/main.c src/net.c src/video.c src/gfx.c src/util.c
 OBJ := $(SRC:src/%.c=$(BUILD)/%.o)

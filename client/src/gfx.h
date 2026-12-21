@@ -5,7 +5,7 @@
 #include <stdbool.h>
 
 #include <SDL2/SDL.h>
-#include <libavutil/frame.h>
+#include "video.h"
 
 #include "font_data.h"
 
@@ -54,7 +54,7 @@ void gfx_shutdown(Gfx *g);
 void gfx_resized(Gfx *g);
 
 /* Uploads a decoded frame (NV12 or planar 4:2:0). Returns 0 on success. */
-int gfx_upload_frame(Gfx *g, const AVFrame *f);
+int gfx_upload_frame(Gfx *g, const VideoFrame *f);
 void gfx_drop_video(Gfx *g);
 void gfx_draw_video(Gfx *g);
 
