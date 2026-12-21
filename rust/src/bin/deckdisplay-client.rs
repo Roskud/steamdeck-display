@@ -1,0 +1,590 @@
+use deckdisplay::{ui::*, *};
+use openh264::{decoder::Decoder, formats::YUVSource};
+use sdl2::{
+    controller::Button, event::Event, keyboard::Scancode as Key, pixels::PixelFormatEnum,
+    rect::Rect,
+};
+use std::{
+    io,
+    net::{Shutdown, TcpListener, TcpStream, UdpSocket},
+    sync::{Arc, Mutex},
+    thread,
+    time::Duration,
+};
+struct Frame {
+    w: u32,
+    h: u32,
+    p: [Vec<u8>; 3],
+    stride: (usize, usize, usize),
+}
+#[derive(Default)]
+struct State {
+    frame: Option<Frame>,
+    tx: Option<TcpStream>,
+    retry: u64,
+    count: u64,
+    drop: u64,
+    bytes: u64,
+    decode: u64,
+    host: String,
+    serial: u64,
+    rtt: u32,
+}
+type Shared = Arc<Mutex<State>>;
+impl State {
+    fn write(&mut self, kind: u8, p: &[u8]) {
+        if let Some(s) = self.tx.as_mut() {
+            if send(s, kind, 0, p).is_err() {
+                let _ = s.shutdown(Shutdown::Both);
+            }
+        }
+    }
+    fn bye(&mut self, reason: &str) {
+        self.write(7, reason.as_bytes());
+        if let Some(s) = self.tx.take() {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+    }
+}
+fn session(mut stream: TcpStream, shared: &Shared, info: &str) -> io::Result<()> {
+    stream.set_nodelay(true)?;
+    stream.set_read_timeout(Some(Duration::from_secs(8)))?;
+    stream.set_write_timeout(Some(Duration::from_millis(250)))?;
+    let (kind, _, data) = recv(&mut stream)?;
+    let msg = String::from_utf8_lossy(&data);
+    if kind != 1 || val(&msg, "proto") != "1" || val(&msg, "role") != "host" {
+        return Err(io::Error::other("invalid hello"));
+    }
+    let link = link(stream.local_addr()?.ip());
+    let host = text(val(&msg, "name"));
+    send(
+        &mut stream,
+        1,
+        0,
+        format!("proto=1\nrole=client\n{info}decoder=software\nlink={link}\n").as_bytes(),
+    )?;
+    {
+        let mut a = shared.lock().unwrap();
+        a.tx = Some(stream.try_clone()?);
+        a.serial += 1;
+        a.host = host.clone();
+    }
+    let mut extra = vec![];
+    let mut decoder = None;
+    let mut first = true;
+    loop {
+        let (t, flags, mut bytes) = recv(&mut stream)?;
+        match t {
+            2 if bytes.len() >= 16 && bytes[0] == 1 => {
+                let n = le16(&bytes[12..]) as usize;
+                if 16 + n + le16(&bytes[14..]) as usize != bytes.len() {
+                    return Err(io::Error::other("invalid config"));
+                }
+                extra = bytes[16..16 + n].to_vec();
+                decoder = Some(Decoder::new().map_err(io::Error::other)?);
+            }
+            3 if bytes.len() > 16 => {
+                let Some(d) = decoder.as_mut() else { continue };
+                let start = us();
+                let mut pkt = Vec::new();
+                if flags & 1 != 0 {
+                    pkt.extend_from_slice(&extra)
+                }
+                pkt.extend_from_slice(&bytes[16..]);
+                let frame = d.decode(&pkt).ok().flatten().and_then(|v| {
+                    let (w, h) = v.dimensions();
+                    if w > 4096 || h > 4096 || w * h == 0 {
+                        return None;
+                    }
+                    Some(Frame {
+                        w: w as u32,
+                        h: h as u32,
+                        p: [v.y().to_vec(), v.u().to_vec(), v.v().to_vec()],
+                        stride: v.strides(),
+                    })
+                });
+                let mut a = shared.lock().unwrap();
+                a.count += 1;
+                a.bytes += bytes.len() as u64;
+                a.decode = us() - start;
+                if let Some(frame) = frame {
+                    if first {
+                        eprintln!("picture from {host} over {link}");
+                        first = false;
+                    }
+                    if a.frame.replace(frame).is_some() {
+                        a.drop += 1
+                    }
+                    a.retry = 0;
+                } else if a.retry == 0 {
+                    a.retry = us() + 1500000;
+                    a.write(10, &[]);
+                }
+            }
+            4 if bytes.len() == 24 => {
+                let mut a = shared.lock().unwrap();
+                a.rtt = le32(&bytes[4..]);
+                bytes[4..8].fill(0);
+                bytes[16..].copy_from_slice(&us().to_le_bytes());
+                a.write(5, &bytes);
+            }
+            7 => return Ok(()),
+            _ => {}
+        }
+    }
+}
+fn listen(a: Shared, refresh: i32) -> io::Result<()> {
+    let port = arg("--port").and_then(|x| x.parse().ok()).unwrap_or(PORT);
+    let listener = TcpListener::bind(("0.0.0.0", port))?;
+    let name = text(
+        &arg("--name")
+            .or_else(|| std::env::var("DECKDISPLAY_NAME").ok())
+            .unwrap_or("Steam Deck".into()),
+    );
+    let info = format!(
+        "name={name}\nversion={VERSION}\ninstance={:x}\nmodel=Steam Deck\nwidth=1280\nheight=800\nrefresh={refresh}\n",
+        std::process::id()
+    );
+    if !flag("--no-discovery") {
+        let sock = UdpSocket::bind(("0.0.0.0", port))?;
+        let b = a.clone();
+        let info = info.clone();
+        thread::spawn(move || {
+            let mut buf = [0; 512];
+            while let Ok((n, peer)) = sock.recv_from(&mut buf) {
+                if buf[..n].starts_with(b"DECKDISPLAY?1") {
+                    let state = if b.lock().unwrap().tx.is_some() {
+                        "busy"
+                    } else {
+                        "idle"
+                    };
+                    let _ = sock.send_to(
+                        format!("DECKDISPLAY!1\n{info}port={port}\nstate={state}\n").as_bytes(),
+                        peer,
+                    );
+                }
+            }
+        });
+    }
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            if let Ok(peer) = stream.peer_addr() {
+                eprintln!("incoming connection from {}", peer.ip())
+            }
+            if let Err(e) = session(stream, &a, &info) {
+                eprintln!("session ended: {e}")
+            }
+            let mut s = a.lock().unwrap();
+            s.frame = None;
+            s.tx = None;
+            s.retry = 0;
+        }
+    });
+    Ok(())
+}
+fn input(a: &Shared, k: u8, id: u8, state: bool, x: i32, y: i32) {
+    let mut p = vec![k, id, state as u8, 0];
+    p.extend(x.to_le_bytes());
+    p.extend(y.to_le_bytes());
+    a.lock().unwrap().write(8, &p);
+}
+fn usb(ru: bool) -> &'static str {
+    let path =
+        std::env::var("DECKDISPLAY_USB_STATE_FILE").unwrap_or("/run/deckdisplay/state".into());
+    let raw = std::fs::read_to_string(path).unwrap_or_default();
+    let (en, r) = match val(&raw, "state") {
+        "connected" => ("connected to a PC", "подключено к ПК"),
+        "ready" => ("ready", "готово"),
+        "host" => ("port is a USB host", "режим хоста"),
+        "failed" => ("the kernel did not start it", "ошибка запуска"),
+        "no-controller" => ("no device-capable controller", "нет контроллера"),
+        _ => ("not set up", "не настроено"),
+    };
+    eprintln!("USB cable link: {en}");
+    if ru { r } else { en }
+}
+fn main() -> Result<(), String> {
+    if flag("--version") || flag("-V") {
+        println!("{VERSION}");
+        return Ok(());
+    }
+    let ru = arg("--lang")
+        .or_else(|| std::env::var("DECKDISPLAY_LANG").ok())
+        .or_else(|| std::env::var("LANG").ok())
+        .unwrap_or_default()
+        .starts_with("ru");
+    let tr = |en, rus| if ru { rus } else { en };
+    let sdl = sdl2::init()?;
+    let video = sdl.video()?;
+    video.disable_screen_saver();
+    sdl2::hint::set("SDL_TOUCH_MOUSE_EVENTS", "0");
+    sdl2::hint::set("SDL_MOUSE_TOUCH_EVENTS", "0");
+    let mut win = video.window("DeckDisplay", 1280, 800);
+    if !flag("--windowed") {
+        win.fullscreen_desktop();
+    }
+    let mut c = win
+        .position_centered()
+        .build()
+        .map_err(|e| e.to_string())?
+        .into_canvas()
+        .build()
+        .map_err(|e| e.to_string())?;
+    c.set_logical_size(1280, 800).map_err(|e| e.to_string())?;
+    let refresh = video
+        .current_display_mode(0)
+        .map(|d| d.refresh_rate)
+        .unwrap_or(60)
+        .clamp(60, 120);
+    unsafe {
+        sdl2::sys::SDL_SetYUVConversionMode(
+            sdl2::sys::SDL_YUV_CONVERSION_MODE::SDL_YUV_CONVERSION_BT709,
+        )
+    }
+    let tc = c.texture_creator();
+    let mut font = Font::new(&tc);
+    let mut tex = None;
+    let mut events = sdl.event_pump()?;
+    let pad = sdl.game_controller()?;
+    let mut pads = vec![];
+    let a = Shared::default();
+    listen(a.clone(), refresh).map_err(|e| e.to_string())?;
+    let shot = arg("--screenshot");
+    let after = arg("--screenshot-after")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0u64);
+    let timeout = arg("--test-timeout")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    let mut menu = flag("--test-menu");
+    let mut stats = flag("--stats");
+    let mut choice = 0;
+    let mut fingers = [None; 10];
+    let mut serial = 0;
+    let mut rendered = 0;
+    let mut size = (0, 0);
+    let mut last = 0;
+    let mut baseline = (0, 0);
+    let mut report = String::new();
+    let mut cable = usb(ru);
+    let mut dirty = true;
+    let mut active = false;
+    let mut last_ui = 0;
+    'app: loop {
+        let mut action = None;
+        for event in events.poll_iter() {
+            dirty |= menu;
+            match event {
+                Event::Quit { .. } => break 'app,
+                Event::Window { .. } => dirty = true,
+                Event::ControllerDeviceAdded { which, .. } => {
+                    if let Ok(p) = pad.open(which) {
+                        pads.push(p)
+                    }
+                }
+                Event::ControllerDeviceRemoved { which, .. } => {
+                    pads.retain(|p| p.instance_id() != which)
+                }
+                Event::ControllerButtonDown { button, .. } => {
+                    if pads
+                        .iter()
+                        .any(|p| p.button(Button::Back) && p.button(Button::Start))
+                    {
+                        menu = !menu;
+                        dirty = true
+                    } else if menu {
+                        match button {
+                            Button::DPadDown => choice = (choice + 1) % 4,
+                            Button::DPadUp => choice = (choice + 3) % 4,
+                            Button::A => action = Some(choice),
+                            Button::B => menu = false,
+                            _ => {}
+                        }
+                    }
+                }
+                Event::KeyDown {
+                    scancode: Some(k),
+                    keymod,
+                    repeat: false,
+                    ..
+                } => {
+                    if k == Key::M
+                        && keymod.bits() & 0xc0 != 0
+                        && keymod.bits() & 0x300 != 0
+                        && keymod.bits() & 3 != 0
+                    {
+                        menu = !menu;
+                        dirty = true
+                    } else if menu || !active {
+                        match k {
+                            Key::Escape => {
+                                menu = !menu;
+                                dirty = true
+                            }
+                            Key::Up => choice = (choice + 3) % 4,
+                            Key::Down => choice = (choice + 1) % 4,
+                            Key::Return => action = Some(choice),
+                            Key::Q => break 'app,
+                            Key::S => action = Some(1),
+                            _ => {}
+                        }
+                    } else {
+                        input(&a, 9, 0, true, k as i32, 0)
+                    }
+                }
+                Event::KeyUp {
+                    scancode: Some(k), ..
+                } => input(&a, 9, 0, false, k as i32, 0),
+                Event::MouseMotion { which, x, y, .. } if which != u32::MAX && !menu => input(
+                    &a,
+                    5,
+                    0,
+                    false,
+                    x.clamp(0, 1279) * 65535 / 1279,
+                    y.clamp(0, 799) * 65535 / 799,
+                ),
+                Event::MouseButtonDown {
+                    which,
+                    mouse_btn,
+                    x,
+                    y,
+                    ..
+                } if which != u32::MAX => {
+                    if menu {
+                        action = hit(x, y)
+                    } else if active {
+                        input(&a, 7, mouse_btn as u8, true, 0, 0)
+                    } else {
+                        menu = true;
+                        dirty = true
+                    }
+                }
+                Event::MouseButtonUp {
+                    which, mouse_btn, ..
+                } if which != u32::MAX => input(&a, 7, mouse_btn as u8, false, 0, 0),
+                Event::MouseWheel { x, y, .. } if !menu => input(&a, 8, 0, false, x * 120, y * 120),
+                Event::FingerDown {
+                    finger_id, x, y, ..
+                } => {
+                    if menu {
+                        action = hit((x * 1280.) as i32, (y * 800.) as i32)
+                    } else if let Some(i) = fingers.iter().position(Option::is_none) {
+                        fingers[i] = Some(finger_id);
+                        if fingers.iter().flatten().count() >= 3 {
+                            menu = true;
+                            dirty = true;
+                            input(&a, 4, 0, false, 0, 0);
+                            fingers.fill(None)
+                        } else {
+                            input(&a, 1, i as u8, true, norm(x), norm(y))
+                        }
+                    }
+                }
+                Event::FingerMotion {
+                    finger_id, x, y, ..
+                }
+                | Event::FingerUp {
+                    finger_id, x, y, ..
+                } => {
+                    if let Some(i) = fingers.iter().position(|v| *v == Some(finger_id)) {
+                        let up = matches!(event, Event::FingerUp { .. });
+                        if up {
+                            fingers[i] = None
+                        }
+                        input(&a, if up { 3 } else { 2 }, i as u8, !up, norm(x), norm(y))
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(i) = action {
+            dirty = true;
+            menu = false;
+            match i {
+                1 => stats = !stats,
+                2 => a.lock().unwrap().bye("disconnect"),
+                3 => break 'app,
+                _ => {}
+            }
+        }
+        let now = us();
+        if timeout > 0 && now > timeout * 1000000 {
+            return Err("timeout".into());
+        }
+        let frame = {
+            let mut s = a.lock().unwrap();
+            if serial != s.serial || active != s.tx.is_some() {
+                serial = s.serial;
+                active = s.tx.is_some();
+                dirty = true;
+                tex = None;
+                fingers.fill(None);
+                sdl.mouse().show_cursor(!active);
+            }
+            if s.retry != 0 && now >= s.retry {
+                s.retry = now + 1500000;
+                s.write(10, &[])
+            }
+            if now - last >= 1000000 {
+                let fps = rendered - baseline.0;
+                let rate = (s.bytes - baseline.1) as f64 * 8. / (now - last) as f64;
+                let decode = s.decode as f64 / 1000.;
+                let rtt = s.rtt as f64 / 1000.;
+                report = format!(
+                    "{fps} FPS     {rate:.1} Mbps     RTT {rtt:.1} ms     CPU {decode:.1} ms"
+                );
+                let line = format!(
+                    "fps={fps}\nmbit={rate:.1}\ndecode_ms={decode:.2}\ndropped={}\ndecoder=CPU\nqueue=0\n",
+                    s.drop
+                );
+                s.write(9, line.as_bytes());
+                baseline = (rendered, s.bytes);
+                last = now;
+                dirty |= stats;
+                if !active {
+                    cable = usb(ru)
+                }
+            }
+            s.frame.take()
+        };
+        if let Some(f) = frame {
+            if tex.is_none() || size != (f.w, f.h) {
+                size = (f.w, f.h);
+                tex = Some(
+                    tc.create_texture_streaming(PixelFormatEnum::IYUV, f.w, f.h)
+                        .map_err(|e| e.to_string())?,
+                )
+            }
+            tex.as_mut()
+                .unwrap()
+                .update_yuv(
+                    None, &f.p[0], f.stride.0, &f.p[1], f.stride.1, &f.p[2], f.stride.2,
+                )
+                .map_err(|e| e.to_string())?;
+            rendered += 1;
+            dirty = true;
+            if rendered == 1 && flag("--test-touch") {
+                for (k, x) in [(1, 0.25), (2, 0.4), (2, 0.5), (3, 0.5)] {
+                    input(&a, k, 0, k != 3, norm(x), norm(x))
+                }
+            }
+        }
+        if tex.is_none() && now - last_ui > 66000 {
+            dirty = true
+        }
+        if !dirty {
+            thread::sleep(Duration::from_millis(if active { 1 } else { 15 }));
+            continue;
+        }
+        dirty = false;
+        last_ui = now;
+        c.set_draw_color(rgb(BG));
+        c.clear();
+        if let Some(v) = &tex {
+            c.copy(v, None, None)?;
+            if stats {
+                panel(&mut c, Rect::new(18, 20, 590, 68), 14, 0x0a1220);
+                font.draw(&mut c, &report, 38, 38, 22, MINT, false)
+            }
+        } else {
+            panel(&mut c, Rect::new(184, 120, 912, 550), 38, PANEL);
+            logo(&mut c, 482, 187);
+            font.draw(&mut c, "DeckDisplay", 550, 188, 38, WHITE, false);
+            let pulse = ((now as f32 / 320000.).sin() * 5.) as i32 + 18;
+            panel(
+                &mut c,
+                Rect::new(640 - pulse, 307 - pulse, 2 * pulse as u32, 2 * pulse as u32),
+                pulse,
+                0x174354,
+            );
+            panel(&mut c, Rect::new(631, 298, 18, 18), 9, MINT);
+            font.draw(
+                &mut c,
+                if active {
+                    tr("Connecting", "Подключение")
+                } else {
+                    tr("Ready to connect", "Готов к подключению")
+                },
+                640,
+                354,
+                48,
+                WHITE,
+                true,
+            );
+            font.draw(
+                &mut c,
+                tr(
+                    "Open DeckDisplay on your PC",
+                    "Открой DeckDisplay на компьютере",
+                ),
+                640,
+                435,
+                26,
+                MUTED,
+                true,
+            );
+            font.draw(&mut c, &format!("USB   {cable}"), 640, 530, 22, CYAN, true);
+            font.draw(
+                &mut c,
+                &format!(
+                    "{}     /     v{VERSION}",
+                    tr("Three fingers for menu", "Три пальца для меню")
+                ),
+                640,
+                602,
+                20,
+                MUTED,
+                true,
+            );
+        }
+        if menu {
+            c.set_blend_mode(sdl2::render::BlendMode::Blend);
+            c.set_draw_color(sdl2::pixels::Color::RGBA(0, 3, 10, 190));
+            c.fill_rect(None)?;
+            panel(&mut c, Rect::new(326, 178, 628, 464), 34, PANEL);
+            font.draw(&mut c, "DeckDisplay", 640, 208, 38, WHITE, true);
+            for (i, label) in [
+                tr("Resume", "Продолжить"),
+                tr("Toggle stats", "Статистика"),
+                tr("Disconnect", "Отключиться"),
+                tr("Quit", "Выйти"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let y = 288 + i as i32 * 80;
+                panel(
+                    &mut c,
+                    Rect::new(365, y, 550, 66),
+                    16,
+                    if choice == i { BLUE } else { FIELD },
+                );
+                font.draw(&mut c, label, 640, y + 15, 26, WHITE, true);
+            }
+        }
+        if let Some(path) = &shot {
+            if rendered >= after {
+                screenshot(&mut c, path)?;
+                break;
+            }
+        }
+        c.present();
+    }
+    let mut s = a.lock().unwrap();
+    s.bye("quit");
+    println!(
+        "RESULT rendered={rendered} received={} dropped={} decoder=CPU size={}x{} queue=0",
+        s.count, s.drop, size.0, size.1
+    );
+    Ok(())
+}
+fn norm(x: f32) -> i32 {
+    (x.clamp(0., 1.) * 65535.).round() as i32
+}
+fn hit(x: i32, y: i32) -> Option<usize> {
+    if (365..915).contains(&x) && (288..608).contains(&y) {
+        Some(((y - 288) / 80) as usize)
+    } else {
+        None
+    }
+}

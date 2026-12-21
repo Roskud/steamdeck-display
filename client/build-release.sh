@@ -40,14 +40,6 @@ fetch() { # url file [sha256]
     fi
 }
 
-if [ ! -f "$PREFIX/lib/libopenh264.a" ]; then
-    fetch "https://codeload.github.com/cisco/openh264/tar.gz/refs/tags/v2.7.0" "$WORK/openh264.tar.gz" 5178775c8b440073e70920e97d195efff721c0e56d0a78cc82c919e95d54924d
-    tar -C "$WORK" -xf "$WORK/openh264.tar.gz"
-    make -C "$WORK/openh264-2.7.0" -j"$JOBS" PREFIX="$PREFIX" install-static
-fi
-
-if [ "${OPENH264_ONLY:-0}" = 1 ]; then exit 0; fi
-
 if [ ! -f "$PREFIX/lib/libSDL2.a" ]; then
     fetch "https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VERSION/SDL2-$SDL_VERSION.tar.gz" \
         "$WORK/SDL2-$SDL_VERSION.tar.gz" "$SDL_SHA256"
@@ -63,11 +55,12 @@ if [ ! -f "$PREFIX/lib/libSDL2.a" ]; then
     cmake --install "$WORK/sdl-build"
 fi
 
-# The freshly built static libraries come first; libva and friends still come from the system.
 export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
-make -C "$HERE" STATIC=1 BUILD=build/release CFLAGS="-O2" clean
-make -C "$HERE" STATIC=1 BUILD=build/release CFLAGS="-O2" -j"$JOBS"
-
+export SDL2_STATIC=1
+export CARGO_TARGET_DIR="$HERE/build/cargo"
+cargo build --manifest-path "$HERE/../rust/Cargo.toml" --locked --release --features openh264,static-sdl --bin deckdisplay-client
+mkdir -p "$HERE/build/release"
+cp "$CARGO_TARGET_DIR/release/deckdisplay-client" "$HERE/build/release/"
 BIN="$HERE/build/release/deckdisplay-client"
 strip "$BIN"
 

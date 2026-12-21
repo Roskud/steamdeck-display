@@ -37,8 +37,9 @@ jobs:
           python -m pip install --disable-pip-version-check -r tests/requirements.txt
       - name: Build the client
         run: |
-          OPENH264_ONLY=1 client/build-release.sh
-          PKG_CONFIG_PATH="$PWD/client/build/deps/prefix/lib/pkgconfig" make -C client -j"$(nproc)" CFLAGS="-O2 -g -Werror"
+          cargo build --manifest-path rust/Cargo.toml --release --locked --features openh264 --bin deckdisplay-client
+          mkdir -p client/build
+          cp rust/target/release/deckdisplay-client client/build/
       - name: Tests (unit, streaming, end to end with the real client)
         run: python -m pytest tests -v -rs
 
@@ -162,8 +163,9 @@ jobs:
           python -m pip install --disable-pip-version-check -r tests/requirements.txt
       - name: Build the client
         run: |
-          OPENH264_ONLY=1 client/build-release.sh
-          PKG_CONFIG_PATH="$PWD/client/build/deps/prefix/lib/pkgconfig" make -C client -j"$(nproc)"
+          cargo build --manifest-path rust/Cargo.toml --release --locked --features openh264 --bin deckdisplay-client
+          mkdir -p client/build
+          cp rust/target/release/deckdisplay-client client/build/
       - name: Cable topology on a point-to-point link (the Deck's own setup script, DHCP, discovery, streaming)
         run: sudo env "PATH=$PATH" python -m pytest tests/test_link_namespace.py -v -rs
       - name: The real USB gadget over a virtual USB cable
