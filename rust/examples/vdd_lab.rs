@@ -95,6 +95,151 @@ fn require_clean_vm() -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(test, windows))]
+fn consent_matches(title: &str, controls: &[(String, String)]) -> bool {
+    (title == "Windows Security" || title == "Безопасность Windows")
+        && controls
+            .iter()
+            .any(|(class, text)| class == "Static" && text.contains("SignPath Foundation"))
+}
+
+#[cfg(any(test, windows))]
+fn install_button(class: &str, text: &str) -> bool {
+    if class != "Button" {
+        return false;
+    }
+    matches!(
+        text.trim().trim_start_matches('&'),
+        "Install" | "Установить"
+    )
+}
+
+#[cfg(windows)]
+struct OneTimeConsent {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    approved: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(windows)]
+impl OneTimeConsent {
+    fn start() -> Self {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        use std::time::{Duration, Instant};
+        use windows_sys::Win32::{
+            Foundation::{HWND, LPARAM},
+            UI::WindowsAndMessaging::{
+                BM_CLICK, EnumChildWindows, EnumWindows, GetClassNameW, GetWindowTextLengthW,
+                GetWindowTextW, IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+            },
+        };
+
+        fn text(window: HWND) -> String {
+            unsafe {
+                let mut buffer = vec![0u16; GetWindowTextLengthW(window) as usize + 1];
+                let count = GetWindowTextW(window, buffer.as_mut_ptr(), buffer.len() as i32);
+                String::from_utf16_lossy(&buffer[..count.max(0) as usize])
+            }
+        }
+        unsafe extern "system" fn top(window: HWND, data: LPARAM) -> i32 {
+            unsafe {
+                let windows = &mut *(data as *mut Vec<HWND>);
+                if IsWindowVisible(window) != 0 {
+                    windows.push(window);
+                }
+            }
+            1
+        }
+        unsafe extern "system" fn child(window: HWND, data: LPARAM) -> i32 {
+            unsafe {
+                let controls = &mut *(data as *mut Vec<(HWND, String, String)>);
+                let mut class = [0u16; 64];
+                let count = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
+                controls.push((
+                    window,
+                    String::from_utf16_lossy(&class[..count.max(0) as usize]),
+                    text(window),
+                ));
+            }
+            1
+        }
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let approved = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let stop = stop.clone();
+            let approved = approved.clone();
+            std::thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(120);
+                while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
+                    let mut windows = Vec::new();
+                    unsafe { EnumWindows(Some(top), &mut windows as *mut _ as LPARAM) };
+                    for window in windows {
+                        let title = text(window);
+                        if !matches!(title.as_str(), "Windows Security" | "Безопасность Windows")
+                        {
+                            continue;
+                        }
+                        let mut controls: Vec<(HWND, String, String)> = Vec::new();
+                        unsafe {
+                            EnumChildWindows(window, Some(child), &mut controls as *mut _ as LPARAM)
+                        };
+                        let descriptions: Vec<(String, String)> = controls
+                            .iter()
+                            .map(|(_, class, label)| (class.clone(), label.clone()))
+                            .collect();
+                        if !consent_matches(&title, &descriptions) {
+                            continue;
+                        }
+                        if let Some((button, _, _)) = controls
+                            .iter()
+                            .find(|(_, class, label)| install_button(class, label))
+                        {
+                            // Approve this exact publisher once. Never touch Always trust or
+                            // the different dialog used for unsigned driver software.
+                            let mut result = 0;
+                            let sent = unsafe {
+                                SendMessageTimeoutW(
+                                    *button,
+                                    BM_CLICK,
+                                    0,
+                                    0,
+                                    SMTO_ABORTIFHUNG,
+                                    2000,
+                                    &mut result,
+                                )
+                            };
+                            if sent != 0 {
+                                approved.store(true, Ordering::Release);
+                                return;
+                            }
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            })
+        };
+        Self {
+            stop,
+            approved,
+            worker: Some(worker),
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for OneTimeConsent {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 #[cfg(windows)]
 fn install_driver(inf: &Path) -> Result<bool> {
     use std::{
@@ -104,10 +249,9 @@ fn install_driver(inf: &Path) -> Result<bool> {
     };
     use windows_sys::Win32::{
         Devices::DeviceAndDriverInstallation::{
-            DICD_GENERATE_ID, DIF_REGISTERDEVICE, HDEVINFO, INSTALLFLAG_NONINTERACTIVE,
-            SP_DEVINFO_DATA, SPDRP_HARDWAREID, SetupDiCallClassInstaller,
-            SetupDiCreateDeviceInfoList, SetupDiCreateDeviceInfoW, SetupDiDestroyDeviceInfoList,
-            SetupDiGetINFClassW, SetupDiSetDeviceRegistryPropertyW,
+            DICD_GENERATE_ID, DIF_REGISTERDEVICE, HDEVINFO, SP_DEVINFO_DATA, SPDRP_HARDWAREID,
+            SetupDiCallClassInstaller, SetupDiCreateDeviceInfoList, SetupDiCreateDeviceInfoW,
+            SetupDiDestroyDeviceInfoList, SetupDiGetINFClassW, SetupDiSetDeviceRegistryPropertyW,
             UpdateDriverForPlugAndPlayDevicesW,
         },
         Foundation::INVALID_HANDLE_VALUE,
@@ -118,7 +262,15 @@ fn install_driver(inf: &Path) -> Result<bool> {
         value.as_ref().encode_wide().chain([0]).collect()
     }
     fn error(stage: &str) -> Box<dyn std::error::Error> {
-        format!("{stage}: {}", io::Error::last_os_error()).into()
+        let error = io::Error::last_os_error();
+        let code = error.raw_os_error().unwrap_or_default();
+        if code as u32 == 0xe0000242 {
+            return format!(
+                "{stage}: publisher approval was not granted (0x{code:08x}); restore the VM snapshot"
+            )
+            .into();
+        }
+        format!("{stage}: {error} (0x{:08x})", code as u32).into()
     }
     struct DeviceSet(HDEVINFO);
     impl Drop for DeviceSet {
@@ -128,7 +280,7 @@ fn install_driver(inf: &Path) -> Result<bool> {
     }
 
     // This is the documented root-enumerated devcon sequence, without FORCE.
-    // NONINTERACTIVE makes Windows fail instead of waiting for a security prompt.
+    // The watcher below can approve only the already verified SignPath prompt once.
     // It does not alter publisher trust, driver-signature policy, or Secure Boot.
     let inf = wide(inf.as_os_str());
     let mut class = [0u16; 256];
@@ -175,20 +327,24 @@ fn install_driver(inf: &Path) -> Result<bool> {
     if unsafe { SetupDiCallClassInstaller(DIF_REGISTERDEVICE, set.0, &device) } == 0 {
         return Err(error("SetupDiCallClassInstaller(DIF_REGISTERDEVICE)"));
     }
+    let consent = OneTimeConsent::start();
     let mut reboot = 0;
-    if unsafe {
+    let installed = unsafe {
         UpdateDriverForPlugAndPlayDevicesW(
             null_mut(),
             hardware_id.as_ptr(),
             inf.as_ptr(),
-            INSTALLFLAG_NONINTERACTIVE,
+            0,
             &mut reboot,
         )
-    } == 0
-    {
-        return Err(error(
-            "UpdateDriverForPlugAndPlayDevicesW(NONINTERACTIVE); restore the VM snapshot",
-        ));
+    };
+    let approved = consent.approved.load(std::sync::atomic::Ordering::Acquire);
+    drop(consent);
+    if installed == 0 {
+        return Err(error("UpdateDriverForPlugAndPlayDevicesW"));
+    }
+    if approved {
+        eprintln!("Approved SignPath Foundation once; persistent trust was not changed.");
     }
     Ok(reboot != 0)
 }
@@ -289,4 +445,23 @@ fn accepts_only_the_selected_inf_version() {
         .is_err()
     );
     assert!(check_inf_version(b"[Version]").is_err());
+}
+
+#[test]
+fn consent_is_limited_to_the_selected_signed_publisher() {
+    let signed = vec![("Static".into(), "Publisher: SignPath Foundation".into())];
+    assert!(consent_matches("Windows Security", &signed));
+    assert!(consent_matches("Безопасность Windows", &signed));
+    assert!(!consent_matches(
+        "Windows can't verify the publisher",
+        &signed
+    ));
+    assert!(!consent_matches("Windows Security", &[]));
+    let unknown = vec![("Static".into(), "Publisher: Unknown".into())];
+    assert!(!consent_matches("Windows Security", &unknown));
+    assert!(install_button("Button", "&Install"));
+    assert!(install_button("Button", "Установить"));
+    assert!(!install_button("Button", "Always trust software"));
+    assert!(!install_button("Button", "Don't Install"));
+    assert!(!install_button("Static", "Install"));
 }
