@@ -100,7 +100,7 @@ fn consent_matches(title: &str, controls: &[(String, String)]) -> bool {
     (title == "Windows Security" || title == "Безопасность Windows")
         && controls
             .iter()
-            .any(|(class, text)| class == "Static" && text.contains("SignPath Foundation"))
+            .any(|(_, text)| text.contains("SignPath Foundation"))
 }
 
 #[cfg(windows)]
@@ -118,7 +118,7 @@ fn install_button(class: &str, text: &str) -> bool {
         return false;
     }
     matches!(
-        text.trim().trim_start_matches('&'),
+        text.trim().replace('&', "").as_str(),
         "Install" | "Установить"
     )
 }
@@ -480,6 +480,8 @@ fn consent_is_limited_to_the_selected_signed_publisher() {
     let signed = vec![("Static".into(), "Publisher: SignPath Foundation".into())];
     assert!(consent_matches("Windows Security", &signed));
     assert!(consent_matches("Безопасность Windows", &signed));
+    let linked = vec![("SysLink".into(), "Publisher: SignPath Foundation".into())];
+    assert!(consent_matches("Windows Security", &linked));
     assert!(!consent_matches(
         "Windows can't verify the publisher",
         &signed
@@ -488,6 +490,7 @@ fn consent_is_limited_to_the_selected_signed_publisher() {
     let unknown = vec![("Static".into(), "Publisher: Unknown".into())];
     assert!(!consent_matches("Windows Security", &unknown));
     assert!(install_button("Button", "&Install"));
+    assert!(install_button("Button", "I&nstall"));
     assert!(install_button("Button", "Установить"));
     assert!(!install_button("Button", "Always trust software"));
     assert!(!install_button("Button", "Don't Install"));
