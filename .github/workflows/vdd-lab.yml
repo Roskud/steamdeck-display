@@ -25,10 +25,19 @@ jobs:
           cargo build --manifest-path host/native/Cargo.toml --release --locked --bin deckdisplay-video
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item host/native/target/release/deckdisplay-video.exe rust/target/release/
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install existing acceptance test dependencies
+        run: python -m pip install -r host/requirements.txt -r tests/requirements.txt
       - name: First WGC keyframe without driver
         run: |
           $p = Start-Process rust/target/release/DeckDisplay.exe -ArgumentList '--lab-wgc --log-file lab.log' -Wait -PassThru
           exit $p.ExitCode
+      - name: Native tap without driver
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python -u tests/rust_touch_windows.py rust/target/release/DeckDisplay.exe
       - name: Verify signed package and explicitly provision clean VM
         if: inputs.provision && runner.environment == 'github-hosted'
         run: |
@@ -62,6 +71,7 @@ jobs:
             $p = Start-Process $exe -ArgumentList "$mode --log-file lab.log" -Wait -PassThru
             if ($p.ExitCode) { throw "Failed $mode" }
           }
+          python -u tests/rust_touch_windows.py $exe --extend
       - if: always()
         run: |
           if (Test-Path lab.log) { Get-Content lab.log }
