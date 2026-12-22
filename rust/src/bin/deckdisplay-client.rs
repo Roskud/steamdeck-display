@@ -11,13 +11,38 @@ use std::{
     io,
     net::{Shutdown, TcpListener, TcpStream, UdpSocket},
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{SyncSender, sync_channel},
     },
     thread,
     time::Duration,
 };
+
+#[derive(Default)]
+struct Wake {
+    serial: AtomicU64,
+    lock: Mutex<()>,
+    ready: Condvar,
+}
+impl Wake {
+    fn current(&self) -> u64 {
+        self.serial.load(Ordering::Acquire)
+    }
+    fn notify(&self) {
+        // Use the same mutex as the waiter. Otherwise a notification between
+        // the serial check and Condvar::wait_timeout would be lost.
+        let _guard = self.lock.lock().unwrap();
+        self.serial.fetch_add(1, Ordering::AcqRel);
+        self.ready.notify_all();
+    }
+    fn wait(&self, seen: u64, timeout: Duration) {
+        let guard = self.lock.lock().unwrap();
+        if self.current() == seen {
+            let _ = self.ready.wait_timeout(guard, timeout).unwrap();
+        }
+    }
+}
 struct Frame {
     w: u32,
     h: u32,
@@ -45,6 +70,7 @@ impl PictureCache {
 
 #[derive(Default)]
 struct State {
+    wake: Arc<Wake>,
     frame: Option<Frame>,
     spare: Option<Frame>,
     tx: Option<tx::Tx>,
@@ -109,6 +135,7 @@ impl State {
             self.drop += 1;
         }
         self.retry = tx::IdrRetry::default();
+        self.wake.notify();
         true
     }
     fn take_picture(&mut self) -> Option<Frame> {
@@ -119,7 +146,9 @@ impl State {
         self.held.clear();
         self.input_ready = false;
         self.frame = None;
-        self.tx.take().and_then(|tx| tx.finish(reason))
+        let writer = self.tx.take().and_then(|tx| tx.finish(reason));
+        self.wake.notify();
+        writer
     }
 }
 fn session(mut stream: TcpStream, shared: &Shared, info: &str) -> io::Result<()> {
@@ -145,6 +174,7 @@ fn session(mut stream: TcpStream, shared: &Shared, info: &str) -> io::Result<()>
         a.serial += 1;
         a.host = host.clone();
         a.transport = link;
+        a.wake.notify();
     }
     let mut extra = vec![];
     let mut decoder = None;
@@ -342,12 +372,16 @@ fn listen(a: Shared, refresh: i32) -> io::Result<()> {
                 {
                     let mut s = a.lock().unwrap();
                     s.frame = None;
-                    s.tx = None;
                     s.input_ready = false;
                     s.held.clear();
                     s.retry = tx::IdrRetry::default();
+                    // EOF can reach the former host before this worker finishes
+                    // dropping Tx. Open the listener slot first: a replacement
+                    // waits on this same worker instead of receiving a stale busy.
+                    active.store(false, Ordering::Release);
+                    s.tx = None;
+                    s.wake.notify();
                 }
-                active.store(false, Ordering::Release);
             }
         })?;
     thread::Builder::new()
@@ -444,6 +478,7 @@ fn main() -> Result<(), String> {
     let pad = sdl.game_controller()?;
     let mut pads = vec![];
     let a = Shared::default();
+    let wake = a.lock().unwrap().wake.clone();
     listen(a.clone(), refresh).map_err(|e| e.to_string())?;
     let shot = arg("--screenshot");
     let after = arg("--screenshot-after")
@@ -470,6 +505,9 @@ fn main() -> Result<(), String> {
     let mut last_picture = 0;
     let mut quiet = false;
     'app: loop {
+        // Capture before inspecting State: anything published during this pass
+        // changes the serial and makes the wait below return immediately.
+        let wake_seen = wake.current();
         let mut action = None;
         let mut restore_picture = false;
         for event in test_touches
@@ -713,7 +751,13 @@ fn main() -> Result<(), String> {
             dirty = true
         }
         if !dirty {
-            thread::sleep(Duration::from_millis(if active { 1 } else { 15 }));
+            // Decoded frames and connection transitions wake the UI directly.
+            // The short bound only covers SDL input and periodic UI/statistics;
+            // it replaces the former active-stream 1 ms polling loop.
+            wake.wait(
+                wake_seen,
+                Duration::from_millis(if active || menu { 16 } else { 20 }),
+            );
             continue;
         }
         dirty = false;
@@ -973,6 +1017,49 @@ fn hit(x: i32, y: i32) -> Option<usize> {
         Some(((y - 288) / 80) as usize)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn published_notification_does_not_wait_for_the_timeout() {
+        let wake = Wake::default();
+        let seen = wake.current();
+        wake.notify();
+        let start = Instant::now();
+        wake.wait(seen, Duration::from_secs(2));
+        assert!(start.elapsed() < Duration::from_millis(100));
+        assert!(wake.current() > seen);
+    }
+
+    #[test]
+    fn concurrent_notification_wakes_a_waiting_renderer() {
+        let wake = Arc::new(Wake::default());
+        let seen = wake.current();
+        let sender = wake.clone();
+        let notify = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            sender.notify();
+        });
+        let start = Instant::now();
+        wake.wait(seen, Duration::from_secs(2));
+        notify.join().unwrap();
+        assert!(start.elapsed() < Duration::from_millis(500));
+        assert!(wake.current() > seen);
+    }
+
+    #[test]
+    fn bounded_wait_handles_periodic_work_without_a_notification() {
+        let wake = Wake::default();
+        let seen = wake.current();
+        let start = Instant::now();
+        wake.wait(seen, Duration::from_millis(30));
+        assert!(start.elapsed() >= Duration::from_millis(20));
+        assert_eq!(wake.current(), seen);
     }
 }
 
