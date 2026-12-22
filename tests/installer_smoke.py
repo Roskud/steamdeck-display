@@ -619,7 +619,12 @@ def reconnect_virtual_display(exe, work, case):
                 only_encoder = next(iter(children))
                 click_deckdisplay_button(proc.pid, 552, 397)
                 settings_file = os.path.join(profile, "settings.json")
-                check(wait_state(lambda: json.loads(read(settings_file)).get("auto_connect") is False, 6),
+                def auto_connect_off():
+                    try:
+                        return json.loads(read(settings_file)).get("auto_connect") is False
+                    except (OSError, ValueError):
+                        return False
+                check(wait_state(auto_connect_off, 6),
                       "GUI persisted the user's Auto-connect off choice")
                 # The interface may keep the active stream or stop it immediately.
                 # Either way, the idle client must not trigger a new connection.
