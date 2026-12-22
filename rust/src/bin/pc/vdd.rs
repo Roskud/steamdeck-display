@@ -345,6 +345,105 @@ pub(crate) fn cycles() -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn network_recovery() -> Result<()> {
+    if std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
+        || std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
+        || rollback()
+    {
+        return Err("network recovery requires a hosted MttVDD lab".into());
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let address = listener.local_addr()?;
+    let state = Arc::new(Signals::default());
+    state.allow_resume.store(true, Ordering::Release);
+    let host_state = state.clone();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let result = stream::start(
+            address,
+            json!({"virtual_display": true, "allow_input": false, "touch_mode": "off"}),
+            host_state,
+        );
+        let _ = done_tx.send(result);
+    });
+    fn accept(listener: &std::net::TcpListener) -> Result<TcpStream> {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            match listener.accept() {
+                Ok((socket, _)) => {
+                    socket.set_read_timeout(Some(Duration::from_secs(15)))?;
+                    socket.set_write_timeout(Some(Duration::from_secs(3)))?;
+                    return Ok(socket);
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    if Instant::now() >= deadline {
+                        return Err("timed out waiting for the host connection".into());
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+    fn greet(socket: &mut TcpStream) -> Result<()> {
+        let (kind, _, _) = stream::packet(socket)?;
+        if kind != DD_MSG_HELLO {
+            return Err("missing host HELLO".into());
+        }
+        let hello = b"proto=1\nrole=client\nname=LabDeck\nversion=3.0.1\nmodel=Steam Deck\nwidth=1280\nheight=800\nrefresh=60\nlink=lab\ninstance=vdd-network-recovery\n";
+        let mut packet = Vec::with_capacity(hello.len() + 9);
+        packet.extend_from_slice(&(hello.len() as u32).to_le_bytes());
+        packet.push(DD_MSG_HELLO);
+        packet.extend_from_slice(&0u32.to_le_bytes());
+        packet.extend_from_slice(hello);
+        socket.write_all(&packet)?;
+        Ok(())
+    }
+    fn keyframe(socket: &mut TcpStream) -> Result<()> {
+        for _ in 0..8 {
+            let (kind, _, _) = stream::packet(socket)?;
+            if kind == 2 {
+                return Ok(());
+            }
+        }
+        Err("no keyframe after connection".into())
+    }
+    fn stop(socket: &mut TcpStream) -> Result<()> {
+        let reason = b"user";
+        socket.write_all(&(reason.len() as u32).to_le_bytes())?;
+        socket.write_all(&[DD_MSG_BYE])?;
+        socket.write_all(&0u32.to_le_bytes())?;
+        socket.write_all(reason)?;
+        Ok(())
+    }
+
+    let mut first = accept(&listener)?;
+    greet(&mut first)?;
+    keyframe(&mut first)?;
+    drop(first);
+    log("network link dropped after the first VDD keyframe");
+    let mut resumed = accept(&listener)?;
+    greet(&mut resumed)?;
+    keyframe(&mut resumed)?;
+    stop(&mut resumed)?;
+    drop(resumed);
+    match done_rx.recv_timeout(Duration::from_secs(20)) {
+        // Explicit Deck disconnect is expected; retry and cleanup state are not.
+        Ok(result) => result?,
+        Err(_) => return Err("host did not stop after network recovery".into()),
+    }
+    if state.retryable.load(Ordering::Acquire)
+        || !state.no_retry.load(Ordering::Acquire)
+        || state.virtual_failure.load(Ordering::Acquire)
+        || active(&selected(&topology()?.0)?)
+    {
+        return Err("network recovery left a retry or active VDD target".into());
+    }
+    log("network reconnect keyframe and VDD cleanup verified");
+    Ok(())
+}
+
 pub(crate) fn crash_parent() -> Result<()> {
     if std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
         || std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")

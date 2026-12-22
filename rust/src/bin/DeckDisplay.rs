@@ -125,6 +125,9 @@ fn run() -> Result<()> {
     if flag("--lab-vdd-cycles") {
         return win::vdd::cycles();
     }
+    if flag("--lab-vdd-network-recovery") {
+        return win::vdd::network_recovery();
+    }
     if flag("--lab-vdd-crash-parent") {
         return win::vdd::crash_parent();
     }
