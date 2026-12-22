@@ -436,6 +436,40 @@ pub(crate) fn network_recovery() -> Result<()> {
         return Err("network recovery left a retry or active VDD target".into());
     }
     log("network reconnect keyframe and VDD cleanup verified");
+
+    // Restart as soon as the prior host has confirmed cleanup. No arbitrary
+    // settling delay: encoder and display ownership must already be released.
+    let restarted_state = Arc::new(Signals::default());
+    let host_state = restarted_state.clone();
+    let (restarted_tx, restarted_rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let result = stream::start(
+            address,
+            json!({"virtual_display": true, "allow_input": false, "touch_mode": "off"}),
+            host_state,
+        );
+        if let Err(error) = &result {
+            log(&format!("rapid restart host error: {error}"));
+        }
+        let _ = restarted_tx.send(result);
+    });
+    let mut restarted = accept(&listener)?;
+    greet(&mut restarted).map_err(|error| format!("rapid restart greeting: {error}"))?;
+    keyframe(&mut restarted).map_err(|error| format!("rapid restart VDD keyframe: {error}"))?;
+    stop(&mut restarted)?;
+    drop(restarted);
+    match restarted_rx.recv_timeout(Duration::from_secs(20)) {
+        Ok(result) => result?,
+        Err(_) => return Err("host did not stop after rapid restart".into()),
+    }
+    if restarted_state.retryable.load(Ordering::Acquire)
+        || !restarted_state.no_retry.load(Ordering::Acquire)
+        || restarted_state.virtual_failure.load(Ordering::Acquire)
+        || active(&selected(&topology()?.0)?)
+    {
+        return Err("rapid restart left a retry or active VDD target".into());
+    }
+    log("network reconnect, rapid restart and VDD cleanup verified");
     Ok(())
 }
 
