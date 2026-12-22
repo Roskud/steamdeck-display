@@ -177,6 +177,16 @@ jobs:
             python -u tests/encoder_compare.py native-baseline/DeckDisplay/deckdisplay-video.exe candidate/DeckDisplay/deckdisplay-video.exe --baseline-mode native --decoder-ffmpeg $decoder --scenario $scene --rounds 2 --quality --json-out "native-report/$scene.json"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+      - name: Publish native performance summaries
+        if: ${{ !cancelled() && steps.native_baseline.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          foreach ($scene in @('pattern', 'text-scroll', 'textured-motion')) {
+            $report = Get-Content -LiteralPath "native-report/$scene.json" -Raw
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "## Native performance: $scene`n``````json`n$report`n``````"
+            $notice = $report -replace '%', '%25' -replace "`r?`n", ' | '
+            Write-Host "::notice title=Native performance $scene::$notice"
+          }
       - name: Upload native performance reports
         if: ${{ !cancelled() && steps.native_baseline.outcome == 'success' }}
         uses: actions/upload-artifact@v4
