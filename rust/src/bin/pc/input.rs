@@ -72,8 +72,26 @@ fn inject_touch_mouse(held: &mut bool, down: bool, inject: impl FnOnce(u8, bool)
 const MAX_TOUCHES: u8 = 10;
 const TOUCH_POLL: Duration = Duration::from_millis(50);
 const TOUCH_HOLD: Duration = Duration::from_millis(100);
+const TOUCH_STALE_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_BATCH_TOUCH_RETRIES: u32 = 16;
 const INPUT_TIMEOUT: Duration = Duration::from_secs(8);
 const PRESSED: u32 = POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT;
+
+fn refresh_screen(current: &win::Screen, screens: &[win::Screen]) -> Option<win::Screen> {
+    let updated = screens.iter().find(|s| s.name == current.name)?;
+    if (updated.x, updated.y, updated.w, updated.h) != (current.x, current.y, current.w, current.h)
+    {
+        Some(win::Screen {
+            x: updated.x,
+            y: updated.y,
+            w: updated.w,
+            h: updated.h,
+            ..current.clone()
+        })
+    } else {
+        None
+    }
+}
 
 // The initial socket uses the usual INPUT_TIMEOUT. Change cadence only
 // between complete messages; never abandon a partially read native frame.
@@ -168,21 +186,31 @@ fn apply_touch(
     Ok(true)
 }
 
-fn retry_native_frame(
+fn retry_native_frame_limited(
     mut submit: impl FnMut() -> TouchResult,
     mut pause: impl FnMut(),
-) -> TouchResult {
-    for _ in 0..3 {
+    max_retries: u32,
+) -> (TouchResult, u32) {
+    let mut retries = 0;
+    for _ in 0..max_retries {
         match submit() {
-            Err(ERROR_NOT_READY) => pause(),
-            result => return result,
+            Err(ERROR_NOT_READY) => {
+                pause();
+                retries += 1;
+            }
+            result => return (result, retries),
         }
     }
-    submit()
+    (submit(), retries)
 }
 
-fn inject_native(frame: &[POINTER_TOUCH_INFO]) -> TouchResult {
-    retry_native_frame(
+fn retry_native_frame(submit: impl FnMut() -> TouchResult, pause: impl FnMut()) -> TouchResult {
+    retry_native_frame_limited(submit, pause, 3).0
+}
+
+fn inject_native_budgeted(frame: &[POINTER_TOUCH_INFO], budget: &mut u32) -> TouchResult {
+    let max_retries = (*budget).min(3);
+    let (result, used) = retry_native_frame_limited(
         || unsafe {
             if InjectTouchInput(frame.len() as u32, frame.as_ptr()) != 0 {
                 Ok(())
@@ -191,7 +219,15 @@ fn inject_native(frame: &[POINTER_TOUCH_INFO]) -> TouchResult {
             }
         },
         || thread::sleep(Duration::from_millis(1)),
-    )
+        max_retries,
+    );
+    *budget = budget.saturating_sub(used);
+    result
+}
+
+fn inject_native(frame: &[POINTER_TOUCH_INFO]) -> TouchResult {
+    let mut budget = 3;
+    inject_native_budgeted(frame, &mut budget)
 }
 
 // After the retry budget expires the peer will never resend UP.
@@ -226,8 +262,10 @@ impl Input {
         }
     }
 
-    fn touch(&mut self, kind: u8, id: u8, x: i32, y: i32) {
-        let result = apply_touch(&mut self.contacts, kind, id, (x, y), inject_native);
+    fn touch_budgeted(&mut self, kind: u8, id: u8, x: i32, y: i32, budget: &mut u32) {
+        let result = apply_touch(&mut self.contacts, kind, id, (x, y), |frame| {
+            inject_native_budgeted(frame, budget)
+        });
         if let Ok(false) = result {
             return;
         }
@@ -312,10 +350,11 @@ impl Input {
         inject_touch_mouse(&mut self.touch_mouse, false, button);
     }
 
-    pub fn run(mut stream: TcpStream, d: win::Screen, settings: Value, state: Arc<Signals>) {
+    pub fn run(mut stream: TcpStream, mut d: win::Screen, settings: Value, state: Arc<Signals>) {
         let mut input = Self::default();
         let enabled = settings["allow_input"].as_bool().unwrap_or(true);
         let mode = TouchMode::from_settings(&settings);
+        let mut seen_display_gen = win::display_generation();
         let mut touch = false;
         if mode == TouchMode::Native {
             touch = unsafe {
@@ -375,7 +414,19 @@ impl Input {
                 }
                 10 => state.idr.store(true, Ordering::Release),
                 8 if bytes.len() <= 12 * 256 => {
+                    let cur_gen = win::display_generation();
+                    if cur_gen != seen_display_gen {
+                        seen_display_gen = cur_gen;
+                        if let Some(updated) = refresh_screen(&d, &win::screens()) {
+                            d = updated;
+                            input.cancel_native();
+                        }
+                    }
+                    let mut batch_touch_retries = MAX_BATCH_TOUCH_RETRIES;
                     for p in bytes.chunks_exact(12) {
+                        if state.done.load(Ordering::Acquire) {
+                            break;
+                        }
                         let (k, id, down, x, y) = (
                             p[0],
                             p[1],
@@ -386,7 +437,9 @@ impl Input {
                         let px = selected_pixel(d.x, d.w, x);
                         let py = selected_pixel(d.y, d.h, y);
                         match k {
-                            1..=3 if touch => input.touch(k, id, px, py),
+                            1..=3 if touch => {
+                                input.touch_budgeted(k, id, px, py, &mut batch_touch_retries)
+                            }
                             1..=3 if mode == TouchMode::Mouse && id == 0 => {
                                 unsafe {
                                     SetCursorPos(px, py);
@@ -438,15 +491,21 @@ fn read_touch_part(
     input: &mut Input,
     state: &Signals,
     deadline: std::time::Instant,
+    stale_deadline: std::time::Instant,
 ) -> io::Result<()> {
     while !buffer.is_empty() {
         if state.done.load(Ordering::Acquire) {
             return Err(io::Error::other("input session closed"));
         }
-        if std::time::Instant::now() >= deadline {
+        let now = std::time::Instant::now();
+        if now >= deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        input.maintain_touch();
+        if !input.contacts.is_empty() && now >= stale_deadline {
+            input.cancel_native();
+        } else {
+            input.maintain_touch();
+        }
         match stream.read(buffer) {
             Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
             Ok(n) => buffer = &mut buffer[n..],
@@ -468,9 +527,11 @@ fn recv_with_touch_hold(
     input: &mut Input,
     state: &Signals,
 ) -> io::Result<(u8, u8, Vec<u8>)> {
-    let deadline = std::time::Instant::now() + INPUT_TIMEOUT;
+    let now = std::time::Instant::now();
+    let deadline = now + INPUT_TIMEOUT;
+    let stale_deadline = now + TOUCH_STALE_TIMEOUT;
     let mut header = [0; DD_HEADER_SIZE];
-    read_touch_part(stream, &mut header, input, state, deadline)?;
+    read_touch_part(stream, &mut header, input, state, deadline, stale_deadline)?;
     let n = le32(&header) as usize;
     if n > 8_388_608 {
         return Err(io::Error::new(
@@ -479,7 +540,7 @@ fn recv_with_touch_hold(
         ));
     }
     let mut body = vec![0; n];
-    read_touch_part(stream, &mut body, input, state, deadline)?;
+    read_touch_part(stream, &mut body, input, state, deadline, stale_deadline)?;
     Ok((header[4], header[5], body))
 }
 
@@ -676,5 +737,85 @@ mod tests {
         assert!(held);
         inject_touch_mouse(&mut held, false, |id, down| id == 1 && !down);
         assert!(!held);
+    }
+
+    #[test]
+    fn refresh_screen_updates_changed_geometry_only() {
+        let current = win::Screen {
+            id: 7,
+            name: r"\\.\DISPLAY2".into(),
+            x: 1920,
+            y: 0,
+            w: 1280,
+            h: 800,
+            primary: false,
+            virtual_deck: true,
+        };
+        // Unchanged screen returns None.
+        assert!(refresh_screen(&current, std::slice::from_ref(&current)).is_none());
+        // Missing screen returns None.
+        let other = win::Screen {
+            name: r"\\.\DISPLAY1".into(),
+            ..current.clone()
+        };
+        assert!(refresh_screen(&current, &[other]).is_none());
+        // Moved/resized screen updates bounds while keeping identity flags.
+        let moved = win::Screen {
+            id: 99,
+            x: -1280,
+            y: 100,
+            w: 1920,
+            h: 1080,
+            virtual_deck: false,
+            ..current.clone()
+        };
+        let refreshed = refresh_screen(&current, &[moved]).unwrap();
+        assert_eq!(
+            (refreshed.x, refreshed.y, refreshed.w, refreshed.h),
+            (-1280, 100, 1920, 1080)
+        );
+        assert_eq!(refreshed.id, 7);
+        assert!(refreshed.virtual_deck);
+    }
+
+    #[test]
+    fn batch_touch_retry_budget_caps_sleeps() {
+        let mut budget = 2;
+        let mut pauses = 0;
+        let (res, used) =
+            retry_native_frame_limited(|| Err(ERROR_NOT_READY), || pauses += 1, budget.min(3));
+        budget -= used;
+        assert_eq!(res, Err(ERROR_NOT_READY));
+        assert_eq!((used, pauses, budget), (2, 2, 0));
+        let (res2, used2) =
+            retry_native_frame_limited(|| Err(ERROR_NOT_READY), || pauses += 1, budget.min(3));
+        assert_eq!(res2, Err(ERROR_NOT_READY));
+        assert_eq!((used2, pauses), (0, 2));
+    }
+
+    #[test]
+    fn stale_touch_deadline_clears_contacts_before_input_timeout() {
+        struct AlwaysTimeout;
+        impl Read for AlwaysTimeout {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::TimedOut.into())
+            }
+        }
+        let mut input = Input::default();
+        input.contacts.insert(0, (10, 20));
+        let now = std::time::Instant::now();
+        let mut buf = [0u8; 4];
+        // stale_deadline already expired, deadline still ahead
+        let err = read_touch_part(
+            &mut AlwaysTimeout,
+            &mut buf,
+            &mut input,
+            &Signals::default(),
+            now + Duration::from_millis(50),
+            now,
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(input.contacts.is_empty());
     }
 }

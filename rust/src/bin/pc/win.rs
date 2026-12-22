@@ -8,9 +8,19 @@ pub fn installed() -> bool {
 }
 use std::{
     ptr::{null, null_mut},
-    sync::Mutex,
+    sync::{Mutex, atomic::AtomicU64},
     time::Instant,
 };
+
+static DISPLAY_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn display_generation() -> u64 {
+    DISPLAY_GENERATION.load(Ordering::Acquire)
+}
+
+pub(super) fn bump_display_generation() {
+    DISPLAY_GENERATION.fetch_add(1, Ordering::AcqRel);
+}
 use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*};
 use winreg::{RegKey, enums::*};
 #[derive(Clone, Debug, Default)]

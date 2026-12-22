@@ -101,11 +101,95 @@ enum Msg {
     Found(u64, Option<SocketAddr>),
     End(Result<()>),
     Update(Result<Option<(PathBuf, String)>>),
+    OrphanParkDone {
+        reason: &'static str,
+        err: Option<String>,
+    },
+    DisplayChangeDone,
 }
 const DISCOVER_INTERVAL_US: u64 = 10_000_000;
 const SEARCH_INTERVAL_US: u64 = 1_800_000;
 const ORPHAN_PARK_RETRY_US: u64 = 3_000_000;
+const DISPLAY_CHANGE_DEBOUNCE_US: u64 = 200_000;
 const MAX_MANUAL_ADDRESS_LEN: usize = 47;
+
+struct InFlightGuard(Arc<AtomicBool>);
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+#[derive(Default)]
+struct DisplayChangeDebouncer {
+    due_at: Option<u64>,
+    extend_active: bool,
+}
+
+impl DisplayChangeDebouncer {
+    fn schedule(&mut self, now: u64, extend_active: bool) {
+        self.due_at = Some(now.saturating_add(DISPLAY_CHANGE_DEBOUNCE_US));
+        self.extend_active = extend_active;
+    }
+
+    fn take_ready(&mut self, now: u64) -> Option<bool> {
+        if let Some(due) = self.due_at
+            && now >= due
+        {
+            self.due_at = None;
+            return Some(self.extend_active);
+        }
+        None
+    }
+}
+
+fn can_launch_stream(extend: bool, park_in_flight: bool) -> bool {
+    !extend || !park_in_flight
+}
+
+fn try_spawn_orphan_park(
+    in_flight: &Arc<AtomicBool>,
+    tx: &Sender<Msg>,
+    reason: &'static str,
+) -> bool {
+    if in_flight
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return false;
+    }
+    let flag = in_flight.clone();
+    let tx = tx.clone();
+    thread::spawn(move || {
+        let _guard = InFlightGuard(flag);
+        let err = win::vdd::park_if_orphaned(reason)
+            .err()
+            .map(|e| e.to_string());
+        let _ = tx.send(Msg::OrphanParkDone { reason, err });
+    });
+    true
+}
+
+fn try_spawn_display_change(
+    in_flight: &Arc<AtomicBool>,
+    tx: &Sender<Msg>,
+    extend_active: bool,
+) -> bool {
+    if in_flight
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return false;
+    }
+    let flag = in_flight.clone();
+    let tx = tx.clone();
+    thread::spawn(move || {
+        let _guard = InFlightGuard(flag);
+        win::display_prefs::on_display_change(extend_active);
+        let _ = tx.send(Msg::DisplayChangeDone);
+    });
+    true
+}
 
 fn should_retry_orphan_park(has_active: bool, pending: bool, now: u64, next_retry: u64) -> bool {
     !has_active && pending && now >= next_retry
@@ -240,15 +324,11 @@ pub fn run(mut cfg: Value) -> Result<()> {
     let has_driver = win::installed();
     let preview = arg("--screenshot");
     let mut next_orphan_retry = 0u64;
+    let park_in_flight = Arc::new(AtomicBool::new(false));
+    let display_change_in_flight = Arc::new(AtomicBool::new(false));
+    let mut display_change = DisplayChangeDebouncer::default();
     if preview.is_none() && has_driver {
-        match win::vdd::park_if_orphaned("startup") {
-            Ok(true) => {}
-            Ok(false) => {}
-            Err(error) => {
-                log(&format!("VDD cleanup on startup deferred: {error}"));
-                next_orphan_retry = us() + ORPHAN_PARK_RETRY_US;
-            }
-        }
+        try_spawn_orphan_park(&park_in_flight, &tx, "startup");
     }
     let mut extend = cfg["virtual_display"] == true;
     let mut needs_mode = mode_required(&cfg, has_driver);
@@ -289,21 +369,28 @@ pub fn run(mut cfg: Value) -> Result<()> {
         "language",
     ];
     let mut previous = None;
+    let mut deferred_connect: Option<SocketAddr> = None;
     loop {
         let now = us();
         if preview.is_none()
             && !close
+            && !park_in_flight.load(Ordering::Acquire)
             && should_retry_orphan_park(
                 active.is_some(),
                 win::vdd::orphan_park_pending(),
                 now,
                 next_orphan_retry,
             )
+            && try_spawn_orphan_park(&park_in_flight, &tx, "retry")
         {
             next_orphan_retry = now + ORPHAN_PARK_RETRY_US;
-            if let Err(error) = win::vdd::park_if_orphaned("retry") {
-                log(&format!("VDD cleanup retry deferred: {error}"));
-            }
+        }
+        if preview.is_none()
+            && !close
+            && let Some(ext) = display_change.take_ready(now)
+            && !try_spawn_display_change(&display_change_in_flight, &tx, ext)
+        {
+            display_change.schedule(now, ext);
         }
         if preview.is_none() && !close {
             if !intent.blocked && !needs_mode && !busy && active.is_none() && now >= next {
@@ -322,7 +409,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 dirty = true
             }
         }
-        let mut connect = None;
+        let mut connect = deferred_connect.take();
         let main_was_active = active.is_some();
         let was_searching = searching;
         for msg in rx.try_iter() {
@@ -421,6 +508,13 @@ pub fn run(mut cfg: Value) -> Result<()> {
                         updater = 4
                     }
                 },
+                Msg::OrphanParkDone { reason, err } => {
+                    if let Some(error) = err {
+                        log(&format!("VDD cleanup ({reason}) deferred: {error}"));
+                        next_orphan_retry = now + ORPHAN_PARK_RETRY_US;
+                    }
+                }
+                Msg::DisplayChangeDone => {}
             }
         }
         let mut commit = false;
@@ -727,7 +821,8 @@ pub fn run(mut cfg: Value) -> Result<()> {
                     close = true;
                 }
                 tray::TrayEvent::DisplayChange => {
-                    win::display_prefs::on_display_change(extend && active.is_some());
+                    win::bump_display_generation();
+                    display_change.schedule(now, extend && active.is_some());
                     dirty = true;
                 }
                 tray::TrayEvent::TrayLost => {
@@ -753,9 +848,8 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 tray::TrayEvent::Resume => {
                     next_orphan_retry = 0;
                     if active.is_none()
-                        && let Err(error) = win::vdd::park_if_orphaned("power resume")
+                        && try_spawn_orphan_park(&park_in_flight, &tx, "power resume")
                     {
-                        log(&format!("VDD cleanup after resume deferred: {error}"));
                         next_orphan_retry = now + ORPHAN_PARK_RETRY_US;
                     }
                     dirty = true;
@@ -782,43 +876,47 @@ pub fn run(mut cfg: Value) -> Result<()> {
         if let Some(addr) =
             connect.filter(|_| active.is_none() && !editing && !close && !needs_mode)
         {
-            intent.invalidate();
-            searching = false;
-            failure = None;
-            device = Some(addr);
-            cfg["last_address"] = addr.to_string().into();
-            cfg["virtual_display"] = extend.into();
-            if extend {
-                if let Err(error) = win::vdd::park_if_orphaned("before extend") {
-                    log(&format!("VDD cleanup before extend failed: {error}"));
-                }
-                cfg["virtual_session_open"] = true.into();
-                // If this cannot be saved, do not attach a virtual monitor.
-                save_before_virtual_capture(&mut cfg)?;
+            if !can_launch_stream(extend, park_in_flight.load(Ordering::Acquire)) {
+                deferred_connect = Some(addr);
             } else {
-                save(&mut cfg)?;
-            }
-            let state = Arc::new(Signals::default());
-            state.allow_resume.store(auto, Ordering::Release);
-            active = Some(state.clone());
-            let finished = Arc::new(AtomicBool::new(false));
-            if let Some(t) = &tray_host {
-                t.set_active_stream(Some((state.clone(), finished.clone())));
-            }
-            let opt = cfg.clone();
-            let tx = tx.clone();
-            thread::spawn(move || {
-                struct FinishGuard(Arc<AtomicBool>);
-                impl Drop for FinishGuard {
-                    fn drop(&mut self) {
-                        self.0.store(true, Ordering::Release);
+                intent.invalidate();
+                searching = false;
+                failure = None;
+                device = Some(addr);
+                cfg["last_address"] = addr.to_string().into();
+                cfg["virtual_display"] = extend.into();
+                if extend {
+                    if let Err(error) = win::vdd::park_if_orphaned("before extend") {
+                        log(&format!("VDD cleanup before extend failed: {error}"));
                     }
+                    cfg["virtual_session_open"] = true.into();
+                    // If this cannot be saved, do not attach a virtual monitor.
+                    save_before_virtual_capture(&mut cfg)?;
+                } else {
+                    save(&mut cfg)?;
                 }
-                let _finish_guard = FinishGuard(finished);
-                let res = stream::start(addr, opt, state);
-                let _ = tx.send(Msg::End(res));
-            });
-            dirty = true;
+                let state = Arc::new(Signals::default());
+                state.allow_resume.store(auto, Ordering::Release);
+                active = Some(state.clone());
+                let finished = Arc::new(AtomicBool::new(false));
+                if let Some(t) = &tray_host {
+                    t.set_active_stream(Some((state.clone(), finished.clone())));
+                }
+                let opt = cfg.clone();
+                let tx = tx.clone();
+                thread::spawn(move || {
+                    struct FinishGuard(Arc<AtomicBool>);
+                    impl Drop for FinishGuard {
+                        fn drop(&mut self) {
+                            self.0.store(true, Ordering::Release);
+                        }
+                    }
+                    let _finish_guard = FinishGuard(finished);
+                    let res = stream::start(addr, opt, state);
+                    let _ = tx.send(Msg::End(res));
+                });
+                dirty = true;
+            }
         }
         let progress = active.as_ref().map(|s| *s.progress.lock().unwrap());
         if report_status.is_some_and(|(at, _)| now.saturating_sub(at) > 4_000_000) {
@@ -1315,5 +1413,50 @@ mod capture_guard_tests {
             ORPHAN_PARK_RETRY_US,
             ORPHAN_PARK_RETRY_US
         ));
+    }
+
+    #[test]
+    fn display_change_debouncer_coalesces_bursts_and_waits_for_deadline() {
+        let mut debouncer = DisplayChangeDebouncer::default();
+        assert_eq!(debouncer.take_ready(0), None);
+        debouncer.schedule(1_000, false);
+        assert_eq!(
+            debouncer.take_ready(1_000 + DISPLAY_CHANGE_DEBOUNCE_US - 1),
+            None
+        );
+        // Burst event pushes deadline forward and keeps latest extend flag.
+        debouncer.schedule(100_000, true);
+        assert_eq!(
+            debouncer.take_ready(1_000 + DISPLAY_CHANGE_DEBOUNCE_US),
+            None
+        );
+        assert_eq!(
+            debouncer.take_ready(100_000 + DISPLAY_CHANGE_DEBOUNCE_US),
+            Some(true)
+        );
+        // Once drained, it does not fire again until another event arrives.
+        assert_eq!(
+            debouncer.take_ready(500_000 + DISPLAY_CHANGE_DEBOUNCE_US),
+            None
+        );
+    }
+
+    #[test]
+    fn in_flight_guard_resets_flag_even_on_panic() {
+        let flag = Arc::new(AtomicBool::new(true));
+        let flag_clone = flag.clone();
+        let _ = std::panic::catch_unwind(move || {
+            let _guard = InFlightGuard(flag_clone);
+            panic!("boom");
+        });
+        assert!(!flag.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn extend_launch_waits_for_in_flight_orphan_park() {
+        assert!(!can_launch_stream(true, true));
+        assert!(can_launch_stream(true, false));
+        assert!(can_launch_stream(false, true));
+        assert!(can_launch_stream(false, false));
     }
 }

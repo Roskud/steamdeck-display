@@ -1,7 +1,7 @@
 use super::*;
 use std::{
     sync::{
-        Mutex,
+        Condvar, Mutex,
         mpsc::{RecvTimeoutError, sync_channel},
     },
     time::Instant,
@@ -376,9 +376,40 @@ fn resume_socket(
     Ok(None)
 }
 
+const INPUT_STOP_BUDGET: Duration = Duration::from_millis(500);
+
+struct InputDone {
+    finished: Mutex<bool>,
+    signal: Condvar,
+}
+impl InputDone {
+    fn new() -> Self {
+        Self {
+            finished: Mutex::new(false),
+            signal: Condvar::new(),
+        }
+    }
+
+    fn mark_finished(&self) {
+        let mut done = self.finished.lock().unwrap_or_else(|e| e.into_inner());
+        *done = true;
+        self.signal.notify_all();
+    }
+
+    fn wait_timeout(&self, budget: Duration) -> bool {
+        let done = self.finished.lock().unwrap_or_else(|e| e.into_inner());
+        let (done, _) = self
+            .signal
+            .wait_timeout_while(done, budget, |finished| !*finished)
+            .unwrap_or_else(|e| e.into_inner());
+        *done
+    }
+}
+
 struct InputReader {
     socket: TcpStream,
     worker: Option<thread::JoinHandle<()>>,
+    done: Arc<InputDone>,
     state: Arc<Signals>,
 }
 impl Drop for InputReader {
@@ -386,7 +417,11 @@ impl Drop for InputReader {
         self.state.done.store(true, Ordering::Release);
         let _ = self.socket.shutdown(Shutdown::Both);
         if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+            if self.done.wait_timeout(INPUT_STOP_BUDGET) {
+                let _ = worker.join();
+            } else {
+                log("Input worker did not exit within stop budget; detaching");
+            }
         }
     }
 }
@@ -595,15 +630,24 @@ fn run_link(
         settings["allow_input"] = false.into();
     }
     let reader = s.try_clone()?;
+    let input_done = Arc::new(InputDone::new());
     let mut input_reader = InputReader {
         socket: s.try_clone()?,
         worker: None,
+        done: input_done.clone(),
         state: state.clone(),
     };
     let signals = state.clone();
     let target = d.clone();
     input_reader.worker = Some(thread::spawn(move || {
-        input::Input::run(reader, target, settings, signals)
+        struct DoneGuard(Arc<InputDone>);
+        impl Drop for DoneGuard {
+            fn drop(&mut self) {
+                self.0.mark_finished();
+            }
+        }
+        let _done = DoneGuard(input_done);
+        input::Input::run(reader, target, settings, signals);
     }));
     let _awake = Awake;
     if !pattern
@@ -739,11 +783,10 @@ fn run_link(
             meter.update(child);
             if ping == 0 || us() - ping >= 750000 {
                 ping = us();
-                let mut buf = vec![];
-                buf.extend(index.to_le_bytes());
-                buf.extend(rtt.to_le_bytes());
-                buf.extend(ping.to_le_bytes());
-                buf.extend([0; 8]);
+                let mut buf = [0u8; 24];
+                buf[0..4].copy_from_slice(&index.to_le_bytes());
+                buf[4..8].copy_from_slice(&rtt.to_le_bytes());
+                buf[8..16].copy_from_slice(&ping.to_le_bytes());
                 transport(state, send(s, DD_MSG_PING, 0, &buf))?;
             }
             let (kind, ts, mut p) = match rx.recv_timeout(Duration::from_millis(40)) {
@@ -756,15 +799,16 @@ fn run_link(
             };
             if kind == 0 {
                 let name = b"Windows H.264";
-                let mut cfg = vec![1, 0];
-                cfg.extend(w.to_le_bytes());
-                cfg.extend(h.to_le_bytes());
-                cfg.extend((fps as u16).to_le_bytes());
-                cfg.extend(((bitrate / 1000) as u32).to_le_bytes());
-                cfg.extend(u16::try_from(p.len())?.to_le_bytes());
-                cfg.extend((name.len() as u16).to_le_bytes());
-                cfg.extend(p);
-                cfg.extend(name);
+                let mut cfg = Vec::with_capacity(14 + p.len() + name.len());
+                cfg.extend_from_slice(&[1, 0]);
+                cfg.extend_from_slice(&w.to_le_bytes());
+                cfg.extend_from_slice(&h.to_le_bytes());
+                cfg.extend_from_slice(&(fps as u16).to_le_bytes());
+                cfg.extend_from_slice(&((bitrate / 1000) as u32).to_le_bytes());
+                cfg.extend_from_slice(&u16::try_from(p.len())?.to_le_bytes());
+                cfg.extend_from_slice(&(name.len() as u16).to_le_bytes());
+                cfg.extend_from_slice(&p);
+                cfg.extend_from_slice(name);
                 transport(state, send(s, DD_MSG_VIDEO_CONFIG, 0, &cfg))?;
                 has_video_config = true;
             } else {
@@ -1098,5 +1142,18 @@ mod tests {
             assert_eq!(state.no_retry.load(Ordering::Acquire), explicit);
             assert!(!state.live.load(Ordering::Acquire));
         }
+    }
+
+    #[test]
+    fn input_done_wait_is_bounded_and_wakes_immediately() {
+        let stuck = InputDone::new();
+        assert!(!stuck.wait_timeout(Duration::from_millis(20)));
+        let ready = Arc::new(InputDone::new());
+        let notifier = ready.clone();
+        let handle = thread::spawn(move || {
+            notifier.mark_finished();
+        });
+        assert!(ready.wait_timeout(Duration::from_secs(1)));
+        handle.join().unwrap();
     }
 }
