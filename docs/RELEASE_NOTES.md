@@ -1,35 +1,55 @@
 ## DeckDisplay 3.0.7
 
+- **Патч `windows-capture 2.0.1` (`host/native/vendor/windows-capture`):**
+  - Пул кадров WGC расширен с `1` до `2` буферов (`Create` и `Recreate`) для перекрытия захвата и readback на 60 Гц.
+  - D3D11-устройство создаётся на DXGI-адаптере целевого `HMONITOR` (с безопасным fallback на адаптер по умолчанию).
+  - Ошибки `TryGetNextFrame` / `ContentSize` / `Recreate` больше не завершают `FrameArrived` молча: ошибка логируется, сохраняется и корректно останавливает сессию через `WM_QUIT`.
+  - Порядок завершения приведён к требованиям Microsoft WGC: `stop_capture()` (снятие обработчиков, закрытие `session` и `frame_pool`) выполняется **до** `ShutdownQueueAsync()`.
 - **Оптимизация захвата и кодирования (`deckdisplay-video.exe`):**
-  - Переиспользуется выходной NV12-буфер (убраны аллокации `~90 МБ/с` на `1280x800@60`).
-  - В `mf.rs` добавлено восстановление после `MF_E_NOTACCEPTING` (`drain_output` + повтор `ProcessInput`), RAII-обёртка `BufferLock` для гарантированного `Unlock()` при ошибках/панике и запись 9-байтового заголовка одним `write_all`.
-  - Перед `CopyResource` проверяются размеры и формат `raw_tex.GetDesc()` против staging-текстуры; последовательные ошибки конвертации ограничены (30) вместо бесконечного цикла.
-- **Устранение блокировок UI и зависаний ввода/завершения:**
-  - `park_if_orphaned()` и `on_display_change()` (с debounce `200 мс`) вынесены с UI-потока SDL в фон с защитой `InFlightGuard` (потоки не накапливаются), а запуск «Расширить» автоматически откладывается через `deferred_connect`, пока фоновый `park_if_orphaned` удерживает `Local\DeckDisplay.MttVDD.Lease`.
-  - В `input.rs` добавлено отслеживание `win::display_generation()` для обновления геометрии монитора и сброса активных касаний при переносе/ресайзе, ограничено суммарное ожидание `ERROR_NOT_READY` на пакет (с ~768 мс до ~16 мс), а зависшие касания при молчании TCP сбрасываются через `2 с` вместо `8 с`.
-  - В `stream.rs` `InputReader::drop()` ограничен `500 мс` через `Condvar` вместо бесконечного `worker.join()`; заголовок `DD_MSG_PING` переведён со stack-массивом `[0u8; 24]` без аллокации в куче.
+  - Переиспользование выходного NV12-буфера (убрано `~90 МБ/с` аллокаций на `1280x800@60`).
+  - В `mf.rs`: восстановление после `MF_E_NOTACCEPTING`, RAII-обёртка `BufferLock` для гарантированного `Unlock()`, запись 9-байтового заголовка одним `write_all`.
+  - Проверка `raw_tex.GetDesc()` перед `CopyResource` и лимит 30 последовательных ошибок конвертации.
+- **Устранение блокировок UI, ввода и завершения:**
+  - `park_if_orphaned()` и `on_display_change()` (debounce `200 мс`) вынесены с UI-потока SDL в фон под единым `InFlightGuard`; запуск «Расширить» ждёт через `deferred_connect`, пока фоновая парковка удерживает `Local\DeckDisplay.MttVDD.Lease`.
+  - Исправлен флаг автозапуска **`--minimized`**: окно создаётся скрытым сразу в трее (с гарантированным показом, если трей недоступен).
+  - В `stream.rs`: переиспользование буферов `packet_into` (0 Б/кадр аллокаций в steady-state с обнулением байт заголовка), ограниченный `InputReader::drop()` (`500 мс` через `Condvar`), stack-буфер `[0u8; 24]` для `DD_MSG_PING`.
+  - В `input.rs`: отслеживание `win::display_generation()` для сброса касаний при переносе/ресайзе экрана, лимит `ERROR_NOT_READY` на пакет (`~768 мс → ~16 мс`), сброс залипших касаний при тишине TCP через `2 с` вместо `8 с`.
+  - В диагностику `F8` добавлены `tray_hidden`, `tray_available`, `orphan_park_pending` (без адресов и секретов).
+- **Steam Deck клиент (`deckdisplay-client.rs`, `protocol.rs`, `ui.rs`):**
+  - Переиспользование `keyframe_buf` и `extra` SPS/PPS-буфера, сброс `rtt`/`decode` при переподключении, кеширование подписей экрана ожидания.
+  - Освобождение удержанных касаний/кнопок при `WindowEvent::Hidden` (скрытие окна / оверлей Steam / Gamescope).
+  - Устойчивость UDP discovery к временным ошибкам `Interrupted` / `ConnectionReset` (раньше цикл завершался навсегда).
+  - Пропуск формирования `DD_MSG_STATS` в простое и предвыделение буфера шрифта в `Font::new`.
 - **VDD и диагностика:**
-  - `selected_with_identity()` убирает повторные `DisplayConfigGetDeviceInfo` и обращения к реестру `HKLM` при активации, проверке готовности и парковке.
-  - `park_if_orphaned("startup")` теперь ставит `ORPHAN_PARK_PENDING` и логирует, если lease занят завершающимся старым worker; ошибки `activate()` логируются в `worker()`.
-  - Сообщения о пересечении раскладки теперь включают точные координаты `(x,y,wxh)` (без секретов).
-- **Почему виртуальный дисплей виден в Диспетчере устройств при отключении:** в подписанном `MttVDD 26.12.3.103` нет команды per-output `ATTACH`/`DETACH` (только `RELOAD_DRIVER` и запрещённый `SETDISPLAYCOUNT`), поэтому DeckDisplay безопасно паркует путь через CCD (`active=false`, без `HMONITOR`), не прибегая к `SETDISPLAYCOUNT`, UAC-переключениям PnP или сторонним драйверам.
-- **Windows 10 (2004 и новее) или Windows 11, x64:** запустите `DeckDisplay-Setup-x64.exe` или распакуйте `DeckDisplay-Windows-x64.zip`.
-- **Steam Deck:** в режиме рабочего стола распакуйте `DeckDisplay-SteamDeck.tar.gz` и один раз запустите `./install.sh` из нового архива.
+  - `selected_with_identity()`, повтор `park_if_orphaned("startup")` при занятом lease, логирование ошибок `activate()` в `worker()`, точные `(x,y,wxh)` координаты в ошибках пересечения, точная рациональная проверка частоты кадров (`u64`) и read-only `vdd::diag_info()`.
+- **Ограничение `MttVDD 26.12.3.103`:** в подписанном драйвере нет команды per-output `ATTACH`/`DETACH` (только `RELOAD_DRIVER` и запрещённый `SETDISPLAYCOUNT`), поэтому DeckDisplay безопасно паркует путь через CCD (`active=false`, без `HMONITOR`).
+- **Windows 10 (2004+) / Windows 11, x64:** `DeckDisplay-Setup-x64.exe` или `DeckDisplay-Windows-x64.zip`.
+- **Steam Deck:** распакуйте `DeckDisplay-SteamDeck.tar.gz` в режиме рабочего стола и запустите `./install.sh`.
 
 ### English
 
+- **Vendored `windows-capture 2.0.1` fixes (`host/native/vendor/windows-capture`):**
+  - Double-buffered WGC frame pool (`numberOfBuffers` `1 → 2` in `Create`/`Recreate`) for 60 Hz capture/readback overlap.
+  - Selects the DXGI adapter matching the target `HMONITOR` (with clean fallback to the default adapter).
+  - Propagates `TryGetNextFrame` / `ContentSize` / `Recreate` errors instead of silently exiting `FrameArrived` and freezing at 0 frames.
+  - Reorders teardown to Microsoft WGC guidance: `stop_capture()` (unregister handlers, close `session` and `frame_pool`) **before** `ShutdownQueueAsync()`.
 - **Capture & encoder optimization (`deckdisplay-video.exe`):**
-  - Reuses the NV12 output buffer, eliminating ~90 MB/s of per-frame allocation churn at `1280x800@60`.
-  - `mf.rs` recovers from `MF_E_NOTACCEPTING` (`drain_output` + single retry), wraps `IMFMediaBuffer` locks in an RAII `BufferLock` guard, and writes the 9-byte packet header in one `write_all`.
-  - Validates `raw_tex.GetDesc()` dimensions and format before `CopyResource`, and bounds consecutive `convert()` failures (30) instead of looping forever.
-- **UI/input/shutdown stall fixes:**
-  - Moves `park_if_orphaned()` and `200 ms`-debounced `on_display_change()` off the SDL UI thread under a single `InFlightGuard`, and defers Extend launch via `deferred_connect` while background parking holds `Local\DeckDisplay.MttVDD.Lease`.
-  - Tracks `win::display_generation()` in `input.rs` to refresh monitor bounds and cancel active touch contacts on mid-session move/resize, caps per-batch `ERROR_NOT_READY` sleeps from ~768 ms to ~16 ms, and cancels held contacts after 2 s of TCP silence instead of 8 s.
-  - Bounds `InputReader::drop()` to 500 ms via `Condvar` instead of unbounded `worker.join()`, and sends `DD_MSG_PING` from a stack `[0u8; 24]` buffer.
+  - Reuses the NV12 output buffer (~90 MB/s allocation churn removed at `1280x800@60`).
+  - `mf.rs`: recovers from `MF_E_NOTACCEPTING`, adds RAII `BufferLock` guard, and writes the 9-byte packet header in one `write_all`.
+  - Validates `raw_tex.GetDesc()` before `CopyResource` and caps consecutive `convert()` errors at 30.
+- **UI, input & shutdown stall fixes:**
+  - Moves `park_if_orphaned()` and `200 ms`-debounced `on_display_change()` off the SDL UI thread under `InFlightGuard`; defers Extend launch via `deferred_connect` while background parking holds `Local\DeckDisplay.MttVDD.Lease`.
+  - Fixes **`--minimized`** startup: starts hidden in the tray with guaranteed visible fallback when no tray is available.
+  - `stream.rs`: recycles packet buffers via `packet_into`, bounds `InputReader::drop()` to 500 ms (`Condvar`), and uses a stack `[0u8; 24]` buffer for `DD_MSG_PING`.
+  - `input.rs`: tracks `win::display_generation()` to refresh bounds and cancel active touches on move/resize, caps per-batch `ERROR_NOT_READY` sleeps (~768 ms → ~16 ms), and cancels held contacts after 2 s of TCP silence instead of 8 s.
+  - Extends `F8` diagnostics with `tray_hidden`, `tray_available`, and `orphan_park_pending` (no addresses or secrets).
+- **Steam Deck client (`deckdisplay-client.rs`, `protocol.rs`, `ui.rs`):**
+  - Reuses `keyframe_buf` and SPS/PPS `extra` buffers, resets `rtt`/`decode` on reconnect, and caches idle labels.
+  - Releases held inputs on `WindowEvent::Hidden` (Steam overlay / Gamescope hide).
+  - Keeps UDP discovery running across transient `Interrupted` / `ConnectionReset` errors.
+  - Skips idle `DD_MSG_STATS` formatting and preallocates the font atlas in `Font::new`.
 - **VDD & diagnostics:**
-  - `selected_with_identity()` eliminates redundant `DisplayConfigGetDeviceInfo` and `HKLM` registry opens during activation, readiness checks, and detach.
-  - `park_if_orphaned("startup")` sets `ORPHAN_PARK_PENDING` and logs when an exiting worker briefly holds the lease; `worker()` logs `activate()` failures.
-  - Overlap errors now include candidate and colliding `(x,y,wxh)` rectangles (no secrets).
-- **Why the virtual display node stays present when disconnected:** signed `MttVDD 26.12.3.103` exposes no per-output `ATTACH`/`DETACH` command (only `RELOAD_DRIVER` and forbidden `SETDISPLAYCOUNT`), so DeckDisplay safely parks the output in CCD (`active=false`, no `HMONITOR`) without `SETDISPLAYCOUNT`, elevated PnP cycling, or third-party drivers.
-- On **Windows 10 (2004 or later) or Windows 11, x64**, run `DeckDisplay-Setup-x64.exe` or extract `DeckDisplay-Windows-x64.zip`.
-- On **Steam Deck**, extract `DeckDisplay-SteamDeck.tar.gz` in Desktop Mode and run `./install.sh` from the new archive once.
+  - Adds `selected_with_identity()`, startup lease-held retry, `activate()` error logging in `worker()`, overlap `(x,y,wxh)` diagnostics, exact `u64` rational refresh bounds, and read-only `vdd::diag_info()`.
+- **Note on `MttVDD 26.12.3.103`:** the signed driver exposes no per-output `ATTACH`/`DETACH` command (only `RELOAD_DRIVER` and forbidden `SETDISPLAYCOUNT`), so DeckDisplay safely parks the output in CCD (`active=false`, no `HMONITOR`).
+- **Windows 10 (2004+) / Windows 11, x64:** run `DeckDisplay-Setup-x64.exe` or extract `DeckDisplay-Windows-x64.zip`.
+- **Steam Deck:** extract `DeckDisplay-SteamDeck.tar.gz` in Desktop Mode and run `./install.sh`.
