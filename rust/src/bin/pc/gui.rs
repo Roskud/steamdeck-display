@@ -741,6 +741,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 }
                 tray::TrayEvent::Suspend => {
                     searching = false;
+                    intent.stop();
                     connect = None;
                     if let Some(s) = &active {
                         s.allow_resume.store(false, Ordering::Release);
@@ -807,8 +808,14 @@ pub fn run(mut cfg: Value) -> Result<()> {
             let opt = cfg.clone();
             let tx = tx.clone();
             thread::spawn(move || {
+                struct FinishGuard(Arc<AtomicBool>);
+                impl Drop for FinishGuard {
+                    fn drop(&mut self) {
+                        self.0.store(true, Ordering::Release);
+                    }
+                }
+                let _finish_guard = FinishGuard(finished);
                 let res = stream::start(addr, opt, state);
-                finished.store(true, Ordering::Release);
                 let _ = tx.send(Msg::End(res));
             });
             dirty = true;

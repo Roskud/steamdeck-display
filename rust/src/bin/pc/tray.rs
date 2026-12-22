@@ -265,12 +265,33 @@ mod native {
     const WM_TRAY_ICON: u32 = WM_APP + 42;
     const TRAY_ICON_ID: u32 = 1;
     const ENDSESSION_WAIT_MS: u64 = 3500;
-    const SUSPEND_WAIT_MS: u64 = 2500;
+    const SUSPEND_WAIT_MS: u64 = 1800;
     const WM_POWERBROADCAST_MSG: u32 = 0x0218;
     const PBT_APMSUSPEND_CODE: usize = 0x0004;
     const PBT_APMRESUMESUSPEND_CODE: usize = 0x0007;
     const PBT_APMRESUMEAUTOMATIC_CODE: usize = 0x0012;
     const SHOW_WINDOW_MSG_NAME: &str = "DeckDisplay.ShowWindow";
+
+    /// Wait up to `budget_ms` for `finished` while allowing pending inter-thread
+    /// `SendMessage` calls to complete so WndProc does not deadlock teardown/sleep.
+    fn wait_for_finish_pumping(finished: &AtomicBool, budget_ms: u64) {
+        let deadline = Instant::now() + Duration::from_millis(budget_ms);
+        let mut msg = MSG::default();
+        while !finished.load(Ordering::Acquire) && Instant::now() < deadline {
+            unsafe {
+                // PM_NOREMOVE | PM_QS_SENDMESSAGE services incoming cross-thread SendMessage
+                // callbacks without re-entering queued UI events like WM_CLOSE/WM_ENDSESSION.
+                PeekMessageW(
+                    &mut msg,
+                    null_mut(),
+                    0,
+                    0,
+                    PM_NOREMOVE | (QS_SENDMESSAGE << 16),
+                );
+            }
+            sleep_ms(15);
+        }
+    }
 
     struct HookState {
         hwnd: HWND,
@@ -490,10 +511,7 @@ mod native {
                 };
                 if let Some((signals, finished)) = active {
                     signals.done.store(true, Ordering::Release);
-                    let deadline = Instant::now() + Duration::from_millis(ENDSESSION_WAIT_MS);
-                    while !finished.load(Ordering::Acquire) && Instant::now() < deadline {
-                        sleep_ms(20);
-                    }
+                    wait_for_finish_pumping(&finished, ENDSESSION_WAIT_MS);
                 }
                 if let Some(nid) = icon_nid {
                     unsafe {
@@ -518,10 +536,7 @@ mod native {
                 if let Some((signals, finished)) = active {
                     signals.allow_resume.store(false, Ordering::Release);
                     signals.done.store(true, Ordering::Release);
-                    let deadline = Instant::now() + Duration::from_millis(SUSPEND_WAIT_MS);
-                    while !finished.load(Ordering::Acquire) && Instant::now() < deadline {
-                        sleep_ms(20);
-                    }
+                    wait_for_finish_pumping(&finished, SUSPEND_WAIT_MS);
                 }
                 return 1;
             }
