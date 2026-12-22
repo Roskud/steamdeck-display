@@ -47,6 +47,10 @@ fn mode_required(cfg: &Value, has_driver: bool) -> bool {
         }
 }
 
+fn manual_address_complete(input: &str) -> bool {
+    input.is_empty() || address(input).is_some()
+}
+
 fn discover(settings: &Value) -> Result<Option<SocketAddr>> {
     let sock = UdpSocket::bind("0.0.0.0:0")?;
     sock.set_broadcast(true)?;
@@ -525,7 +529,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 _ => {}
             }
         }
-        if commit && (ip.is_empty() || address(&ip).is_some()) {
+        if commit && manual_address_complete(&ip) {
             editing = false;
             cfg["manual_address"] = ip.clone().into();
             device = None;
@@ -588,7 +592,12 @@ pub fn run(mut cfg: Value) -> Result<()> {
                     1000000
                 }
         {
-            sleep_ms(18);
+            // Keep active transitions responsive without waking an idle window 55 times/s.
+            sleep_ms(if active.is_some() || searching || busy {
+                12
+            } else {
+                50
+            });
             continue;
         }
         dirty = false;
@@ -804,14 +813,22 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 &mut c,
                 &mut f,
                 edit,
-                if editing && ip.is_empty() {
+                if editing && !manual_address_complete(&ip) {
+                    tr("Invalid IP or IP:port", "Неверный IP или IP:порт")
+                } else if editing && ip.is_empty() {
                     "|"
                 } else if ip.is_empty() {
                     tr("Enter IP address", "Ввести IP вручную")
                 } else {
                     &ip
                 },
-                if editing { BLUE } else { PANEL },
+                if editing && !manual_address_complete(&ip) {
+                    WARN
+                } else if editing {
+                    BLUE
+                } else {
+                    PANEL
+                },
             );
             button(
                 &mut c,
@@ -869,6 +886,22 @@ pub fn run(mut cfg: Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn manual_address_validation_accepts_socket_addresses_and_rejects_partial_input() {
+        for valid in [
+            "",
+            "192.168.1.8",
+            "192.168.1.8:32100",
+            "[::1]",
+            "[::1]:32100",
+        ] {
+            assert!(manual_address_complete(valid), "rejected {valid}");
+        }
+        for invalid in ["192.168.", "deck.local", ":32100", "999.1.1.1", "::1"] {
+            assert!(!manual_address_complete(invalid), "accepted {invalid}");
+        }
+    }
 
     #[test]
     fn missing_mode_or_driver_never_silently_selects_mirror() {
