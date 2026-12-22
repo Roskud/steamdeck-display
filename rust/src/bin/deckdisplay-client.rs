@@ -174,9 +174,12 @@ fn session(mut stream: TcpStream, shared: &Shared, info: &str) -> io::Result<()>
         a.serial += 1;
         a.host = host.clone();
         a.transport = link;
+        a.rtt = 0;
+        a.decode = 0;
         a.wake.notify();
     }
     let mut extra = vec![];
+    let mut keyframe_buf = vec![];
     let mut decoder = None;
     let mut first = true;
     let mut packet = Vec::new();
@@ -188,7 +191,8 @@ fn session(mut stream: TcpStream, shared: &Shared, info: &str) -> io::Result<()>
                 if 16 + n + le16(&bytes[14..]) as usize != bytes.len() {
                     return Err(io::Error::other("invalid config"));
                 }
-                extra = bytes[16..16 + n].to_vec();
+                extra.clear();
+                extra.extend_from_slice(&bytes[16..16 + n]);
                 decoder = Some(Decoder::new().map_err(io::Error::other)?);
                 let mut a = shared.lock().unwrap();
                 a.input_ready = a.tx.is_some();
@@ -196,13 +200,12 @@ fn session(mut stream: TcpStream, shared: &Shared, info: &str) -> io::Result<()>
             DD_MSG_VIDEO_FRAME if bytes.len() > DD_VIDEO_FRAME_FIXED => {
                 let Some(d) = decoder.as_mut() else { continue };
                 let start = us();
-                let joined;
-                let pkt = if flags & 1 != 0 && !extra.is_empty() {
-                    joined = [extra.as_slice(), &bytes[16..]].concat();
-                    &joined[..]
-                } else {
-                    &bytes[16..]
-                };
+                let pkt = join_keyframe_packet(
+                    &mut keyframe_buf,
+                    &extra,
+                    &bytes[DD_VIDEO_FRAME_FIXED..],
+                    flags & DD_FLAG_KEYFRAME != 0,
+                );
                 let frame = d.decode(pkt).ok().flatten().and_then(|v| {
                     let (w, h) = v.dimensions();
                     if w > 4096 || h > 4096 || w * h == 0 {
@@ -251,6 +254,36 @@ fn session(mut stream: TcpStream, shared: &Shared, info: &str) -> io::Result<()>
         }
     }
 }
+fn join_keyframe_packet<'a>(
+    buf: &'a mut Vec<u8>,
+    extra: &[u8],
+    payload: &'a [u8],
+    is_keyframe: bool,
+) -> &'a [u8] {
+    if is_keyframe && !extra.is_empty() {
+        buf.clear();
+        buf.reserve(extra.len() + payload.len());
+        buf.extend_from_slice(extra);
+        buf.extend_from_slice(payload);
+        buf.as_slice()
+    } else {
+        payload
+    }
+}
+
+fn is_interrupt_window_event(ev: sdl2::event::WindowEvent) -> bool {
+    matches!(
+        ev,
+        sdl2::event::WindowEvent::FocusLost
+            | sdl2::event::WindowEvent::Minimized
+            | sdl2::event::WindowEvent::Hidden
+    )
+}
+
+fn format_discovery_reply(info: &str, port: u16, state: &str) -> String {
+    format!("{DD_DISCOVERY_REPLY}\n{info}port={port}\nstate={state}\n")
+}
+
 fn reject_busy(mut stream: TcpStream) {
     use io::Read;
     use std::time::Instant;
@@ -329,20 +362,31 @@ fn listen(a: Shared, refresh: i32) -> io::Result<()> {
     if !flag("--no-discovery") {
         let sock = UdpSocket::bind(("0.0.0.0", port))?;
         let busy = busy.clone();
-        let info = info.clone();
+        let reply_idle = format_discovery_reply(&info, port, "idle").into_bytes();
+        let reply_busy = format_discovery_reply(&info, port, "busy").into_bytes();
         thread::spawn(move || {
             let mut buf = [0; 512];
-            while let Ok((n, peer)) = sock.recv_from(&mut buf) {
-                if buf[..n].starts_with(DD_DISCOVERY_PROBE.as_bytes()) {
-                    let state = if busy.load(Ordering::Acquire) {
-                        "busy"
-                    } else {
-                        "idle"
-                    };
-                    let _ = sock.send_to(
-                        format!("DECKDISPLAY!1\n{info}port={port}\nstate={state}\n").as_bytes(),
-                        peer,
-                    );
+            loop {
+                match sock.recv_from(&mut buf) {
+                    Ok((n, peer)) => {
+                        if buf[..n].starts_with(DD_DISCOVERY_PROBE.as_bytes()) {
+                            let reply = if busy.load(Ordering::Acquire) {
+                                &reply_busy
+                            } else {
+                                &reply_idle
+                            };
+                            let _ = sock.send_to(reply, peer);
+                        }
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::Interrupted | io::ErrorKind::ConnectionReset
+                        ) =>
+                    {
+                        continue;
+                    }
+                    Err(_) => break,
                 }
             }
         });
@@ -499,6 +543,11 @@ fn main() -> Result<(), String> {
     let mut baseline = (0, 0);
     let mut report = String::new();
     let mut cable = usb(ru);
+    let mut usb_label = format!("USB   {cable}");
+    let footer_label = format!(
+        "{}     /     v{VERSION}",
+        tr("Three fingers for menu", "Три пальца для меню")
+    );
     let mut dirty = true;
     let mut active = false;
     let mut last_ui = 0;
@@ -520,11 +569,7 @@ fn main() -> Result<(), String> {
             dirty |= menu;
             match event {
                 Event::Quit { .. } => break 'app,
-                Event::Window {
-                    win_event:
-                        sdl2::event::WindowEvent::FocusLost | sdl2::event::WindowEvent::Minimized,
-                    ..
-                } => {
+                Event::Window { win_event, .. } if is_interrupt_window_event(win_event) => {
                     a.lock().unwrap().interrupt(&mut fingers);
                     dirty = true;
                 }
@@ -690,25 +735,34 @@ fn main() -> Result<(), String> {
                 s.write(DD_MSG_REQUEST_IDR, &[])
             }
             if now - last >= 1000000 {
-                let fps = (rendered - baseline.0) * 1_000_000 / (now - last);
-                let rate = (s.bytes - baseline.1) as f64 * 8. / (now - last) as f64;
-                let decode = s.decode as f64 / 1000.;
-                let rtt = s.rtt as f64 / 1000.;
-                report = format!(
-                    "{}x{}   {fps} FPS   {} TCP   {rate:.1} Mbps   RTT {rtt:.1} ms   CPU {decode:.1} ms",
-                    size.0, size.1, s.transport
-                );
-                let line = format!(
-                    "fps={fps}\nmbit={rate:.1}\ndecode_ms={decode:.2}\ndropped={}\ndecoder=CPU\nqueue=0\n",
-                    s.drop
-                );
-                s.write(DD_MSG_STATS, line.as_bytes());
+                let elapsed = now - last;
+                if active {
+                    let fps = (rendered - baseline.0) * 1_000_000 / elapsed;
+                    let rate = (s.bytes - baseline.1) as f64 * 8. / elapsed as f64;
+                    let decode = s.decode as f64 / 1000.;
+                    let rtt = s.rtt as f64 / 1000.;
+                    report = format!(
+                        "{}x{}   {fps} FPS   {} TCP   {rate:.1} Mbps   RTT {rtt:.1} ms   CPU {decode:.1} ms",
+                        size.0, size.1, s.transport
+                    );
+                    if s.input_ready {
+                        let line = format!(
+                            "fps={fps}\nmbit={rate:.1}\ndecode_ms={decode:.2}\ndropped={}\ndecoder=CPU\nqueue=0\n",
+                            s.drop
+                        );
+                        s.write(DD_MSG_STATS, line.as_bytes());
+                    }
+                    dirty |= stats;
+                } else {
+                    let next_cable = usb(ru);
+                    if next_cable != cable {
+                        cable = next_cable;
+                        usb_label = format!("USB   {cable}");
+                        dirty = true;
+                    }
+                }
                 baseline = (rendered, s.bytes);
                 last = now;
-                dirty |= stats;
-                if !active {
-                    cable = usb(ru)
-                }
             }
             s.take_picture()
         };
@@ -815,19 +869,8 @@ fn main() -> Result<(), String> {
                 MUTED,
                 true,
             );
-            font.draw(&mut c, &format!("USB   {cable}"), 640, 530, 22, CYAN, true);
-            font.draw(
-                &mut c,
-                &format!(
-                    "{}     /     v{VERSION}",
-                    tr("Three fingers for menu", "Три пальца для меню")
-                ),
-                640,
-                602,
-                20,
-                MUTED,
-                true,
-            );
+            font.draw(&mut c, &usb_label, 640, 530, 22, CYAN, true);
+            font.draw(&mut c, &footer_label, 640, 602, 20, MUTED, true);
         }
         if menu {
             c.set_blend_mode(sdl2::render::BlendMode::Blend);
@@ -1009,7 +1052,11 @@ fn finger_event(kind: u8, touch_id: i64, finger_id: i64, x: f32, y: f32) -> Even
 // Still surface the absence of new frames even with statistics disabled.
 fn frame_overlay(quiet: bool, stats: bool, ru: bool, report: &str) -> Option<&str> {
     if quiet {
-        Some(if ru { "Нет новых кадров" } else { "No new frames" })
+        Some(if ru {
+            "Нет новых кадров"
+        } else {
+            "No new frames"
+        })
     } else {
         stats.then_some(report)
     }
@@ -1021,15 +1068,57 @@ mod overlay_tests {
 
     #[test]
     fn quiet_capture_is_visible_without_optional_statistics() {
-        assert_eq!(frame_overlay(true, false, true, ""), Some("Нет новых кадров"));
+        assert_eq!(
+            frame_overlay(true, false, true, ""),
+            Some("Нет новых кадров")
+        );
         assert_eq!(frame_overlay(true, false, false, ""), Some("No new frames"));
-        assert_eq!(frame_overlay(true, true, false, "60 FPS"), Some("No new frames"));
+        assert_eq!(
+            frame_overlay(true, true, false, "60 FPS"),
+            Some("No new frames")
+        );
     }
 
     #[test]
     fn new_frames_restore_the_users_statistics_preference() {
         assert_eq!(frame_overlay(false, false, false, "60 FPS"), None);
         assert_eq!(frame_overlay(false, true, false, "60 FPS"), Some("60 FPS"));
+    }
+
+    #[test]
+    fn keyframe_packet_reuses_buffer_without_growing_again() {
+        let mut buf = Vec::new();
+        let extra = [0u8, 0, 0, 1, 0x67, 0x42];
+        let payload = [0u8, 0, 0, 1, 0x65, 0x88];
+        let non_key = join_keyframe_packet(&mut buf, &extra, &payload, false);
+        assert_eq!(non_key, &payload);
+        assert_eq!(buf.capacity(), 0);
+
+        let key1 = join_keyframe_packet(&mut buf, &extra, &payload, true);
+        assert_eq!(key1, &[0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x65, 0x88]);
+        let cap_after_first = buf.capacity();
+
+        let key2 = join_keyframe_packet(&mut buf, &extra, &payload, true);
+        assert_eq!(key2, &[0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x65, 0x88]);
+        assert_eq!(buf.capacity(), cap_after_first);
+    }
+
+    #[test]
+    fn window_hidden_also_interrupts_held_inputs() {
+        assert!(is_interrupt_window_event(
+            sdl2::event::WindowEvent::FocusLost
+        ));
+        assert!(is_interrupt_window_event(
+            sdl2::event::WindowEvent::Minimized
+        ));
+        assert!(is_interrupt_window_event(sdl2::event::WindowEvent::Hidden));
+        assert!(!is_interrupt_window_event(sdl2::event::WindowEvent::Shown));
+    }
+
+    #[test]
+    fn discovery_reply_preserves_wire_format() {
+        let reply = format_discovery_reply("name=Deck\n", 47800, "idle");
+        assert_eq!(reply, "DECKDISPLAY!1\nname=Deck\nport=47800\nstate=idle\n");
     }
 }
 

@@ -67,7 +67,7 @@ impl<'a> Font<'a> {
         let mut tex = tc
             .create_texture_static(PixelFormatEnum::RGBA32, 1024, 480)
             .unwrap();
-        let mut px = vec![];
+        let mut px = Vec::with_capacity(1024 * 480 * 4);
         for p in FONT[GLYPHS * 14 * 4..].chunks_exact(2) {
             for _ in 0..p[0] {
                 px.extend([255, 255, 255, p[1]])
@@ -125,6 +125,29 @@ impl<'a> Font<'a> {
                 let _ = c.copy(&self.tex, from, dest);
             }
             pen += adv(g);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rgb_unpacks_hex_color_channels() {
+        assert_eq!(rgb(0x2463dd), Color::RGB(0x24, 0x63, 0xdd));
+        assert_eq!(rgb(0x000000), Color::RGB(0, 0, 0));
+        assert_eq!(rgb(0xffffff), Color::RGB(255, 255, 255));
+    }
+
+    #[test]
+    fn glyph_finds_ascii_and_falls_back_for_unknown_chars() {
+        for face in 0..3 {
+            let g_a = glyph(face, 'A');
+            assert_eq!(crate::le32(g_a), 'A' as u32);
+            let fallback = glyph(face, '\u{1f600}');
+            let first = &FONT[face * GLYPHS * 14..][..14];
+            assert_eq!(fallback, first);
         }
     }
 }
