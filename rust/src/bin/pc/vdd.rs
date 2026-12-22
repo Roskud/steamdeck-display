@@ -396,7 +396,7 @@ pub(crate) fn network_recovery() -> Result<()> {
             return Err("missing host HELLO".into());
         }
         let hello = format!(
-            "proto=1\nrole=client\nname=LabDeck\nversion=3.0.1\nmodel=Steam Deck\nwidth=1280\nheight=800\nrefresh=60\nlink=lab\ninstance={instance}\n"
+            "proto=1\nrole=client\nname=LabDeck\nversion={VERSION}\nmodel=Steam Deck\nwidth=1280\nheight=800\nrefresh=60\nlink=lab\ninstance={instance}\n"
         );
         send(socket, DD_MSG_HELLO, 0, hello.as_bytes())?;
         Ok(())

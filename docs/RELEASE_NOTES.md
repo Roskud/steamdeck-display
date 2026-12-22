@@ -1,5 +1,7 @@
-## DeckDisplay 3.0.1
+## DeckDisplay 3.0.2
 
+- Окно Windows теперь можно изменять по размеру: интерфейс масштабируется целиком на High-DPI дисплеях, а координаты нажатий корректно преобразуются в логическую раскладку. Добавлена проверка реального увеличения окна в packaged smoke-тесте.
+- При вводе неверного IP или `IP:порт` поле сразу показывает понятную ошибку вместо молчаливого отказа сохранить адрес. В режиме ожидания уменьшено число пробуждений интерфейса и его фоновая нагрузка.
 - Windows и Steam Deck используют Rust. Захват работает через Windows Graphics Capture, кодирование — через Media Foundation H.264, декодирование на Deck — через OpenH264. FFmpeg во время работы не требуется.
 - Для отдельного рабочего стола используется подписанный MttVDD 26.12.3 и только явно выделенный отключённый монитор. DeckDisplay не переключает глобально весь рабочий стол в Extend и не использует опасный `SETDISPLAYCOUNT`. Установка не добавляет доверенные сертификаты, не отключает Secure Boot и не включает тестовый режим Windows; Windows может один раз запросить подтверждение издателя SignPath Foundation.
 - Автоматического перехода на Parsec нет. Резервный режим доступен только после отдельной явной настройки.
@@ -11,6 +13,8 @@
 
 ### English
 
+- The Windows window is now resizable with consistent High-DPI scaling and logical mouse-coordinate conversion. The packaged smoke test verifies a real window resize.
+- Invalid IP and `IP:port` input now shows a clear error instead of silently refusing to save. Idle GUI wakeups and background work are reduced.
 - Windows and Steam Deck use Rust. Windows Graphics Capture feeds Media Foundation H.264, and the Deck decodes with OpenH264. FFmpeg is not required at runtime.
 - A separate desktop uses signed MttVDD 26.12.3 and only an explicitly selected, disabled monitor. DeckDisplay does not globally switch the desktop to Extend and never uses the unsafe `SETDISPLAYCOUNT`. Installation does not add trusted certificates, disable Secure Boot, or enable Windows test mode. Windows may ask once to approve the SignPath Foundation publisher.
 - There is no automatic Parsec fallback. The backup backend requires separate explicit configuration.
