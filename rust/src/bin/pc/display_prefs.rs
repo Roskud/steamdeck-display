@@ -227,8 +227,9 @@ pub(super) fn validate_layout(layout: &SavedVirtualLayout) -> Result<()> {
     if layout.refresh_den == 0 || layout.refresh_num == 0 {
         return Err("invalid virtual display refresh rate".into());
     }
-    let hz = layout.refresh_num / layout.refresh_den;
-    if !(MIN_REFRESH_HZ..=MAX_REFRESH_HZ).contains(&hz) {
+    let num = u64::from(layout.refresh_num);
+    let den = u64::from(layout.refresh_den);
+    if num < u64::from(MIN_REFRESH_HZ) * den || num > u64::from(MAX_REFRESH_HZ) * den {
         return Err("virtual display refresh rate out of range".into());
     }
     for coord in [layout.abs_x, layout.abs_y, layout.offset_x, layout.offset_y] {
@@ -1278,5 +1279,70 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validates_fractional_refresh_negative_anchor_and_mismatched_owner() {
+        // Exact fractional refresh 59.94 Hz passes; 240.9 Hz is rejected.
+        let mut frac = sample_layout(
+            RectI32 {
+                x: -1280,
+                y: 0,
+                w: 1280,
+                h: 800,
+            },
+            0,
+        );
+        frac.refresh_num = 59940;
+        frac.refresh_den = 1000;
+        assert!(validate_layout(&frac).is_ok());
+
+        let mut too_fast = frac.clone();
+        too_fast.refresh_num = 240900;
+        assert!(validate_layout(&too_fast).is_err());
+
+        // Negative-origin multi-monitor anchor (secondary monitor left of primary)
+        let left_anchor = RectI32 {
+            x: -1920,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
+        let above_left = SavedVirtualLayout::from_observed(
+            SAMPLE_ID.into(),
+            Some(SAMPLE_OWNER.into()),
+            RectI32 {
+                x: -1600,
+                y: -800,
+                w: 1280,
+                h: 800,
+            },
+            0,
+            60,
+            1,
+            Some(left_anchor),
+        )
+        .unwrap();
+        assert_eq!(above_left.placement, RelativePlacement::Above);
+        let pos =
+            compute_restore_position(&above_left, left_anchor, &[PRIMARY, left_anchor]).unwrap();
+        assert_eq!(pos, (-1600, -800));
+
+        // Unchanged owner matches regardless of case/slashes; mismatched owner falls back safely.
+        assert!(identity_matches(
+            &above_left,
+            SAMPLE_ID,
+            Some("root/display/0001")
+        ));
+        let mismatched = resolve_restore_plan(
+            Some(&above_left),
+            SAMPLE_ID,
+            Some(r"ROOT\DISPLAY\0002"),
+            PRIMARY,
+            &[PRIMARY],
+        )
+        .unwrap();
+        assert!(mismatched.used_fallback);
+        assert_eq!(mismatched.position, (2560, 0));
     }
 }

@@ -286,19 +286,15 @@ struct Activation {
     initial_default: Option<display_prefs::SavedVirtualLayout>,
     used_fallback: bool,
 }
-fn apply_plan_to_topology(
-    base_paths: &[PathInfo],
-    base_modes: &[Mode],
+fn build_applied_path_and_mode(
     template: PathInfo,
+    mode_idx: usize,
     plan: &display_prefs::RestorePlan,
-    stage: &str,
-) -> Result<PathInfo> {
-    let mut paths = base_paths.to_vec();
-    let mut modes = base_modes.to_vec();
+) -> Result<(PathInfo, Mode)> {
     let mut p = template;
     p.flags = (p.flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE) | DISPLAYCONFIG_PATH_ACTIVE;
-    p.sourceInfo.Anonymous.modeInfoIdx = pack_virtual_source_mode_index(modes.len())?;
-    modes.push(Mode {
+    p.sourceInfo.Anonymous.modeInfoIdx = pack_virtual_source_mode_index(mode_idx)?;
+    let mode = Mode {
         infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
         id: p.sourceInfo.id,
         adapterId: p.sourceInfo.adapterId,
@@ -313,7 +309,7 @@ fn apply_plan_to_topology(
                 },
             },
         },
-    });
+    };
     p.targetInfo.Anonymous.modeInfoIdx = u32::MAX;
     p.targetInfo.rotation = display_prefs::rotation_deg_to_ccd(plan.rotation_deg)? as _;
     p.targetInfo.scaling = DISPLAYCONFIG_SCALING_IDENTITY;
@@ -322,6 +318,19 @@ fn apply_plan_to_topology(
         Denominator: plan.refresh_den,
     };
     p.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_PROGRESSIVE;
+    Ok((p, mode))
+}
+fn apply_plan_to_topology(
+    base_paths: &[PathInfo],
+    base_modes: &[Mode],
+    template: PathInfo,
+    plan: &display_prefs::RestorePlan,
+    stage: &str,
+) -> Result<PathInfo> {
+    let mut paths = base_paths.to_vec();
+    let mut modes = base_modes.to_vec();
+    let (p, mode) = build_applied_path_and_mode(template, modes.len(), plan)?;
+    modes.push(mode);
     paths.push(p);
     apply(&paths, &modes, stage)?;
     Ok(p)
@@ -417,8 +426,15 @@ fn screen(p: &PathInfo) -> Result<Screen> {
         .find(|s| s.name == device && !s.primary && s.id != 0)
         .ok_or_else(|| "VDD: no secondary HMONITOR".into())
 }
+fn detach_paths(paths: &[PathInfo], owned_target: Node) -> Vec<PathInfo> {
+    paths
+        .iter()
+        .copied()
+        .filter(|a| active(a) && target(a) != owned_target)
+        .collect()
+}
 fn detach(owned: &PathInfo) -> Result<()> {
-    let (mut paths, modes) = topology()?;
+    let (paths, modes) = topology()?;
     let current = selected(&paths)?;
     if target(&current) != target(owned) || source(&current) != source(owned) {
         return Err("VDD cleanup: identity changed".into());
@@ -427,8 +443,8 @@ fn detach(owned: &PathInfo) -> Result<()> {
         return Ok(());
     }
     screen(&current)?;
-    paths.retain(|a| active(a) && target(a) != target(owned));
-    apply(&paths, &modes, "cleanup")?;
+    let kept = detach_paths(&paths, target(owned));
+    apply(&kept, &modes, "cleanup")?;
     if active(&selected(&topology()?.0)?) {
         return Err("VDD cleanup: still active".into());
     }
@@ -969,6 +985,69 @@ pub(crate) fn park_lab() -> Result<()> {
     park()
 }
 
+fn parse_xml_tag_value<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = xml.find(&open)? + open.len();
+    let end = start + xml[start..].find(&close)?;
+    let val = xml[start..end].trim();
+    if val.is_empty() { None } else { Some(val) }
+}
+
+/// Read-only diagnostic summary of the owned MttVDD target, CCD flags,
+/// `HKLM\SOFTWARE\DeckDisplay\MttVDDDevice` match, and key `vdd_settings.xml`
+/// flags. Performs no mutations and exposes no secrets.
+#[allow(dead_code)]
+pub(crate) fn diag_info() -> Result<String> {
+    let (paths, _modes) = topology()?;
+    let (p, id) = selected_with_identity(&paths)?;
+    let owned_instance = display_prefs::identity_parts(&id)
+        .map(|(inst, _, _)| inst)
+        .unwrap_or("unknown");
+    let recorded_owner = display_prefs::recorded_owner_instance();
+    let owner_matches = match recorded_owner.as_deref() {
+        Some(owner) => {
+            if display_prefs::normalize_instance(owner)
+                == display_prefs::normalize_instance(owned_instance)
+            {
+                "true"
+            } else {
+                "false"
+            }
+        }
+        None => "absent",
+    };
+    let is_active = active(&p);
+    let source_idx = if is_active {
+        source_mode_index(&p).to_string()
+    } else {
+        "inactive".to_string()
+    };
+    let xml = fs::read_to_string(r"C:\VirtualDisplayDriver\vdd_settings.xml").ok();
+    let xml_flag = |tag: &str| {
+        xml.as_deref()
+            .and_then(|s| parse_xml_tag_value(s, tag))
+            .unwrap_or("unknown")
+    };
+    Ok(format!(
+        "owned_instance={owned_instance}\n\
+         target_identity={id}\n\
+         active={is_active}\n\
+         ccd_flags=0x{:08x}\n\
+         source_mode_idx={source_idx}\n\
+         recorded_owner={}\n\
+         owner_matches={owner_matches}\n\
+         D3D12SwapChain={}\n\
+         HardwareCursor={}\n\
+         fp16_surface_support={}",
+        p.flags,
+        recorded_owner.as_deref().unwrap_or("absent"),
+        xml_flag("D3D12SwapChain"),
+        xml_flag("HardwareCursor"),
+        xml_flag("fp16_surface_support"),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -990,5 +1069,102 @@ mod tests {
         assert!(!should_retry_when_lease_held("retry"));
         assert!(!should_retry_when_lease_held("before extend"));
         assert!(!should_retry_when_lease_held("power resume"));
+    }
+
+    #[test]
+    fn build_applied_path_handles_saved_modes_and_preserves_virtual_mode_flag() {
+        let mut template = PathInfo::default();
+        template.flags = DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE | 0x0000_0008;
+        template.sourceInfo.adapterId = LUID {
+            LowPart: 10,
+            HighPart: 0,
+        };
+        template.sourceInfo.id = 2;
+
+        for (w, h, pos, rot, num, den) in [
+            (1280, 800, (2560, 0), 0, 60, 1),
+            (1920, 1080, (-1920, 0), 90, 60, 1),
+            (1600, 900, (480, -900), 180, 60, 1),
+            (1280, 800, (0, 1440), 270, 59940, 1000),
+        ] {
+            let plan = display_prefs::RestorePlan {
+                position: pos,
+                width: w,
+                height: h,
+                rotation_deg: rot,
+                refresh_num: num,
+                refresh_den: den,
+                used_fallback: false,
+            };
+            let (p, m) = build_applied_path_and_mode(template, 7, &plan).unwrap();
+            assert_eq!(
+                p.flags,
+                DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE | DISPLAYCONFIG_PATH_ACTIVE
+            );
+            assert_eq!(source_mode_index(&p), 7);
+            assert_eq!(
+                unsafe { p.sourceInfo.Anonymous.modeInfoIdx } & 0xFFFF,
+                0xFFFF
+            );
+            assert_eq!(unsafe { p.targetInfo.Anonymous.modeInfoIdx }, u32::MAX);
+            assert_eq!(p.targetInfo.refreshRate.Numerator, num);
+            assert_eq!(p.targetInfo.refreshRate.Denominator, den);
+            let src = unsafe { m.Anonymous.sourceMode };
+            assert_eq!((src.width, src.height), (w, h));
+            assert_eq!((src.position.x, src.position.y), pos);
+        }
+    }
+
+    #[test]
+    fn detach_paths_preserves_physical_virtual_mode_flags_and_mode_index() {
+        let mut phys = PathInfo::default();
+        phys.flags = DISPLAYCONFIG_PATH_ACTIVE | DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE;
+        phys.targetInfo.adapterId = LUID {
+            LowPart: 1,
+            HighPart: 0,
+        };
+        phys.targetInfo.id = 100;
+        phys.sourceInfo.Anonymous.modeInfoIdx = pack_virtual_source_mode_index(3).unwrap();
+
+        let mut owned = PathInfo::default();
+        owned.flags = DISPLAYCONFIG_PATH_ACTIVE | DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE;
+        owned.targetInfo.adapterId = LUID {
+            LowPart: 2,
+            HighPart: 0,
+        };
+        owned.targetInfo.id = 256;
+
+        let mut inactive = PathInfo::default();
+        inactive.targetInfo.id = 300;
+
+        let kept = detach_paths(&[phys, owned, inactive], target(&owned));
+        assert_eq!(kept.len(), 1);
+        assert_eq!(target(&kept[0]), target(&phys));
+        assert_eq!(
+            kept[0].flags,
+            DISPLAYCONFIG_PATH_ACTIVE | DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE
+        );
+        assert_eq!(
+            unsafe { kept[0].sourceInfo.Anonymous.modeInfoIdx },
+            pack_virtual_source_mode_index(3).unwrap()
+        );
+    }
+
+    #[test]
+    fn parses_vdd_settings_xml_flags_cleanly() {
+        let xml = r#"
+            <vdd_settings>
+                <cursor><HardwareCursor>true</HardwareCursor></cursor>
+                <iddcx><D3D12SwapChain> false </D3D12SwapChain></iddcx>
+                <bit_depth_management><fp16_surface_support>true</fp16_surface_support></bit_depth_management>
+            </vdd_settings>
+        "#;
+        assert_eq!(parse_xml_tag_value(xml, "HardwareCursor"), Some("true"));
+        assert_eq!(parse_xml_tag_value(xml, "D3D12SwapChain"), Some("false"));
+        assert_eq!(
+            parse_xml_tag_value(xml, "fp16_surface_support"),
+            Some("true")
+        );
+        assert_eq!(parse_xml_tag_value(xml, "MissingTag"), None);
     }
 }
