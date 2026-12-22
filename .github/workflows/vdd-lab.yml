@@ -90,7 +90,11 @@ jobs:
             $output = @(& $exe $mode --log-file lab.log 2>&1 | ForEach-Object { Write-Host $_; $_ } | Out-String)
             $code = $LASTEXITCODE
             $output | Write-Host
-            if ($code -ne 0) { Stop-Lab "$mode failed (${code}): $($output.Trim())" }
+            if ($code -ne 0) {
+              $details = $output.Trim()
+              if (Test-Path 'lab.log') { $details = "$details`n$((Get-Content 'lab.log' -Tail 30) -join "`n")" }
+              Stop-Lab "$mode failed (${code}): $details"
+            }
           }
           python -u tests/rust_touch_windows.py $exe --extend
       - if: always()
