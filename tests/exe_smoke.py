@@ -117,6 +117,14 @@ def window(exe, work, env, screenshot):
         check(origin.x + width <= screen_w and origin.y + height <= screen_h,
               "the window fits on the %dx%d screen (client area %dx%d at %d, %d)" % (screen_w, screen_h, width, height,
                                                                                    origin.x, origin.y))
+        initial_size = (width, height)
+        user32.SetWindowPos(hwnd, None, 0, 0, min(900, screen_w), min(650, screen_h), 0x0040)
+        time.sleep(2.0)
+        user32.GetClientRect(hwnd, ctypes.byref(rect))
+        width, height = rect.right - rect.left, rect.bottom - rect.top
+        check(width > initial_size[0] and height > initial_size[1],
+              "the window is resizable and repaints at a larger size (%dx%d -> %dx%d)" %
+              (initial_size[0], initial_size[1], width, height))
 
         from PIL import ImageGrab
         w = width & ~1

@@ -151,6 +151,15 @@ fn button(c: &mut sdl2::render::WindowCanvas, f: &mut Font, r: Rect, t: &str, co
     panel(c, r, 13, col);
     f.draw(c, t, r.center().x, r.center().y - 12, 18, WHITE, true);
 }
+
+fn pointer_position(c: &sdl2::render::WindowCanvas, x: i32, y: i32) -> (i32, i32) {
+    let (mut logical_x, mut logical_y) = (0.0, 0.0);
+    unsafe {
+        sdl2::sys::SDL_RenderWindowToLogical(c.raw(), x, y, &mut logical_x, &mut logical_y);
+    }
+    (logical_x.round() as i32, logical_y.round() as i32)
+}
+
 pub fn run(mut cfg: Value) -> Result<()> {
     use windows_sys::Win32::{Foundation::*, System::Threading::*};
     let mutex = unsafe {
@@ -167,12 +176,17 @@ pub fn run(mut cfg: Value) -> Result<()> {
     let video = sdl.video()?;
     video.enable_screen_saver();
     let mut window = video.window("DeckDisplay", 760, 550);
-    window.position_centered();
+    window.position_centered().resizable().allow_highdpi();
     let preview = arg("--screenshot");
     if preview.is_some() {
         window.hidden();
     }
-    let mut c = window.build()?.into_canvas().software().build()?;
+    let mut window = window.build()?;
+    window
+        .set_minimum_size(570, 413)
+        .map_err(|e| e.to_string())?;
+    let mut c = window.into_canvas().software().build()?;
+    c.set_logical_size(760, 550).map_err(|e| e.to_string())?;
     let tc = c.texture_creator();
     let mut f = Font::new(&tc);
     let mut events = sdl.event_pump()?;
@@ -337,7 +351,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
         for event in events.poll_iter() {
             // Keyboard activation shares the same guards and cleanup as taps.
             let activation = match event {
-                Event::MouseButtonDown { x, y, .. } => Some((x, y)),
+                Event::MouseButtonDown { x, y, .. } => Some(pointer_position(&c, x, y)),
                 Event::KeyDown {
                     scancode: Some(key),
                     repeat: false,
@@ -387,7 +401,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 Event::Window { .. } => dirty = true,
                 Event::MouseMotion { x, y, .. } => {
                     let old = main.contains_point(hover);
-                    hover = (x, y);
+                    hover = pointer_position(&c, x, y);
                     dirty |= old != main.contains_point(hover);
                 }
                 Event::TextInput { text, .. } if editing => {
