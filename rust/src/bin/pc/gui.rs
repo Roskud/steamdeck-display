@@ -163,9 +163,27 @@ fn update(tx: Sender<Msg>) {
         let _ = tx.send(Msg::Update(ota::check()));
     });
 }
-fn button(c: &mut sdl2::render::WindowCanvas, f: &mut Font, r: Rect, t: &str, col: u32) {
+fn button_sized(
+    c: &mut sdl2::render::WindowCanvas,
+    f: &mut Font,
+    r: Rect,
+    t: &str,
+    size: i32,
+    col: u32,
+) {
     panel(c, r, 13, col);
-    f.draw(c, t, r.center().x, r.center().y - 12, 18, WHITE, true);
+    f.draw(
+        c,
+        t,
+        r.center().x,
+        r.center().y - size * 2 / 3,
+        size,
+        WHITE,
+        true,
+    );
+}
+fn button(c: &mut sdl2::render::WindowCanvas, f: &mut Font, r: Rect, t: &str, col: u32) {
+    button_sized(c, f, r, t, 18, col);
 }
 
 fn pointer_position(c: &sdl2::render::WindowCanvas, x: i32, y: i32) -> (i32, i32) {
@@ -845,7 +863,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 tr("Mirror", "Дублировать"),
                 if !extend && !needs_mode { BLUE } else { FIELD },
             );
-            button(
+            button_sized(
                 &mut c,
                 &mut f,
                 edit,
@@ -858,6 +876,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 } else {
                     &ip
                 },
+                if ip.len() > 30 { 12 } else { 18 },
                 if editing && !manual_address_complete(&ip) {
                     WARN
                 } else if editing {
