@@ -3,8 +3,8 @@
     python tests/installer_smoke.py host/dist/DeckDisplay-Setup-x64.exe
 
 On hosted Windows, a fresh default install and an ordinary update from 3.0.0
-must not install MttVDD. A separate, explicit opt-in then adds the dedicated
-target, which is tested and removed by the owned-device lifecycle.
+must install the pinned MttVDD automatically. The owned target is tested and
+removed by the owned-device lifecycle.
 The installed program then streams to a client: the virtual screen appears in
 the Deck's 1280x800 at 60 Hz, and when the program is killed outright, the driver takes the
 screen away by itself. Then the program runs the way a person runs it - window, tray icon,

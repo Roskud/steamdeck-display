@@ -19,7 +19,7 @@ import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "host"))
-from deckdisplay_host import displays, protocol  # noqa: E402
+from deckdisplay_host import displays, protocol, winapi  # noqa: E402
 from fake_client import FakeClient  # noqa: E402
 
 WM_POINTERDOWN, WM_POINTERUP, WM_PAINT = 0x0246, 0x0247, 0x000F
@@ -211,6 +211,77 @@ def wait_until(predicate, seconds, proc, step):
     return None
 
 
+def move_virtual_below(target, primary):
+    """Move only the owned virtual output, as Windows display settings would."""
+    mode = winapi.DEVMODEW()
+    mode.dmSize = ctypes.sizeof(mode)
+    require(winapi.user32.EnumDisplaySettingsW(target.device, winapi.ENUM_CURRENT_SETTINGS,
+                                               ctypes.byref(mode)),
+            "could not read the virtual display mode")
+    mode.dmPositionX = primary.x
+    mode.dmPositionY = primary.y + primary.height
+    mode.dmFields |= 0x00000020  # DM_POSITION; keep every other current mode field.
+    result = winapi.user32.ChangeDisplaySettingsExW(
+        target.device, ctypes.byref(mode), None, winapi.CDS_UPDATEREGISTRY, None)
+    require(result == 0, f"Windows rejected virtual-display placement below primary: {result}")
+
+
+def verify_layout_restart(exe, profile, primary, baseline):
+    settings_path = profile / "settings.json"
+    settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    layout = settings.get("virtual_display_layout")
+    require(layout and layout.get("placement") == "below",
+            f"Stop did not persist the user-selected below placement: {layout}")
+    expected = (primary.x, primary.y + primary.height)
+    require((layout.get("abs_x"), layout.get("abs_y")) == expected,
+            f"saved virtual position {layout.get('abs_x')},{layout.get('abs_y')} != {expected}")
+
+    log = profile / "layout-restart.log"
+    proc = None
+    with FakeClient(refresh=60) as peer:
+        try:
+            proc = subprocess.Popen([
+                str(exe), "--headless", "--connect", f"127.0.0.1:{peer.port}",
+                "--fps", "30", "--duration", "45", "--log-file", str(log),
+            ], env=dict(os.environ, DECKDISPLAY_CONFIG_DIR=str(profile)))
+            require(wait_until(lambda: peer.configs and peer.frames, 26, proc,
+                               lambda: time.sleep(.075)),
+                    "restart with the saved layout did not start video")
+            candidates = [d for d in screens() if not d.primary and d.device not in baseline]
+            require(len(candidates) == 1, "restart did not activate exactly one owned virtual monitor")
+            target = candidates[0]
+            require((target.x, target.y) == expected,
+                    f"restart reset virtual position to {target.x},{target.y}; expected below at {expected}")
+            require((target.width, target.height) == (1280, 800),
+                    "restart changed the saved virtual mode")
+            require(next(d for d in screens() if d.primary).x == primary.x
+                    and next(d for d in screens() if d.primary).y == primary.y,
+                    "physical primary monitor moved during layout restore")
+            peer.bye("user")
+            require(proc.wait(timeout=12) == 0, "layout restart host did not stop cleanly")
+            deadline = time.monotonic() + 8
+            while {d.device for d in screens()} != baseline and time.monotonic() < deadline:
+                time.sleep(.075)
+            require({d.device for d in screens()} == baseline,
+                    "layout restart left the virtual display attached")
+            print(f"RESULT PASS MttVDD layout: below at {expected} survived full host restart", flush=True)
+        except Exception:
+            if log.exists():
+                print(log.read_text(encoding="utf-8", errors="replace")[-6000:], flush=True)
+            raise
+        finally:
+            if proc is not None and proc.poll() is None:
+                try:
+                    peer.bye("user")
+                except OSError:
+                    pass
+                try:
+                    proc.wait(timeout=12)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=8)
+
+
 def run_touch(user, exe, profile, extend):
     log = profile / "deckdisplay.log"
     monitors = screens()
@@ -296,6 +367,23 @@ def run_touch(user, exe, profile, extend):
                     f"native tap delivered at the wrong actual point: wanted {tap}; got {pdown}, {pup}")
             check_pointer()
             after = cursor_flags(user)
+            if extend:
+                # Exercise the same user topology change that used to be lost.
+                # The touch fixture belongs to the old coordinates and is no longer needed.
+                window.close()
+                window = None
+                move_virtual_below(target, primary)
+                expected = (primary.x, primary.y + primary.height)
+                moved = wait_until(
+                    lambda: next((d for d in screens()
+                                  if not d.primary and d.device not in baseline
+                                  and (d.x, d.y) == expected), None),
+                    8, proc, lambda: time.sleep(.075))
+                require(moved is not None, "virtual display did not move below the primary monitor")
+                previous_frames = len(peer.frames)
+                require(wait_until(lambda: len(peer.frames) >= previous_frames + 3, 8, proc,
+                                   lambda: time.sleep(.075)),
+                        "video stopped after moving the virtual display below primary")
             peer.bye("user")
             require(proc.wait(timeout=12) == 0, "packaged host did not cleanly stop after native touch")
             if extend:
@@ -331,6 +419,8 @@ def run_touch(user, exe, profile, extend):
             user.SetCursorPos(*original_cursor)
             if extend and {d.device for d in screens()} != baseline:
                 raise AssertionError("display topology did not return to baseline after touch probe")
+    if extend:
+        verify_layout_restart(exe, profile, primary, baseline)
 
 
 def main():

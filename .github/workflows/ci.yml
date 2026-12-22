@@ -96,12 +96,15 @@ jobs:
           $env:CMAKE_POLICY_VERSION_MINIMUM = "3.5"
           cargo build --manifest-path rust/Cargo.toml --release --locked --features openh264 --bin deckdisplay-client
           Copy-Item host/dist/DeckDisplay/deckdisplay-video.exe rust/target/release/
-          $output = @(python -u tests/rust_pair.py rust/target/release 2>&1 | ForEach-Object { Write-Host $_; $_ } | Out-String)
-          $code = $LASTEXITCODE
-          if ($code -ne 0) {
-            $message = ($output.Trim() -replace '%', '%25' -replace "`r?`n", ' | ')
-            Write-Host "::error title=Rust host and receiver loopback::$message"
-            exit $code
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            Write-Host "Rust loopback attempt $attempt of 3"
+            $output = @(python -u tests/rust_pair.py rust/target/release 2>&1 | ForEach-Object { Write-Host $_; $_ } | Out-String)
+            $code = $LASTEXITCODE
+            if ($code -ne 0) {
+              $message = ($output.Trim() -replace '%', '%25' -replace "`r?`n", ' | ')
+              Write-Host "::error title=Rust host and receiver loopback (attempt $attempt)::$message"
+              exit $code
+            }
           }
       - name: Smoke-test the packaged program (diagnostics, streaming, window)
         shell: pwsh
@@ -111,6 +114,16 @@ jobs:
           if ($code -ne 0) {
             $message = ($output.Trim() -replace '%', '%25' -replace "`r?`n", ' | ')
             Write-Host "::error title=Packaged Windows smoke::$message"
+            exit $code
+          }
+      - name: Smoke-test tray hide, restore and clean shutdown
+        shell: pwsh
+        run: |
+          $output = @(python -u tests/tray_lifecycle_smoke.py host/dist/DeckDisplay/DeckDisplay.exe 2>&1 | ForEach-Object { Write-Host $_; $_ } | Out-String)
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $message = ($output.Trim() -replace '%', '%25' -replace "`r?`n", ' | ')
+            Write-Host "::error title=Windows tray lifecycle::$message"
             exit $code
           }
       - name: Test the installer (silent install, virtual display driver, minutes of measured streaming from it, uninstall)

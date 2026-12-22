@@ -1,7 +1,7 @@
 """Controlled Windows smoke test for tray hide/restore lifecycle and display layout persistence.
 
 Usage:
-    python tests/tray_lifecycle_smoke.py host/dist/DeckDisplay/DeckDisplay.exe [--extend]
+    python tests/tray_lifecycle_smoke.py host/dist/DeckDisplay/DeckDisplay.exe
 
 Tests against the real compiled DeckDisplay.exe using an isolated DECKDISPLAY_CONFIG_DIR:
 1. Launches DeckDisplay.exe, waits for visible window titled "DeckDisplay".
@@ -13,14 +13,8 @@ Tests against the real compiled DeckDisplay.exe using an isolated DECKDISPLAY_CO
 5. Sends WM_QUERYENDSESSION (expects 1) + WM_ENDSESSION(wParam=1) -> verifies clean exit
    and release of DeckDisplay.SingleInstance mutex.
 
-With --extend (ONLY when an owned MttVDD virtual display is present and no other DeckDisplay
-session is running):
-- Connects a local FakeClient in Extend mode, verifies MttVDD activates, moves it via Windows
-  CCD strictly to BELOW / TOP / LEFT / RIGHT (and probes 90/270 deg rotation), verifies
-  WM_DISPLAYCHANGE persists settings.json["virtual_display_layout"], verifies Stop/Start and
-  full exit+relaunch restore the saved placement, verifies WM_CLOSE keeps streaming active,
-  verifies Mirror mode does not overwrite saved Extend layout, and verifies the physical primary
-  monitor position/size/DPI remain unchanged throughout.
+Real MttVDD placement persistence is covered separately by
+`rust_touch_windows.py --extend` in the isolated hosted driver lab.
 """
 import argparse
 import ctypes
