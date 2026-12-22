@@ -200,10 +200,13 @@ fn needs_cancel(kind: u8, code: u32) -> bool {
     code != ERROR_NOT_READY || kind == DD_IN_TOUCH_UP
 }
 
+const MAX_HOLD_NOT_READY: u32 = 5;
+
 #[derive(Default)]
 pub struct Input {
     contacts: Contacts,
     last_touch_frame: Option<std::time::Instant>,
+    hold_not_ready: u32,
     warned_touch: bool,
     accepted_touch: bool,
     keys: Vec<i32>,
@@ -253,28 +256,55 @@ impl Input {
             .collect();
         let result = inject_native(&frame);
         self.report_touch("hold update", result);
-        if matches!(result, Err(code) if code != ERROR_NOT_READY) {
-            self.cancel_native();
+        match result {
+            Ok(()) => self.hold_not_ready = 0,
+            Err(ERROR_NOT_READY) => {
+                self.hold_not_ready = self.hold_not_ready.saturating_add(1);
+                if self.hold_not_ready >= MAX_HOLD_NOT_READY {
+                    self.hold_not_ready = 0;
+                    self.cancel_native();
+                }
+            }
+            Err(_) => {
+                self.hold_not_ready = 0;
+                self.cancel_native();
+            }
         }
     }
 
     fn cancel_native(&mut self) {
-        let contacts = std::mem::take(&mut self.contacts);
-        if contacts.is_empty() {
+        if self.contacts.is_empty() {
             return;
         }
-        // One bounded cancellation of all contacts, with a plain UP fallback.
+        // Bounded cancellation of all contacts with plain UP fallback.
+        // Only clear tracked contacts after cancellation succeeds or attempts exhaust,
+        // logging explicitly so Win32k does not silently hold a stuck touch contact.
+        let mut last_err = 0;
+        let mut canceled = false;
         for flags in [POINTER_FLAG_UP | POINTER_FLAG_CANCELED, POINTER_FLAG_UP] {
-            let frame: Vec<_> = contacts
+            let frame: Vec<_> = self
+                .contacts
                 .iter()
                 .map(|(&id, &position)| contact(id, position, flags))
                 .collect();
             let result = inject_native(&frame);
             self.report_touch("end", result);
-            if result.is_ok() {
-                break;
+            match result {
+                Ok(()) => {
+                    canceled = true;
+                    break;
+                }
+                Err(code) => last_err = code,
             }
         }
+        if !canceled {
+            log(&format!(
+                "Windows native touch cancel failed for {} contact(s) (Win32 {last_err}); clearing local tracking to avoid hold loop",
+                self.contacts.len()
+            ));
+        }
+        self.contacts.clear();
+        self.hold_not_ready = 0;
     }
 
     fn cancel(&mut self) {
