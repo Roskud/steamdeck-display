@@ -390,14 +390,19 @@ pub(crate) fn network_recovery() -> Result<()> {
             }
         }
     }
-    fn greet(socket: &mut TcpStream) -> Result<()> {
+    fn greet_instance(socket: &mut TcpStream, instance: &str) -> Result<()> {
         let (kind, _, _) = recv(socket)?;
         if kind != DD_MSG_HELLO {
             return Err("missing host HELLO".into());
         }
-        let hello = b"proto=1\nrole=client\nname=LabDeck\nversion=3.0.1\nmodel=Steam Deck\nwidth=1280\nheight=800\nrefresh=60\nlink=lab\ninstance=vdd-network-recovery\n";
-        send(socket, DD_MSG_HELLO, 0, hello)?;
+        let hello = format!(
+            "proto=1\nrole=client\nname=LabDeck\nversion=3.0.1\nmodel=Steam Deck\nwidth=1280\nheight=800\nrefresh=60\nlink=lab\ninstance={instance}\n"
+        );
+        send(socket, DD_MSG_HELLO, 0, hello.as_bytes())?;
         Ok(())
+    }
+    fn greet(socket: &mut TcpStream) -> Result<()> {
+        greet_instance(socket, "vdd-network-recovery")
     }
     fn keyframe(socket: &mut TcpStream) -> Result<()> {
         for _ in 0..8 {
@@ -470,6 +475,44 @@ pub(crate) fn network_recovery() -> Result<()> {
         return Err("rapid restart left a retry or active VDD target".into());
     }
     log("network reconnect, rapid restart and VDD cleanup verified");
+
+    // A retained desktop belongs only to the original Deck instance. A new
+    // instance must fence reconnects and still release the dedicated target.
+    let identity_state = Arc::new(Signals::default());
+    identity_state.allow_resume.store(true, Ordering::Release);
+    let host_state = identity_state.clone();
+    let (identity_tx, identity_rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let result = stream::start(
+            address,
+            json!({"virtual_display": true, "allow_input": false, "touch_mode": "off"}),
+            host_state,
+        );
+        let _ = identity_tx.send(result);
+    });
+    let mut identity_first = accept(&listener)?;
+    greet(&mut identity_first).map_err(|error| format!("identity session greeting: {error}"))?;
+    keyframe(&mut identity_first)
+        .map_err(|error| format!("identity session VDD keyframe: {error}"))?;
+    drop(identity_first);
+    let mut changed = accept(&listener)?;
+    greet_instance(&mut changed, "vdd-different-deck")
+        .map_err(|error| format!("changed Deck greeting: {error}"))?;
+    match identity_rx.recv_timeout(Duration::from_secs(20)) {
+        Ok(result) => result?,
+        Err(_) => return Err("host did not reject the changed Deck identity".into()),
+    }
+    drop(changed);
+    if !identity_state.retryable.load(Ordering::Acquire)
+        || !identity_state.no_retry.load(Ordering::Acquire)
+        || identity_state.virtual_failure.load(Ordering::Acquire)
+        || active(&selected(&topology()?.0)?)
+    {
+        return Err(
+            "changed Deck identity left an invalid retry state or active VDD target".into(),
+        );
+    }
+    log("changed Deck identity rejected and VDD cleanup verified");
 
     // Expire the retained-display window with no listener to reconnect to.
     // EOF may use the ordinary clean-shutdown path; display ownership must
