@@ -110,7 +110,15 @@ jobs:
       - name: Test the installer (silent install, virtual display driver, minutes of measured streaming from it, uninstall)
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
-        run: python tests/installer_smoke.py host/dist/DeckDisplay-Setup-x64.exe
+        shell: pwsh
+        run: |
+          $output = @(python -u tests/installer_smoke.py host/dist/DeckDisplay-Setup-x64.exe 2>&1 | ForEach-Object { Write-Host $_; $_ } | Out-String)
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $message = ($output.Trim() -replace '%', '%25' -replace "`r?`n", ' | ')
+            Write-Host "::error title=MttVDD installer acceptance::$message"
+            exit $code
+          }
       - name: Keep failed lab candidate for debugging only
         if: failure()
         uses: actions/upload-artifact@v4

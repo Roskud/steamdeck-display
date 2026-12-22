@@ -700,7 +700,7 @@ def installer_uses_default_mttvdd():
     script = read(os.path.join(ROOT, "host", "installer", "DeckDisplay.iss"))
     check("parsec" not in script.lower(), "the installer contains no legacy driver integration")
     check("parsecrollback" not in script, "there is no optional driver rollback task")
-    check(script.count("--install-virtual-display") == 1,
+    check(script.count("Parameters := '--install-virtual-display") == 1,
           "the installer invokes the mandatory virtual-display setup once")
     check("CurStepChanged" in script and "ResultCode <> 0" in script,
           "a failed driver installation fails setup instead of silently finishing")

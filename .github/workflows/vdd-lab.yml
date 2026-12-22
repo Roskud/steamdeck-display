@@ -94,8 +94,11 @@ jobs:
               if (Test-Path 'lab.log') { $details = "$details`n$((Get-Content 'lab.log' -Tail 30) -join "`n")" }
               Stop-Lab "$mode failed (${code}): $details"
             }
+            Write-Host "::notice title=MttVDD lab::$mode passed"
           }
           python -u tests/rust_touch_windows.py $exe --extend
+          if ($LASTEXITCODE -ne 0) { Stop-Lab "Automatic-target native touch failed (${LASTEXITCODE})" }
+          Write-Host '::notice title=MttVDD lab::Automatic-target native touch passed'
       - if: always()
         run: |
           if (Test-Path lab.log) { Get-Content lab.log }
