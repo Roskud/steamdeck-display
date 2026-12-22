@@ -218,6 +218,21 @@ jobs:
       - name: The real USB gadget over a virtual USB cable
         run: sudo env "PATH=$PATH" PYTHON="$(which python)" tests/usb_link_e2e.sh
 
+  quality:
+    name: Native 3.0.0 comparison and acceptance
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[release-quality]')
+    needs: [linux, windows, windows-build, deck-build, usb-link]
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/release-quality.yml
+    with:
+      candidate_run: ${{ github.run_id }}
+      candidate_sha: ${{ github.sha }}
+      native_compare: true
+      touch_probe: true
+      touch_extend: false
+
   release:
     name: Publish the release
     # Version tags keep the stable path. Manual runs must explicitly choose a channel.

@@ -23,6 +23,23 @@ on:
         description: In addition, explicitly install Parsec in the disposable VM and verify touch on its virtual screen
         type: boolean
         default: false
+  workflow_call:
+    inputs:
+      candidate_run:
+        type: string
+        required: true
+      candidate_sha:
+        type: string
+        required: true
+      native_compare:
+        type: boolean
+        default: false
+      touch_probe:
+        type: boolean
+        default: false
+      touch_extend:
+        type: boolean
+        default: false
 
 permissions:
   actions: read
