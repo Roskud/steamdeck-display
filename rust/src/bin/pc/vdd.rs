@@ -118,18 +118,20 @@ pub(crate) fn list() -> Result<()> {
 }
 fn selected(paths: &[PathInfo]) -> Result<PathInfo> {
     let requested = std::env::var("DECKDISPLAY_VDD_TARGET").ok();
-    let mut found = paths.iter().filter(|p| {
-        p.targetInfo.targetAvailable != 0
-            && identity(p).is_ok_and(|id| requested.as_ref().is_none_or(|wanted| *wanted == id))
-    });
-    let p = *found.next().ok_or_else(|| {
-        if requested.is_some() {
-            "VDD discovery: selected monitor unavailable"
-        } else {
-            "VDD discovery: no compatible MttVDD 26.12.3.103 target"
-        }
-    })?;
-    if found.next().is_some() || source(&p).0 != target(&p).0 || source(&p).1 != target(&p).1 {
+    let ids: Vec<Option<String>> = paths
+        .iter()
+        .map(|p| {
+            if p.targetInfo.targetAvailable != 0 {
+                identity(p).ok()
+            } else {
+                None
+            }
+        })
+        .collect();
+    let refs: Vec<Option<&str>> = ids.iter().map(|s| s.as_deref()).collect();
+    let idx = display_prefs::select_owned_target_index(&refs, requested.as_deref())?;
+    let p = paths[idx];
+    if source(&p).0 != target(&p).0 || source(&p).1 != target(&p).1 {
         return Err("VDD discovery: multiple or ambiguous MttVDD targets".into());
     }
     Ok(p)
@@ -182,23 +184,92 @@ fn apply(paths: &[PathInfo], modes: &[Mode], stage: &str) -> Result<()> {
     }
     Ok(())
 }
-fn activate() -> Result<PathInfo> {
-    let (mut paths, mut modes) = topology()?;
-    let mut p = selected(&paths)?;
-    paths.retain(active);
-    if paths.is_empty()
-        || paths
-            .iter()
-            .any(|a| target(a) == target(&p) || source(a) == source(&p))
-    {
-        return Err("VDD activation: target already in use or no primary".into());
+fn source_gdi_name(p: &PathInfo) -> Result<String> {
+    let name = info!(
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+        DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, p.sourceInfo
+    );
+    Ok(string(&name.viewGdiDeviceName))
+}
+fn screen_rect(s: &Screen) -> display_prefs::RectI32 {
+    display_prefs::RectI32 {
+        x: s.x,
+        y: s.y,
+        w: s.w,
+        h: s.h,
     }
-    let right = screens()
+}
+fn anchor_excluding(all: &[Screen], excluded_gdi: Option<&str>) -> Option<display_prefs::RectI32> {
+    let candidates = all
         .iter()
-        .map(|d| d.x + d.w)
-        .max()
-        .filter(|x| *x > 0)
-        .ok_or("VDD: no desktop")?;
+        .filter(|s| excluded_gdi.is_none_or(|name| s.name != name));
+    let mut first = None;
+    for s in candidates {
+        if s.primary {
+            return Some(screen_rect(s));
+        }
+        if first.is_none() {
+            first = Some(screen_rect(s));
+        }
+    }
+    first
+}
+fn active_layout_from_ccd(
+    p: &PathInfo,
+    modes: &[Mode],
+) -> Result<Option<display_prefs::SavedVirtualLayout>> {
+    if !active(p) {
+        return Ok(None);
+    }
+    let idx = unsafe { p.sourceInfo.Anonymous.modeInfoIdx } as usize;
+    let mode = modes
+        .get(idx)
+        .filter(|m| m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+        .ok_or("VDD layout: missing source mode")?;
+    let src = unsafe { mode.Anonymous.sourceMode };
+    let rotation_deg = display_prefs::ccd_to_rotation_deg(p.targetInfo.rotation as u32)
+        .ok_or("VDD layout: unsupported rotation")?;
+    let virt = display_prefs::RectI32 {
+        x: src.position.x,
+        y: src.position.y,
+        w: i32::try_from(src.width).map_err(|_| "VDD layout: invalid width")?,
+        h: i32::try_from(src.height).map_err(|_| "VDD layout: invalid height")?,
+    };
+    let gdi_name = source_gdi_name(p).ok();
+    let anchor = anchor_excluding(&screens(), gdi_name.as_deref());
+    let target_identity = identity(p)?;
+    let owner_instance = display_prefs::recorded_owner_instance();
+    let layout = display_prefs::SavedVirtualLayout::from_observed(
+        target_identity,
+        owner_instance,
+        virt,
+        rotation_deg,
+        p.targetInfo.refreshRate.Numerator,
+        p.targetInfo.refreshRate.Denominator,
+        anchor,
+    )?;
+    Ok(Some(layout))
+}
+pub(super) fn current_active_layout() -> Result<Option<display_prefs::SavedVirtualLayout>> {
+    let (paths, modes) = topology()?;
+    let p = selected(&paths)?;
+    active_layout_from_ccd(&p, &modes)
+}
+struct Activation {
+    owned: PathInfo,
+    initial_default: Option<display_prefs::SavedVirtualLayout>,
+    used_fallback: bool,
+}
+fn apply_plan_to_topology(
+    base_paths: &[PathInfo],
+    base_modes: &[Mode],
+    template: PathInfo,
+    plan: &display_prefs::RestorePlan,
+    stage: &str,
+) -> Result<PathInfo> {
+    let mut paths = base_paths.to_vec();
+    let mut modes = base_modes.to_vec();
+    let mut p = template;
     p.flags = DISPLAYCONFIG_PATH_ACTIVE;
     p.sourceInfo.Anonymous.modeInfoIdx = modes.len() as _;
     modes.push(Mode {
@@ -207,31 +278,110 @@ fn activate() -> Result<PathInfo> {
         adapterId: p.sourceInfo.adapterId,
         Anonymous: DISPLAYCONFIG_MODE_INFO_0 {
             sourceMode: DISPLAYCONFIG_SOURCE_MODE {
-                width: 1280,
-                height: 800,
+                width: plan.width,
+                height: plan.height,
                 pixelFormat: DISPLAYCONFIG_PIXELFORMAT_32BPP,
-                position: POINTL { x: right, y: 0 },
+                position: POINTL {
+                    x: plan.position.0,
+                    y: plan.position.1,
+                },
             },
         },
     });
     p.targetInfo.Anonymous.modeInfoIdx = u32::MAX;
-    p.targetInfo.rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
+    p.targetInfo.rotation = display_prefs::rotation_deg_to_ccd(plan.rotation_deg)? as _;
     p.targetInfo.scaling = DISPLAYCONFIG_SCALING_IDENTITY;
     p.targetInfo.refreshRate = DISPLAYCONFIG_RATIONAL {
-        Numerator: 60,
-        Denominator: 1,
+        Numerator: plan.refresh_num,
+        Denominator: plan.refresh_den,
     };
     p.targetInfo.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_PROGRESSIVE;
     paths.push(p);
-    apply(&paths, &modes, "activation")?;
+    apply(&paths, &modes, stage)?;
     Ok(p)
 }
+fn activate() -> Result<Activation> {
+    let (mut paths, modes) = topology()?;
+    let template = selected(&paths)?;
+    let target_identity = identity(&template)?;
+    let recorded_owner = display_prefs::recorded_owner_instance();
+    paths.retain(active);
+    if paths.is_empty()
+        || paths
+            .iter()
+            .any(|a| target(a) == target(&template) || source(a) == source(&template))
+    {
+        return Err("VDD activation: target already in use or no primary".into());
+    }
+    let all_screens = screens();
+    let physical_rects: Vec<display_prefs::RectI32> = all_screens.iter().map(screen_rect).collect();
+    let anchor = anchor_excluding(&all_screens, None).ok_or("VDD: no desktop")?;
+    let saved = display_prefs::load_saved_layout();
+    let plan = display_prefs::resolve_restore_plan(
+        saved.as_ref(),
+        &target_identity,
+        recorded_owner.as_deref(),
+        anchor,
+        &physical_rects,
+    )?;
+    match apply_plan_to_topology(&paths, &modes, template, &plan, "activation") {
+        Ok(owned) => {
+            let initial_default = if saved.is_none() && !plan.used_fallback {
+                display_prefs::SavedVirtualLayout::from_observed(
+                    target_identity,
+                    recorded_owner,
+                    display_prefs::RectI32 {
+                        x: plan.position.0,
+                        y: plan.position.1,
+                        w: plan.width as i32,
+                        h: plan.height as i32,
+                    },
+                    plan.rotation_deg,
+                    plan.refresh_num,
+                    plan.refresh_den,
+                    Some(anchor),
+                )
+                .ok()
+            } else {
+                None
+            };
+            if saved.is_some() && !plan.used_fallback {
+                log(&format!(
+                    "VDD layout: restored {}x{} rot={}° at ({},{})",
+                    plan.width, plan.height, plan.rotation_deg, plan.position.0, plan.position.1
+                ));
+            }
+            Ok(Activation {
+                owned,
+                initial_default,
+                used_fallback: plan.used_fallback,
+            })
+        }
+        Err(error) if saved.is_some() && !plan.used_fallback => {
+            log(&format!(
+                "VDD layout: CCD rejected saved layout ({error}); applying bounded default without modifying saved preferences"
+            ));
+            let fallback = display_prefs::RestorePlan {
+                position: display_prefs::default_right_position(&physical_rects)?,
+                width: 1280,
+                height: 800,
+                rotation_deg: 0,
+                refresh_num: 60,
+                refresh_den: 1,
+                used_fallback: true,
+            };
+            let owned = apply_plan_to_topology(&paths, &modes, template, &fallback, "activation")?;
+            Ok(Activation {
+                owned,
+                initial_default: None,
+                used_fallback: true,
+            })
+        }
+        Err(error) => Err(error),
+    }
+}
 fn screen(p: &PathInfo) -> Result<Screen> {
-    let name = info!(
-        DISPLAYCONFIG_SOURCE_DEVICE_NAME,
-        DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, p.sourceInfo
-    );
-    let device = string(&name.viewGdiDeviceName);
+    let device = source_gdi_name(p)?;
     screens()
         .into_iter()
         .find(|s| s.name == device && !s.primary && s.id != 0)
@@ -254,23 +404,69 @@ fn detach(owned: &PathInfo) -> Result<()> {
     }
     Ok(())
 }
+fn detach_activation(act: &Activation) -> Result<()> {
+    if let Ok((paths, modes)) = topology()
+        && let Ok(current) = selected(&paths)
+        && target(&current) == target(&act.owned)
+        && source(&current) == source(&act.owned)
+        && active(&current)
+        && let Ok(Some(cur_layout)) = active_layout_from_ccd(&current, &modes)
+    {
+        let existing = display_prefs::load_saved_layout();
+        if display_prefs::should_save_on_detach(
+            act.initial_default.as_ref(),
+            act.used_fallback,
+            &cur_layout,
+            existing.as_ref(),
+        ) {
+            if let Err(error) = display_prefs::save_layout(&cur_layout) {
+                log(&format!("VDD layout: failed to save on detach: {error}"));
+            } else {
+                log(&format!(
+                    "VDD layout: saved {:?} {}x{} rot={}° at ({},{}) on stop",
+                    cur_layout.placement,
+                    cur_layout.width,
+                    cur_layout.height,
+                    cur_layout.rotation_deg,
+                    cur_layout.abs_x,
+                    cur_layout.abs_y
+                ));
+            }
+        }
+    }
+    detach(&act.owned)
+}
 pub(crate) fn ready() -> Result<Screen> {
     let p = selected(&topology()?.0)?;
     if !active(&p) {
         return Err("VDD activation pending".into());
     }
+    let id = identity(&p)?;
+    let recorded_owner = display_prefs::recorded_owner_instance();
     let color = info!(
         DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO,
         DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, p.targetInfo
     );
     let mut d = screen(&p)?;
     let rate = p.targetInfo.refreshRate;
-    if (d.w, d.h) != (1280, 800)
-        || rate.Denominator == 0
-        || rate.Denominator.checked_mul(60) != Some(rate.Numerator)
-        || unsafe { color.Anonymous.value } & 2 != 0
-    {
-        return Err("VDD: expected 1280x800 60 Hz SDR".into());
+    let is_sdr = unsafe { color.Anonymous.value } & 2 == 0;
+    let matches_default = (d.w, d.h) == (1280, 800)
+        && rate.Denominator != 0
+        && rate.Denominator.checked_mul(60) == Some(rate.Numerator);
+    let saved_for_target = display_prefs::load_saved_layout()
+        .filter(|saved| display_prefs::identity_matches(saved, &id, recorded_owner.as_deref()));
+    let mode_ok = match saved_for_target {
+        Some(saved) => {
+            let matches_saved = (d.w, d.h) == (saved.width as i32, saved.height as i32)
+                && rate.Denominator != 0
+                && u64::from(rate.Numerator) * u64::from(saved.refresh_den)
+                    == u64::from(saved.refresh_num) * u64::from(rate.Denominator);
+            matches_saved || matches_default
+        }
+        None => matches_default,
+    };
+    if !is_sdr || !mode_ok {
+        return Err("VDD: expected 1280x800 60 Hz SDR or saved owned mode".into());
     }
     d.virtual_deck = true;
     Ok(d)
@@ -294,11 +490,12 @@ pub(super) fn worker() -> Result<()> {
     if b != [1] {
         return Ok(());
     }
-    let owned = activate()?;
-    if io::stdout().write_all(b"1\n").is_ok() {
+    let act = activate()?;
+    let ack = if act.used_fallback { b"F\n" } else { b"1\n" };
+    if io::stdout().write_all(ack).is_ok() {
         while input.read_exact(&mut b).is_ok() && b == [1] {}
     }
-    detach(&owned)
+    detach_activation(&act)
 }
 
 fn probe(d: &Screen) -> Result<()> {

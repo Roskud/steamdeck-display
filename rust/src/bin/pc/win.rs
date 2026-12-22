@@ -1,4 +1,6 @@
 use super::*;
+#[path = "display_prefs.rs"]
+pub mod display_prefs;
 #[path = "vdd.rs"]
 pub(super) mod vdd;
 pub fn installed() -> bool {
@@ -154,18 +156,23 @@ pub(super) struct Display {
 }
 impl Display {
     pub(super) fn start(state: Arc<Signals>) -> Result<Self> {
+        display_prefs::begin_activation_guard();
         let mut child = hidden(std::env::current_exe()?)
             .arg("--display-worker")
             .stdout(Stdio::piped())
             .stdin(Stdio::piped())
             .spawn()
-            .inspect_err(|_| mark_virtual_failure(&state))?;
+            .inspect_err(|_| {
+                display_prefs::end_activation_guard();
+                mark_virtual_failure(&state);
+            })?;
         let activated = Arc::new(AtomicBool::new(false));
         let signal = activated.clone();
         let mut out = child.stdout.take().unwrap();
         thread::spawn(move || {
             let mut msg = [0; 2];
-            if out.read_exact(&mut msg).is_ok() && msg == *b"1\n" {
+            if out.read_exact(&mut msg).is_ok() && (msg == *b"1\n" || msg == *b"F\n") {
+                display_prefs::note_activation_complete(msg == *b"F\n");
                 signal.store(true, Ordering::Release)
             }
         });
@@ -222,6 +229,7 @@ impl Drop for Display {
                         log(&format!("VDD cleanup after helper loss failed: {error}"));
                     }
                 }
+                display_prefs::end_activation_guard();
                 return;
             }
             let time_left = DISPLAY_STOP_BUDGET.saturating_sub(stopping.elapsed());
@@ -243,6 +251,7 @@ impl Drop for Display {
                 "VDD cleanup after forced helper stop failed: {error}"
             ));
         }
+        display_prefs::end_activation_guard();
         // Windows might not complete a process termination until pending driver I/O
         // returns. Never wait indefinitely for that on the stream supervisor.
     }
