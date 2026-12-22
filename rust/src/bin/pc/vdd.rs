@@ -387,7 +387,7 @@ pub(crate) fn network_recovery() -> Result<()> {
         }
     }
     fn greet(socket: &mut TcpStream) -> Result<()> {
-        let (kind, _, _) = stream::packet(socket)?;
+        let (kind, _, _) = recv(socket)?;
         if kind != DD_MSG_HELLO {
             return Err("missing host HELLO".into());
         }
@@ -402,7 +402,7 @@ pub(crate) fn network_recovery() -> Result<()> {
     }
     fn keyframe(socket: &mut TcpStream) -> Result<()> {
         for _ in 0..8 {
-            let (kind, _, _) = stream::packet(socket)?;
+            let (kind, _, _) = recv(socket)?;
             if kind == 2 {
                 return Ok(());
             }
