@@ -157,8 +157,10 @@ def stream_virtual_display(exe, work):
         size = (client.configs[-1]["width"], client.configs[-1]["height"]) if client.configs else None
         check(size == (1280, 800), "the stream is that screen, unscaled (got %s)" % (size,))
         check("Virtual display plugged in" in read(log), "the log says the virtual screen was plugged in")
-        # Killed outright - no chance to clean up: the driver must take the screen away by itself.
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
+        # Kill only the parent outright. The surviving display helper loses its
+        # lease pipe and must park exactly the target owned by this session.
+        proc.kill()
+        proc.wait(timeout=10)
         started = time.monotonic()
         gone = wait_for(lambda: not virtual_screens(), 15)
         check(gone, "when the program is killed, the virtual screen goes away by itself (after %.0f s)"

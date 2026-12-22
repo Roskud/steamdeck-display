@@ -216,6 +216,11 @@ impl Drop for Display {
                 if !status.success() {
                     mark_virtual_failure(&self.state);
                     log("Display helper could not confirm a clean stop");
+                    if self.activated.load(Ordering::Acquire)
+                        && let Err(error) = vdd::park()
+                    {
+                        log(&format!("VDD cleanup after helper loss failed: {error}"));
+                    }
                 }
                 return;
             }
@@ -231,6 +236,13 @@ impl Drop for Display {
             DISPLAY_STOP_BUDGET.as_millis()
         ));
         let _ = self.child.kill();
+        if self.activated.load(Ordering::Acquire)
+            && let Err(error) = vdd::park()
+        {
+            log(&format!(
+                "VDD cleanup after forced helper stop failed: {error}"
+            ));
+        }
         // Windows might not complete a process termination until pending driver I/O
         // returns. Never wait indefinitely for that on the stream supervisor.
     }
