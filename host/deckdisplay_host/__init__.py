@@ -1,4 +1,4 @@
 """DeckDisplay host: streams a Windows display to the DeckDisplay client on a Steam Deck."""
 
-__version__ = "3.0.5"
+__version__ = "3.0.6"
 APP_NAME = "DeckDisplay"
