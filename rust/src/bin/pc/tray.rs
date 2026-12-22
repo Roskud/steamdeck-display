@@ -175,6 +175,8 @@ pub enum TrayEvent {
     SessionEnd,
     DisplayChange,
     TrayLost,
+    Suspend,
+    Resume,
 }
 
 /// Render a crisp 32x32 top-down BGRA bitmap matching the DeckDisplay logo
@@ -263,6 +265,11 @@ mod native {
     const WM_TRAY_ICON: u32 = WM_APP + 42;
     const TRAY_ICON_ID: u32 = 1;
     const ENDSESSION_WAIT_MS: u64 = 3500;
+    const SUSPEND_WAIT_MS: u64 = 2500;
+    const WM_POWERBROADCAST_MSG: u32 = 0x0218;
+    const PBT_APMSUSPEND_CODE: usize = 0x0004;
+    const PBT_APMRESUMESUSPEND_CODE: usize = 0x0007;
+    const PBT_APMRESUMEAUTOMATIC_CODE: usize = 0x0012;
     const SHOW_WINDOW_MSG_NAME: &str = "DeckDisplay.ShowWindow";
 
     struct HookState {
@@ -495,6 +502,36 @@ mod native {
                 }
             }
             return 0;
+        }
+
+        if msg == WM_POWERBROADCAST_MSG {
+            if wparam == PBT_APMSUSPEND_CODE {
+                let active = {
+                    let mut guard = hook_slot().lock().unwrap_or_else(|e| e.into_inner());
+                    guard.as_mut().and_then(|st| {
+                        st.events.push(TrayEvent::Suspend);
+                        st.active_stream.clone()
+                    })
+                };
+                // Stop active streaming and park owned MttVDD before Windows suspends
+                // so SetDisplayConfig does not hit ERROR_ACCESS_DENIED on the lock desktop.
+                if let Some((signals, finished)) = active {
+                    signals.allow_resume.store(false, Ordering::Release);
+                    signals.done.store(true, Ordering::Release);
+                    let deadline = Instant::now() + Duration::from_millis(SUSPEND_WAIT_MS);
+                    while !finished.load(Ordering::Acquire) && Instant::now() < deadline {
+                        sleep_ms(20);
+                    }
+                }
+                return 1;
+            }
+            if wparam == PBT_APMRESUMEAUTOMATIC_CODE || wparam == PBT_APMRESUMESUSPEND_CODE {
+                let mut guard = hook_slot().lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(st) = guard.as_mut() {
+                    st.events.push(TrayEvent::Resume);
+                }
+                return 1;
+            }
         }
 
         if msg == WM_DISPLAYCHANGE {

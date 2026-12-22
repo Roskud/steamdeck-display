@@ -852,12 +852,64 @@ pub(crate) fn crash_recovery() -> Result<()> {
     Ok(())
 }
 
+static ORPHAN_PARK_PENDING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn orphan_park_pending() -> bool {
+    ORPHAN_PARK_PENDING.load(Ordering::Acquire)
+}
+
 pub(super) fn park() -> Result<()> {
     let p = selected(&topology()?.0)?;
     if active(&p) {
         detach(&p)?;
     }
+    ORPHAN_PARK_PENDING.store(false, Ordering::Release);
     Ok(())
+}
+
+/// Park an owned MttVDD output only when no live `--display-worker` holds
+/// `Local\DeckDisplay.MttVDD.Lease`. Non-saving so user layout prefs are kept.
+/// Sets `orphan_park_pending()` if parking fails (e.g. `ERROR_ACCESS_DENIED`
+/// while locked or transitioning to sleep) so the host retries later.
+pub(crate) fn park_if_orphaned(reason: &str) -> Result<bool> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    let handle =
+        unsafe { CreateMutexW(null(), 0, wide(r"Local\DeckDisplay.MttVDD.Lease").as_ptr()) };
+    let error = unsafe { GetLastError() };
+    if handle.is_null() {
+        ORPHAN_PARK_PENDING.store(true, Ordering::Release);
+        return Err(io::Error::from_raw_os_error(error as i32).into());
+    }
+    let _guard = unsafe { OwnedHandle::from_raw_handle(handle) };
+    if error == ERROR_ALREADY_EXISTS {
+        // A live worker owns the display lease; never touch it.
+        return Ok(false);
+    }
+    let p = match selected(&topology()?.0) {
+        Ok(p) => p,
+        Err(e) => {
+            ORPHAN_PARK_PENDING.store(false, Ordering::Release);
+            return Err(e);
+        }
+    };
+    if !active(&p) {
+        ORPHAN_PARK_PENDING.store(false, Ordering::Release);
+        return Ok(false);
+    }
+    match detach(&p) {
+        Ok(()) => {
+            ORPHAN_PARK_PENDING.store(false, Ordering::Release);
+            log(&format!(
+                "VDD cleanup: parked orphaned owned virtual display ({reason})"
+            ));
+            Ok(true)
+        }
+        Err(e) => {
+            ORPHAN_PARK_PENDING.store(true, Ordering::Release);
+            Err(e)
+        }
+    }
 }
 
 // Called exclusively by the disposable lab workflow after fresh provisioning.

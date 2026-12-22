@@ -223,9 +223,9 @@ impl Drop for Display {
                 if !status.success() {
                     mark_virtual_failure(&self.state);
                     log("Display helper could not confirm a clean stop");
-                    if self.activated.load(Ordering::Acquire)
-                        && let Err(error) = vdd::park()
-                    {
+                    // Attempt orphan cleanup even if `activated` wasn't signaled yet
+                    // (worker could exit after SetDisplayConfig but before writing its ack).
+                    if let Err(error) = vdd::park_if_orphaned("helper loss") {
                         log(&format!("VDD cleanup after helper loss failed: {error}"));
                     }
                 }
@@ -244,9 +244,7 @@ impl Drop for Display {
             DISPLAY_STOP_BUDGET.as_millis()
         ));
         let _ = self.child.kill();
-        if self.activated.load(Ordering::Acquire)
-            && let Err(error) = vdd::park()
-        {
+        if let Err(error) = vdd::park_if_orphaned("forced helper stop") {
             log(&format!(
                 "VDD cleanup after forced helper stop failed: {error}"
             ));

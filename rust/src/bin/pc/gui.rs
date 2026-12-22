@@ -104,7 +104,12 @@ enum Msg {
 }
 const DISCOVER_INTERVAL_US: u64 = 10_000_000;
 const SEARCH_INTERVAL_US: u64 = 1_800_000;
+const ORPHAN_PARK_RETRY_US: u64 = 3_000_000;
 const MAX_MANUAL_ADDRESS_LEN: usize = 47;
+
+fn should_retry_orphan_park(has_active: bool, pending: bool, now: u64, next_retry: u64) -> bool {
+    !has_active && pending && now >= next_retry
+}
 
 fn retry_delay_us(attempt: u32) -> u64 {
     SEARCH_INTERVAL_US << attempt.min(3)
@@ -204,8 +209,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
     video.enable_screen_saver();
     let mut window = video.window("DeckDisplay", 760, 550);
     window.position_centered().resizable().allow_highdpi();
-    let preview = arg("--screenshot");
-    if preview.is_some() {
+    if arg("--screenshot").is_some() {
         window.hidden();
     }
     let mut window = window.build()?;
@@ -234,6 +238,18 @@ pub fn run(mut cfg: Value) -> Result<()> {
             && std::env::var("LANG").unwrap_or_default().starts_with("ru"));
     let mut auto = cfg["auto_connect"].as_bool().unwrap_or(!ip.is_empty());
     let has_driver = win::installed();
+    let preview = arg("--screenshot");
+    let mut next_orphan_retry = 0u64;
+    if preview.is_none() && has_driver {
+        match win::vdd::park_if_orphaned("startup") {
+            Ok(true) => {}
+            Ok(false) => {}
+            Err(error) => {
+                log(&format!("VDD cleanup on startup deferred: {error}"));
+                next_orphan_retry = us() + ORPHAN_PARK_RETRY_US;
+            }
+        }
+    }
     let mut extend = cfg["virtual_display"] == true;
     let mut needs_mode = mode_required(&cfg, has_driver);
     let mut recovery_pending = cfg["capture_guard"] == true;
@@ -275,6 +291,20 @@ pub fn run(mut cfg: Value) -> Result<()> {
     let mut previous = None;
     loop {
         let now = us();
+        if preview.is_none()
+            && !close
+            && should_retry_orphan_park(
+                active.is_some(),
+                win::vdd::orphan_park_pending(),
+                now,
+                next_orphan_retry,
+            )
+        {
+            next_orphan_retry = now + ORPHAN_PARK_RETRY_US;
+            if let Err(error) = win::vdd::park_if_orphaned("retry") {
+                log(&format!("VDD cleanup retry deferred: {error}"));
+            }
+        }
         if preview.is_none() && !close {
             if !intent.blocked && !needs_mode && !busy && active.is_none() && now >= next {
                 busy = true;
@@ -709,6 +739,26 @@ pub fn run(mut cfg: Value) -> Result<()> {
                         painted = 0;
                     }
                 }
+                tray::TrayEvent::Suspend => {
+                    searching = false;
+                    connect = None;
+                    if let Some(s) = &active {
+                        s.allow_resume.store(false, Ordering::Release);
+                        s.done.store(true, Ordering::Release);
+                    }
+                    log("power: suspending; stopping active session");
+                    dirty = true;
+                }
+                tray::TrayEvent::Resume => {
+                    next_orphan_retry = 0;
+                    if active.is_none()
+                        && let Err(error) = win::vdd::park_if_orphaned("power resume")
+                    {
+                        log(&format!("VDD cleanup after resume deferred: {error}"));
+                        next_orphan_retry = now + ORPHAN_PARK_RETRY_US;
+                    }
+                    dirty = true;
+                }
             }
         }
         if commit && manual_address_complete(&ip) {
@@ -738,6 +788,9 @@ pub fn run(mut cfg: Value) -> Result<()> {
             cfg["last_address"] = addr.to_string().into();
             cfg["virtual_display"] = extend.into();
             if extend {
+                if let Err(error) = win::vdd::park_if_orphaned("before extend") {
+                    log(&format!("VDD cleanup before extend failed: {error}"));
+                }
                 cfg["virtual_session_open"] = true.into();
                 // If this cannot be saved, do not attach a virtual monitor.
                 save_before_virtual_capture(&mut cfg)?;
@@ -1237,5 +1290,23 @@ mod capture_guard_tests {
     fn unclean_virtual_capture_requires_explicit_mode_selection() {
         assert!(guard_ended_virtual_capture(true, true, false, false));
         assert!(guard_ended_virtual_capture(true, false, true, true));
+    }
+
+    #[test]
+    fn orphan_park_retry_only_runs_when_idle_pending_and_due() {
+        assert!(!should_retry_orphan_park(false, false, 10_000_000, 0));
+        assert!(!should_retry_orphan_park(true, true, 10_000_000, 0));
+        assert!(!should_retry_orphan_park(
+            false,
+            true,
+            2_999_999,
+            ORPHAN_PARK_RETRY_US
+        ));
+        assert!(should_retry_orphan_park(
+            false,
+            true,
+            ORPHAN_PARK_RETRY_US,
+            ORPHAN_PARK_RETRY_US
+        ));
     }
 }
