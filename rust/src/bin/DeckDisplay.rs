@@ -125,6 +125,12 @@ fn run() -> Result<()> {
     if flag("--lab-vdd-cycles") {
         return win::vdd::cycles();
     }
+    if flag("--lab-vdd-crash-parent") {
+        return win::vdd::crash_parent();
+    }
+    if flag("--lab-vdd-crash-recovery") {
+        return win::vdd::crash_recovery();
+    }
     if flag("--lab-wgc") {
         return win::vdd::primary_probe();
     }

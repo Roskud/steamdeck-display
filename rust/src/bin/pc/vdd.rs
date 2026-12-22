@@ -345,6 +345,83 @@ pub(crate) fn cycles() -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn crash_parent() -> Result<()> {
+    if std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
+        || std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
+        || rollback()
+    {
+        return Err("crash parent requires a hosted MttVDD lab".into());
+    }
+    let before = screens();
+    let state = Arc::new(Signals::default());
+    let mut display = Display::start(state.clone())?;
+    let screen = virtual_screen(&before, &mut display, &state)?.ok_or("cancelled")?;
+    ready()?;
+    log(&format!("crash parent activated HMONITOR {}", screen.id));
+    let mut out = io::stdout().lock();
+    out.write_all(b"ready\n")?;
+    out.flush()?;
+    thread::sleep(Duration::from_secs(120));
+    Ok(())
+}
+
+pub(crate) fn crash_recovery() -> Result<()> {
+    if std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
+        || std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
+        || rollback()
+    {
+        return Err("crash recovery requires a hosted MttVDD lab".into());
+    }
+    let original = selected(&topology()?.0)?;
+    if active(&original) {
+        return Err("park the dedicated output first".into());
+    }
+    for attempt in 1..=3 {
+        let before = screens();
+        let mut child = hidden(std::env::current_exe()?)
+            .arg("--lab-vdd-crash-parent")
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut out = child.stdout.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            use io::BufRead;
+            let mut line = String::new();
+            if io::BufReader::new(&mut out).read_line(&mut line).is_ok() {
+                let _ = tx.send(line);
+            }
+        });
+        match rx.recv_timeout(Duration::from_secs(15)) {
+            Ok(line) if line == "ready\n" => (),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("crash parent did not activate on attempt {attempt}").into());
+            }
+        }
+        if !active(&selected(&topology()?.0)?) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("crash parent did not own an active target".into());
+        }
+        child.kill()?;
+        child.wait()?;
+        let mut cleaned = false;
+        for _ in 0..100 {
+            if !active(&selected(&topology()?.0)?) {
+                cleaned = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        if !cleaned || screens().len() != before.len() {
+            return Err(format!("VDD crash cleanup failed on attempt {attempt}").into());
+        }
+        log(&format!("crash cleanup attempt {attempt} verified"));
+    }
+    Ok(())
+}
+
 // Called exclusively by the disposable lab workflow after fresh provisioning.
 // The target must still match the path explicitly supplied by the caller.
 pub(crate) fn park_lab() -> Result<()> {
