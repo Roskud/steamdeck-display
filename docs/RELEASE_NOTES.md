@@ -1,5 +1,8 @@
-## DeckDisplay 3.0.7
+## DeckDisplay 3.0.8
 
+- Включает все изменения неопубликованного тега 3.0.7 и дополнительно исправляет гонку штатного завершения: после получения `BYE` от Deck параллельная видеозапись больше не превращает закрытие сокета Windows в ошибку `10053`. Настоящие обрывы связи и локальные ошибки захвата по-прежнему сохраняют свою диагностику и reconnect-семантику.
+- Rust host/receiver loopback теперь выполняется в CI трижды подряд. Реальный packaged tray smoke запускается в обязательном Windows CI: крестик скрывает окно без остановки процесса, повторный запуск восстанавливает существующий экземпляр, 25 циклов скрытия/показа проверяются на рост handles/потоков/GDI/USER, а завершение сеанса Windows корректно закрывает приложение.
+- В изолированной MttVDD-лаборатории добавлена production-проверка исходной проблемы с расположением: виртуальный экран перемещается строго под основной через Windows, сеанс завершается, новый процесс запускается повторно и подтверждается восстановление позиции «снизу» вместо позиции справа по умолчанию.
 - **Патч `windows-capture 2.0.1` (`host/native/vendor/windows-capture`):**
   - Пул кадров WGC расширен с `1` до `2` буферов (`Create` и `Recreate`) для перекрытия захвата и readback на 60 Гц.
   - D3D11-устройство создаётся на DXGI-адаптере целевого `HMONITOR` (с безопасным fallback на адаптер по умолчанию).
@@ -25,9 +28,13 @@
 - **Ограничение `MttVDD 26.12.3.103`:** в подписанном драйвере нет команды per-output `ATTACH`/`DETACH` (только `RELOAD_DRIVER` и запрещённый `SETDISPLAYCOUNT`), поэтому DeckDisplay безопасно паркует путь через CCD (`active=false`, без `HMONITOR`).
 - **Windows 10 (2004+) / Windows 11, x64:** `DeckDisplay-Setup-x64.exe` или `DeckDisplay-Windows-x64.zip`.
 - **Steam Deck:** распакуйте `DeckDisplay-SteamDeck.tar.gz` в режиме рабочего стола и запустите `./install.sh`.
+- Hosted CI и изолированная MttVDD-лаборатория не заменяют проверку на физическом Steam Deck и ПК с RX 9070 XT. Двухчасовой стрим на этом оборудовании, 90 Гц и HDR отдельно не квалифицированы.
 
 ### English
 
+- Includes every change from the unpublished 3.0.7 tag and additionally fixes the graceful-shutdown race: after a decoded Deck `BYE`, a concurrent Windows video write no longer turns socket closure into error `10053`. Genuine link loss and local capture failures retain their diagnostics and reconnect semantics.
+- Rust host/receiver loopback now runs three times consecutively in CI. Mandatory packaged Windows tray acceptance verifies close-to-tray, single-instance restore, 25 hide/show cycles with handle/thread/GDI/USER accounting, and clean Windows session shutdown.
+- The isolated MttVDD lab now tests the original layout complaint through the production path: it moves the virtual output strictly below the physical primary, stops the host, starts a new process, and verifies restoration below instead of the default right-hand position.
 - **Vendored `windows-capture 2.0.1` fixes (`host/native/vendor/windows-capture`):**
   - Double-buffered WGC frame pool (`numberOfBuffers` `1 → 2` in `Create`/`Recreate`) for 60 Hz capture/readback overlap.
   - Selects the DXGI adapter matching the target `HMONITOR` (with clean fallback to the default adapter).
@@ -53,3 +60,4 @@
 - **Note on `MttVDD 26.12.3.103`:** the signed driver exposes no per-output `ATTACH`/`DETACH` command (only `RELOAD_DRIVER` and forbidden `SETDISPLAYCOUNT`), so DeckDisplay safely parks the output in CCD (`active=false`, no `HMONITOR`).
 - **Windows 10 (2004+) / Windows 11, x64:** run `DeckDisplay-Setup-x64.exe` or extract `DeckDisplay-Windows-x64.zip`.
 - **Steam Deck:** extract `DeckDisplay-SteamDeck.tar.gz` in Desktop Mode and run `./install.sh`.
+- Hosted CI and the isolated MttVDD laboratory do not replace testing on a physical Steam Deck and an RX 9070 XT PC. A two-hour stream on that hardware, 90 Hz, and HDR remain separately unqualified.
