@@ -73,6 +73,8 @@ mod meter;
 mod ota;
 #[path = "pc/stream.rs"]
 mod stream;
+#[path = "pc/tray.rs"]
+mod tray;
 fn apply_capture_recovery(cfg: &mut Value) -> bool {
     if cfg["capture_guard"] != true && cfg["virtual_session_open"] != true {
         return false;

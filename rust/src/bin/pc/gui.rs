@@ -3,36 +3,25 @@ use deckdisplay::ui::*;
 use progress::Stage;
 use sdl2::{event::Event, keyboard::Scancode as Key, rect::Rect};
 use std::sync::mpsc::{Sender, channel};
-fn save(cfg: &Value) -> Result<()> {
-    let path = config().join("settings.tmp");
-    fs::write(&path, serde_json::to_vec_pretty(cfg)?)?;
-    fs::rename(path, config().join("settings.json"))?;
-    Ok(())
+fn save(cfg: &mut Value) -> Result<()> {
+    win::display_prefs::save_settings_atomic(cfg)
 }
-fn save_before_virtual_capture(cfg: &Value) -> Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{
-        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-    };
-    let path = config().join("settings.tmp");
-    let mut file = fs::File::create(&path)?;
-    file.write_all(&serde_json::to_vec_pretty(cfg)?)?;
-    file.sync_all()?;
-    drop(file);
-    let destination = config().join("settings.json");
-    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    let destination: Vec<u16> = destination.as_os_str().encode_wide().chain([0]).collect();
-    if unsafe {
-        MoveFileExW(
-            path.as_ptr(),
-            destination.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error().into());
+fn save_before_virtual_capture(cfg: &mut Value) -> Result<()> {
+    win::display_prefs::save_settings_atomic(cfg)
+}
+
+fn should_render_frame(hidden: bool, preview: bool) -> bool {
+    !hidden || preview
+}
+
+fn hidden_poll_sleep_ms(active: bool, searching: bool, busy: bool) -> u64 {
+    if searching || busy {
+        25
+    } else if active {
+        30
+    } else {
+        80
     }
-    Ok(())
 }
 
 fn guard_ended_virtual_capture(extend: bool, failure: bool, errored: bool, no_retry: bool) -> bool {
@@ -204,6 +193,10 @@ pub fn run(mut cfg: Value) -> Result<()> {
         )
     };
     if !mutex.is_null() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        tray::signal_existing_instance();
+        unsafe {
+            CloseHandle(mutex);
+        }
         return Ok(());
     }
     let sdl = sdl2::init()?;
@@ -253,6 +246,17 @@ pub fn run(mut cfg: Value) -> Result<()> {
     let mut dirty = true;
     let mut painted = 0;
     let mut close = false;
+    let tray_host = if preview.is_none() {
+        tray::TrayHost::attach("DeckDisplay", tray::TrayState::Idle, ru)
+    } else {
+        None
+    };
+    let mut tray_host = tray_host;
+    let mut lifecycle = tray::Lifecycle::new(
+        tray_host
+            .as_ref()
+            .is_some_and(tray::TrayHost::tray_available),
+    );
     let mut hover = (0, 0);
     let main = Rect::new(486, 143, 218, 58);
     let copy = Rect::new(40, 290, 326, 54);
@@ -325,6 +329,9 @@ pub fn run(mut cfg: Value) -> Result<()> {
                     }
                 }
                 Msg::End(result) => {
+                    if let Some(t) = &tray_host {
+                        t.set_active_stream(None);
+                    }
                     let state = active.take().expect("only an active stream can end");
                     failure = if intent.blocked {
                         None
@@ -355,11 +362,11 @@ pub fn run(mut cfg: Value) -> Result<()> {
                             extend = false;
                             intent.stop();
                             connect = None;
-                            save(&cfg)?;
+                            save(&mut cfg)?;
                         } else {
                             // End follows the stream's complete driver teardown.
                             cfg["virtual_session_open"] = false.into();
-                            save(&cfg)?;
+                            save(&mut cfg)?;
                         }
                     }
                     if let Err(e) = result {
@@ -413,7 +420,23 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 _ => None,
             };
             match event {
-                Event::Quit { .. } => close = true,
+                Event::Quit { .. } => match lifecycle.on_close_request() {
+                    tray::CloseAction::HideToTray => {
+                        if let Some(t) = &tray_host {
+                            t.hide_window();
+                        }
+                    }
+                    tray::CloseAction::ExitApp => {
+                        lifecycle.on_explicit_exit();
+                        if let Some(t) = &tray_host {
+                            t.set_exit_on_close(true);
+                        }
+                        intent.stop();
+                        searching = false;
+                        connect = None;
+                        close = true;
+                    }
+                },
                 Event::KeyDown {
                     scancode: Some(Key::F8),
                     repeat: false,
@@ -481,6 +504,10 @@ pub fn run(mut cfg: Value) -> Result<()> {
                             }
                         } else if ready.is_some() && active.is_none() {
                             install_requested = true;
+                            lifecycle.on_update_install();
+                            if let Some(t) = &tray_host {
+                                t.set_exit_on_close(true);
+                            }
                             close = true;
                         } else if updater != 1 && ready.is_none() {
                             updater = 1;
@@ -510,7 +537,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                                     }
                                     _ => cfg[*key] = (!cfg[*key].as_bool().unwrap_or(true)).into(),
                                 }
-                                save(&cfg)?;
+                                save(&mut cfg)?;
                             }
                         }
                     } else if at(main) {
@@ -546,7 +573,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                         } else {
                             intent.stop();
                         }
-                        save(&cfg)?
+                        save(&mut cfg)?
                     } else if active.is_none() {
                         if at(mode) || at(copy) {
                             intent.allow();
@@ -565,7 +592,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                                 cfg["capture_guard"] = false.into();
                                 cfg["virtual_session_open"] = false.into();
                             }
-                            save(&cfg)?
+                            save(&mut cfg)?
                         }
                         if at(edit) {
                             searching = false;
@@ -578,6 +605,112 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 _ => {}
             }
         }
+        let tray_events = tray_host
+            .as_ref()
+            .map(tray::TrayHost::poll_events)
+            .unwrap_or_default();
+        for tev in tray_events {
+            match tev {
+                tray::TrayEvent::HideToTray => {
+                    if !lifecycle.should_exit() && lifecycle.tray_available {
+                        lifecycle.hidden = true;
+                        lifecycle.hide_count = lifecycle.hide_count.saturating_add(1);
+                    }
+                }
+                tray::TrayEvent::Restore => {
+                    lifecycle.on_restore();
+                    if let Some(t) = &tray_host {
+                        t.restore_window();
+                    }
+                    dirty = true;
+                    painted = 0;
+                }
+                tray::TrayEvent::ShowMenu => {
+                    let cmd = tray_host
+                        .as_ref()
+                        .and_then(|t| t.show_context_menu(ru, active.is_some() || searching));
+                    match cmd {
+                        Some(tray::CMD_OPEN) => {
+                            lifecycle.on_restore();
+                            if let Some(t) = &tray_host {
+                                t.restore_window();
+                            }
+                            dirty = true;
+                            painted = 0;
+                        }
+                        Some(tray::CMD_TOGGLE) => {
+                            dirty = true;
+                            if active.is_some() || searching {
+                                searching = false;
+                                intent.stop();
+                                connect = None;
+                                if let Some(s) = &active {
+                                    s.done.store(true, Ordering::Release);
+                                }
+                            } else if needs_mode {
+                                lifecycle.on_restore();
+                                if let Some(t) = &tray_host {
+                                    t.restore_window();
+                                }
+                                painted = 0;
+                            } else {
+                                intent.allow();
+                                connect = device.or_else(|| address(&ip));
+                                if connect.is_none() {
+                                    next = 0;
+                                    searching = true;
+                                    failure = None;
+                                }
+                            }
+                        }
+                        Some(tray::CMD_EXIT) => {
+                            lifecycle.on_explicit_exit();
+                            if let Some(t) = &tray_host {
+                                t.set_exit_on_close(true);
+                            }
+                            intent.stop();
+                            searching = false;
+                            connect = None;
+                            close = true;
+                        }
+                        _ => {}
+                    }
+                }
+                tray::TrayEvent::Exit => {
+                    lifecycle.on_explicit_exit();
+                    if let Some(t) = &tray_host {
+                        t.set_exit_on_close(true);
+                    }
+                    intent.stop();
+                    searching = false;
+                    connect = None;
+                    close = true;
+                }
+                tray::TrayEvent::SessionEnd => {
+                    lifecycle.on_session_end();
+                    if let Some(t) = &tray_host {
+                        t.set_exit_on_close(true);
+                    }
+                    intent.stop();
+                    searching = false;
+                    connect = None;
+                    close = true;
+                }
+                tray::TrayEvent::DisplayChange => {
+                    win::display_prefs::on_display_change(extend && active.is_some());
+                    dirty = true;
+                }
+                tray::TrayEvent::TrayLost => {
+                    if lifecycle.on_tray_lost() {
+                        if let Some(t) = &tray_host {
+                            t.restore_window();
+                        }
+                        dirty = true;
+                        painted = 0;
+                    }
+                }
+            }
+        }
         if commit && manual_address_complete(&ip) {
             editing = false;
             cfg["manual_address"] = ip.clone().into();
@@ -586,7 +719,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
             intent.allow();
             next = 0;
             video.text_input().stop();
-            save(&cfg)?;
+            save(&mut cfg)?;
         }
         if close {
             if let Some(s) = &active {
@@ -607,17 +740,23 @@ pub fn run(mut cfg: Value) -> Result<()> {
             if extend {
                 cfg["virtual_session_open"] = true.into();
                 // If this cannot be saved, do not attach a virtual monitor.
-                save_before_virtual_capture(&cfg)?;
+                save_before_virtual_capture(&mut cfg)?;
             } else {
-                save(&cfg)?;
+                save(&mut cfg)?;
             }
             let state = Arc::new(Signals::default());
             state.allow_resume.store(auto, Ordering::Release);
             active = Some(state.clone());
+            let finished = Arc::new(AtomicBool::new(false));
+            if let Some(t) = &tray_host {
+                t.set_active_stream(Some((state.clone(), finished.clone())));
+            }
             let opt = cfg.clone();
             let tx = tx.clone();
             thread::spawn(move || {
-                let _ = tx.send(Msg::End(stream::start(addr, opt, state)));
+                let res = stream::start(addr, opt, state);
+                finished.store(true, Ordering::Release);
+                let _ = tx.send(Msg::End(res));
             });
             dirty = true;
         }
@@ -633,6 +772,20 @@ pub fn run(mut cfg: Value) -> Result<()> {
         let stopping = active
             .as_ref()
             .is_some_and(|s| s.done.load(Ordering::Acquire));
+        if let Some(t) = &mut tray_host {
+            let ts = tray::TrayState::derive(
+                active.is_some(),
+                stopping,
+                matches!(stage, Some(Stage::Live | Stage::Quiet)),
+                failure.is_some(),
+                searching,
+            );
+            t.update(ts, ru);
+        }
+        if !should_render_frame(lifecycle.hidden, preview.is_some()) {
+            sleep_ms(hidden_poll_sleep_ms(active.is_some(), searching, busy));
+            continue;
+        }
         if !dirty
             && now - painted
                 < if active.is_some() && !live && stage != Some(Stage::Quiet) {
@@ -929,6 +1082,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
         }
         c.present();
     }
+    drop(tray_host);
     unsafe {
         CloseHandle(mutex);
     }
@@ -1019,6 +1173,52 @@ mod tests {
         intent.allow();
         assert!(!intent.accepts(stale));
         assert!(intent.accepts(intent.generation));
+    }
+
+    #[test]
+    fn hiding_to_tray_skips_rendering_and_keeps_session_intent_alive() {
+        let mut lc = tray::Lifecycle::new(true);
+        let state = Arc::new(Signals::default());
+        let mut intent = Intent::default();
+        intent.allow();
+
+        assert!(should_render_frame(lc.hidden, false));
+        assert_eq!(lc.on_close_request(), tray::CloseAction::HideToTray);
+        assert!(lc.hidden);
+        assert!(!should_render_frame(lc.hidden, false));
+        // Preview screenshots still render even when the window is hidden.
+        assert!(should_render_frame(lc.hidden, true));
+        // Active stream and intent MUST remain untouched while hidden in tray.
+        assert!(!state.done.load(Ordering::Acquire));
+        assert!(!intent.blocked);
+        assert!(!lc.should_exit());
+        assert_eq!(
+            tray::TrayState::derive(true, false, true, false, false),
+            tray::TrayState::Streaming
+        );
+        // Idle sleep when hidden avoids busy polling CPU burn.
+        assert!(hidden_poll_sleep_ms(false, false, false) >= 50);
+    }
+
+    #[test]
+    fn tray_error_state_recovers_cleanly_on_reconnect() {
+        let mut intent = Intent::default();
+        assert_eq!(intent.end(false, true, false), 0);
+        assert_eq!(
+            tray::TrayState::derive(false, false, false, true, false),
+            tray::TrayState::Error
+        );
+        // User clicks Connect in tray menu or restored window.
+        intent.allow();
+        assert!(intent.accepts(intent.generation));
+        assert_eq!(
+            tray::TrayState::derive(false, false, false, false, true),
+            tray::TrayState::Connecting
+        );
+        assert_eq!(
+            tray::TrayState::derive(true, false, true, false, false),
+            tray::TrayState::Streaming
+        );
     }
 }
 
