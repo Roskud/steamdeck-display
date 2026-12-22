@@ -59,6 +59,7 @@ struct Signals {
     done: AtomicBool,
     retryable: AtomicBool,
     no_retry: AtomicBool,
+    client_bye: AtomicBool,
     virtual_failure: AtomicBool,
     allow_resume: AtomicBool,
     lost_at: std::sync::OnceLock<std::time::Instant>,

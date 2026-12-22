@@ -251,6 +251,32 @@ fn transport<T>(state: &Signals, result: io::Result<T>) -> io::Result<T> {
     result
 }
 
+fn finish_link(state: &Signals, result: Result<()>) -> Result<()> {
+    // Once the input thread has decoded BYE, a racing video write may report a
+    // socket-close error because the peer is shutting down. Mask only that
+    // specific race: local capture/encoder failures and unexpected link losses
+    // retain their original error and reconnect semantics.
+    let socket_closed = result
+        .as_ref()
+        .err()
+        .and_then(|error| error.downcast_ref::<io::Error>())
+        .is_some_and(|error| {
+            matches!(
+                error.kind(),
+                io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::NotConnected
+            )
+        });
+    if socket_closed && state.client_bye.load(Ordering::Acquire) {
+        Ok(())
+    } else {
+        result
+    }
+}
+
 fn opening_transport<T>(state: &Signals, result: io::Result<T>) -> io::Result<T> {
     if let Err(error) = &result {
         if !state.done.load(Ordering::Acquire) && error.kind() != io::ErrorKind::InvalidData {
@@ -513,17 +539,20 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
     let mut resumed_at_deadline = None;
     loop {
         let attempt = Arc::new(Signals::default());
-        let result = run_link(
-            connection,
-            &hello,
-            &settings,
-            &d,
-            pattern,
-            &mut display,
-            &mut encoder_slot,
-            &state,
+        let result = finish_link(
             &attempt,
-            resumed_at_deadline,
+            run_link(
+                connection,
+                &hello,
+                &settings,
+                &d,
+                pattern,
+                &mut display,
+                &mut encoder_slot,
+                &state,
+                &attempt,
+                resumed_at_deadline,
+            ),
         );
         let blocked = state.done.load(Ordering::Acquire)
             || state.no_retry.load(Ordering::Acquire)
@@ -961,6 +990,21 @@ mod tests {
     }
 
     #[test]
+    fn explicit_bye_makes_a_racing_socket_abort_clean_without_hiding_real_losses() {
+        let state = Signals::default();
+        let aborted: Result<()> = Err(io::Error::from(io::ErrorKind::ConnectionAborted).into());
+        assert!(finish_link(&state, aborted).is_err());
+
+        state.client_bye.store(true, Ordering::Release);
+        let aborted: Result<()> = Err(io::Error::from(io::ErrorKind::ConnectionAborted).into());
+        assert!(finish_link(&state, aborted).is_ok());
+
+        let local_failure: Result<()> = Err("capture failed".into());
+        // Even an explicit BYE must not hide a local capture/encoder failure.
+        assert!(finish_link(&state, local_failure).is_err());
+    }
+
+    #[test]
     fn explicit_bye_during_retained_handshake_fences_another_retry() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1156,6 +1200,7 @@ mod tests {
             worker.join().unwrap();
             assert!(state.done.load(Ordering::Acquire));
             assert_eq!(state.no_retry.load(Ordering::Acquire), explicit);
+            assert_eq!(state.client_bye.load(Ordering::Acquire), explicit);
             assert!(!state.live.load(Ordering::Acquire));
         }
     }

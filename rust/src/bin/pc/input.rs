@@ -409,6 +409,8 @@ impl Input {
                 ),
                 DD_MSG_BYE => {
                     // A decoded BYE is an explicit disconnect, not transport loss.
+                    // A racing video write may still observe the peer's socket close.
+                    state.client_bye.store(true, Ordering::Release);
                     state.no_retry.store(true, Ordering::Release);
                     break;
                 }
