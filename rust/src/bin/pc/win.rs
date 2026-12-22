@@ -153,8 +153,13 @@ pub(super) struct Display {
     child: Child,
     lease: Arc<Mutex<Lease>>,
     state: Arc<Signals>,
+    quarantined: bool,
 }
 impl Display {
+    pub(super) fn keep_active_for_quarantine(&mut self) {
+        self.quarantined = true;
+    }
+
     pub(super) fn start(state: Arc<Signals>) -> Result<Self> {
         display_prefs::begin_activation_guard();
         let mut child = hidden(std::env::current_exe()?)
@@ -188,6 +193,7 @@ impl Display {
             child,
             lease,
             state,
+            quarantined: false,
         })
     }
 
@@ -208,6 +214,16 @@ impl Display {
 }
 impl Drop for Display {
     fn drop(&mut self) {
+        if self.quarantined {
+            // Do not pull the MttVDD target out via SetDisplayConfig while a
+            // quarantined capture worker still holds a live WGC session on it.
+            // Leaving the lease worker alive prevents a driver/DWM teardown stall;
+            // once the quarantined worker exits, park_if_orphaned will clean up.
+            mark_virtual_failure(&self.state);
+            log("Leaving virtual display attached while quarantined capture worker exits");
+            display_prefs::end_activation_guard();
+            return;
+        }
         {
             let mut lease = self.lease.lock().unwrap();
             lease.alive(Instant::now());

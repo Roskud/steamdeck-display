@@ -488,6 +488,14 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
             || state.no_retry.load(Ordering::Acquire)
             || attempt.no_retry.load(Ordering::Acquire)
             || encoder_slot.is_some();
+        if encoder_slot.is_some() {
+            // Never detach MttVDD via SetDisplayConfig under a live unconfirmed WGC worker.
+            if let Some(driver) = display.as_mut() {
+                driver.keep_active_for_quarantine();
+            }
+            state.virtual_failure.store(true, Ordering::Release);
+            state.no_retry.store(true, Ordering::Release);
+        }
         if attempt.no_retry.load(Ordering::Acquire) || encoder_slot.is_some() {
             state.no_retry.store(true, Ordering::Release);
         }
