@@ -401,8 +401,8 @@ pub(crate) fn network_recovery() -> Result<()> {
     }
     fn keyframe(socket: &mut TcpStream) -> Result<()> {
         for _ in 0..8 {
-            let (kind, _, _) = recv(socket)?;
-            if kind == 2 {
+            let (kind, flags, _) = recv(socket)?;
+            if kind == DD_MSG_VIDEO_FRAME && flags & 1 != 0 {
                 return Ok(());
             }
         }
