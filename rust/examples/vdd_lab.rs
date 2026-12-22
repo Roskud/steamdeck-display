@@ -138,41 +138,28 @@ impl OneTimeConsent {
             atomic::{AtomicBool, Ordering},
         };
         use std::time::{Duration, Instant};
-        use windows_sys::Win32::{
-            Foundation::{HWND, LPARAM},
-            UI::WindowsAndMessaging::{
-                BM_CLICK, EnumChildWindows, EnumWindows, GetClassNameW, GetWindowTextLengthW,
-                GetWindowTextW, IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+        use windows::Win32::{
+            Foundation::HWND as UiaHWND,
+            System::Com::{
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+                CoUninitialize,
+            },
+            UI::Accessibility::{
+                CUIAutomation, IUIAutomation, IUIAutomationInvokePattern, TreeScope_Descendants,
+                UIA_ButtonControlTypeId, UIA_InvokePatternId,
             },
         };
+        use windows_sys::Win32::{
+            Foundation::{HWND, LPARAM},
+            UI::WindowsAndMessaging::{EnumWindows, IsWindowVisible},
+        };
 
-        fn text(window: HWND) -> String {
-            unsafe {
-                let mut buffer = vec![0u16; GetWindowTextLengthW(window) as usize + 1];
-                let count = GetWindowTextW(window, buffer.as_mut_ptr(), buffer.len() as i32);
-                String::from_utf16_lossy(&buffer[..count.max(0) as usize])
-            }
-        }
-        fn class_name(window: HWND) -> String {
-            unsafe {
-                let mut class = [0u16; 64];
-                let count = GetClassNameW(window, class.as_mut_ptr(), class.len() as i32);
-                String::from_utf16_lossy(&class[..count.max(0) as usize])
-            }
-        }
         unsafe extern "system" fn top(window: HWND, data: LPARAM) -> i32 {
             unsafe {
                 let windows = &mut *(data as *mut Vec<HWND>);
                 if IsWindowVisible(window) != 0 {
                     windows.push(window);
                 }
-            }
-            1
-        }
-        unsafe extern "system" fn child(window: HWND, data: LPARAM) -> i32 {
-            unsafe {
-                let controls = &mut *(data as *mut Vec<(HWND, String, String)>);
-                controls.push((window, class_name(window), text(window)));
             }
             1
         }
@@ -183,81 +170,108 @@ impl OneTimeConsent {
             let stop = stop.clone();
             let approved = approved.clone();
             std::thread::spawn(move || {
+                unsafe {
+                    if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+                        consent_trace("COM initialization failed");
+                        return;
+                    }
+                }
+                struct ComGuard;
+                impl Drop for ComGuard {
+                    fn drop(&mut self) {
+                        unsafe { CoUninitialize() };
+                    }
+                }
+                let _com = ComGuard;
+                let automation: IUIAutomation =
+                    match unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) } {
+                        Ok(value) => value,
+                        Err(_) => {
+                            consent_trace("UI Automation initialization failed");
+                            return;
+                        }
+                    };
+                let condition = match unsafe { automation.CreateTrueCondition() } {
+                    Ok(value) => value,
+                    Err(_) => return,
+                };
                 let deadline = Instant::now() + Duration::from_secs(120);
                 let mut title_seen = false;
                 let mut publisher_seen = false;
                 let mut button_seen = false;
-                let mut controls_dumped = false;
                 while !stop.load(Ordering::Acquire) && Instant::now() < deadline {
                     let mut windows = Vec::new();
                     unsafe { EnumWindows(Some(top), &mut windows as *mut _ as LPARAM) };
                     for window in windows {
-                        // Exclude the Windows Security app (DirectUIHWND): publisher
-                        // consent is a native modal dialog (#32770).
-                        if class_name(window) != "#32770" {
+                        let Ok(root) = (unsafe { automation.ElementFromHandle(UiaHWND(window)) })
+                        else {
                             continue;
-                        }
-                        let title = text(window);
+                        };
+                        let Ok(title) = (unsafe { root.CurrentName() }) else {
+                            continue;
+                        };
+                        let title = title.to_string();
                         if !matches!(title.as_str(), "Windows Security" | "Безопасность Windows")
                         {
                             continue;
                         }
                         if !title_seen {
                             title_seen = true;
-                            consent_trace("security window found");
+                            consent_trace("security window found through UI Automation");
                         }
-                        let mut controls: Vec<(HWND, String, String)> = Vec::new();
-                        unsafe {
-                            EnumChildWindows(window, Some(child), &mut controls as *mut _ as LPARAM)
+                        let Ok(elements) =
+                            (unsafe { root.FindAll(TreeScope_Descendants, &condition) })
+                        else {
+                            continue;
                         };
-                        let descriptions: Vec<(String, String)> = controls
-                            .iter()
-                            .map(|(_, class, label)| (class.clone(), label.clone()))
-                            .collect();
-                        if !consent_matches(&title, &descriptions) {
-                            if !controls_dumped {
-                                controls_dumped = true;
-                                for (class, label) in descriptions.iter().take(24) {
-                                    let label = label.replace(['\r', '\n'], " ");
-                                    consent_trace(&format!("security control {class}: {label}"));
-                                }
+                        let Ok(length) = (unsafe { elements.Length() }) else {
+                            continue;
+                        };
+                        let mut descriptions = Vec::new();
+                        let mut buttons = Vec::new();
+                        for index in 0..length {
+                            let Ok(element) = (unsafe { elements.GetElement(index) }) else {
+                                continue;
+                            };
+                            let Ok(name) = (unsafe { element.CurrentName() }) else {
+                                continue;
+                            };
+                            let name = name.to_string();
+                            descriptions.push((String::new(), name.clone()));
+                            if unsafe { element.CurrentControlType() }
+                                == Ok(UIA_ButtonControlTypeId)
+                                && install_button("Button", &name)
+                            {
+                                buttons.push(element);
                             }
+                        }
+                        if !consent_matches(&title, &descriptions) {
                             continue;
                         }
                         if !publisher_seen {
                             publisher_seen = true;
                             consent_trace("SignPath Foundation matched");
                         }
-                        if let Some((button, _, _)) = controls
-                            .iter()
-                            .find(|(_, class, label)| install_button(class, label))
-                        {
+                        if let Some(button) = buttons.first() {
                             if !button_seen {
                                 button_seen = true;
                                 consent_trace("Install button found");
                             }
-                            // Approve this exact publisher once. Never touch Always trust or
-                            // the different dialog used for unsigned driver software.
-                            let mut result = 0;
-                            let sent = unsafe {
-                                SendMessageTimeoutW(
-                                    *button,
-                                    BM_CLICK,
-                                    0,
-                                    0,
-                                    SMTO_ABORTIFHUNG,
-                                    2000,
-                                    &mut result,
+                            // Invoke only the exact publisher's Install button. Never touch
+                            // Always trust or the different unsigned-driver dialog.
+                            let invoke = unsafe {
+                                button.GetCurrentPatternAs::<IUIAutomationInvokePattern>(
+                                    UIA_InvokePatternId,
                                 )
                             };
-                            if sent != 0 {
-                                consent_trace("BM_CLICK delivered");
+                            if invoke.is_ok_and(|pattern| unsafe { pattern.Invoke() }.is_ok()) {
+                                consent_trace("UIA Invoke completed");
                                 approved.store(true, Ordering::Release);
                                 return;
                             }
                         }
                     }
-                    std::thread::sleep(Duration::from_millis(100));
+                    std::thread::sleep(Duration::from_millis(250));
                 }
                 if !stop.load(Ordering::Acquire) && !approved.load(Ordering::Acquire) {
                     consent_trace("watch expired without approval");
