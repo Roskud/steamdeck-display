@@ -375,6 +375,7 @@ pub(crate) fn network_recovery() -> Result<()> {
         loop {
             match listener.accept() {
                 Ok((socket, _)) => {
+                    socket.set_nonblocking(false)?;
                     socket.set_read_timeout(Some(Duration::from_secs(15)))?;
                     socket.set_write_timeout(Some(Duration::from_secs(3)))?;
                     return Ok(socket);
@@ -395,12 +396,7 @@ pub(crate) fn network_recovery() -> Result<()> {
             return Err("missing host HELLO".into());
         }
         let hello = b"proto=1\nrole=client\nname=LabDeck\nversion=3.0.1\nmodel=Steam Deck\nwidth=1280\nheight=800\nrefresh=60\nlink=lab\ninstance=vdd-network-recovery\n";
-        let mut packet = Vec::with_capacity(hello.len() + 9);
-        packet.extend_from_slice(&(hello.len() as u32).to_le_bytes());
-        packet.push(DD_MSG_HELLO);
-        packet.extend_from_slice(&0u32.to_le_bytes());
-        packet.extend_from_slice(hello);
-        socket.write_all(&packet)?;
+        send(socket, DD_MSG_HELLO, 0, hello)?;
         Ok(())
     }
     fn keyframe(socket: &mut TcpStream) -> Result<()> {
@@ -413,11 +409,7 @@ pub(crate) fn network_recovery() -> Result<()> {
         Err("no keyframe after connection".into())
     }
     fn stop(socket: &mut TcpStream) -> Result<()> {
-        let reason = b"user";
-        socket.write_all(&(reason.len() as u32).to_le_bytes())?;
-        socket.write_all(&[DD_MSG_BYE])?;
-        socket.write_all(&0u32.to_le_bytes())?;
-        socket.write_all(reason)?;
+        send(socket, DD_MSG_BYE, 0, b"user")?;
         Ok(())
     }
 
