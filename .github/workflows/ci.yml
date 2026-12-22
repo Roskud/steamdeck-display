@@ -216,7 +216,19 @@ jobs:
       - name: Cable topology on a point-to-point link (the Deck's own setup script, DHCP, discovery, streaming)
         run: sudo env "PATH=$PATH" python -m pytest tests/test_link_namespace.py -v -rs
       - name: The real USB gadget over a virtual USB cable
-        run: sudo env "PATH=$PATH" PYTHON="$(which python)" tests/usb_link_e2e.sh
+        run: |
+          set +e
+          sudo env "PATH=$PATH" PYTHON="$(which python)" tests/usb_link_e2e.sh 2>&1 | tee usb-link.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            python - <<'PY'
+          from pathlib import Path
+          lines = Path("usb-link.log").read_text(errors="replace").splitlines()
+          message = "\n".join(lines[-120:]).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+          print(f"::error title=USB virtual cable acceptance::{message}")
+          PY
+          fi
+          exit "$status"
 
   quality:
     name: Native 3.0.0 comparison and acceptance
