@@ -119,9 +119,27 @@ impl GraphicsCaptureApiHandler for Capture {
         let context = frame.device_context();
         let target = self.staging.texture();
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        let mut raw = self.recycle.lock().unwrap().split_off(0);
+        let mut raw = std::mem::take(&mut *self.recycle.lock().unwrap());
+        let raw_tex = frame.as_raw_texture();
         let pitch = unsafe {
-            context.CopyResource(target, frame.as_raw_texture());
+            let mut src_desc = D3D11_TEXTURE2D_DESC::default();
+            raw_tex.GetDesc(&mut src_desc);
+            if src_desc.Width != self.cfg.sw
+                || src_desc.Height != self.cfg.sh
+                || src_desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM
+            {
+                return Err(format!(
+                    "WGC texture mismatch: {}x{} format={} (expected {}x{} format={})",
+                    src_desc.Width,
+                    src_desc.Height,
+                    src_desc.Format.0,
+                    self.cfg.sw,
+                    self.cfg.sh,
+                    DXGI_FORMAT_B8G8R8A8_UNORM.0
+                )
+                .into());
+            }
+            context.CopyResource(target, raw_tex);
             if let Err(err) = context.Map(target, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) {
                 let reason = context
                     .GetDevice()
@@ -134,7 +152,9 @@ impl GraphicsCaptureApiHandler for Capture {
                 return Err("invalid WGC texture pitch".into());
             }
             let len = mapped.RowPitch as usize * fh as usize;
-            raw.resize(len, 0);
+            if raw.len() != len {
+                raw.resize(len, 0);
+            }
             let source = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), len);
             raw.copy_from_slice(source);
             mapped.RowPitch
@@ -166,7 +186,7 @@ impl Converter {
         }
     }
 
-    fn convert(&mut self, source: &[u8], pitch: u32) -> Result<Vec<u8>> {
+    fn convert_into(&mut self, source: &[u8], pitch: u32, pixels: &mut Vec<u8>) -> Result<()> {
         let Config { w, h, sw, sh, .. } = self.cfg;
         let (bgra, stride) = if (sw, sh) == (w, h) {
             (source, pitch)
@@ -202,7 +222,10 @@ impl Converter {
             (dst.buffer(), w * 4)
         };
         let n = (w * h) as usize;
-        let mut pixels = vec![0; n + n / 2];
+        let expected = n + n / 2;
+        if pixels.len() != expected {
+            pixels.resize(expected, 0);
+        }
         let (y, uv) = pixels.split_at_mut(n);
         let mut image = YuvBiPlanarImageMut {
             y_plane: BufferStoreMut::Borrowed(y),
@@ -220,6 +243,13 @@ impl Converter {
             YuvStandardMatrix::Bt709,
             YuvConversionMode::Balanced,
         )?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn convert(&mut self, source: &[u8], pitch: u32) -> Result<Vec<u8>> {
+        let mut pixels = Vec::new();
+        self.convert_into(source, pitch, &mut pixels)?;
         Ok(pixels)
     }
 }
@@ -307,6 +337,7 @@ fn main() -> Result<()> {
         return mf::run(cfg, rx);
     }
     if args[0] == "raw" {
+        let (recycle_tx, recycle_rx) = sync_channel::<Vec<u8>>(1);
         let reader = std::thread::spawn(move || -> Result<()> {
             let mut input = std::io::stdin().lock();
             let mut buf = vec![0; (cfg.sw * cfg.sh * 4) as usize];
@@ -316,11 +347,20 @@ fn main() -> Result<()> {
                 if !read_raw_frame(&mut input, &mut buf)? {
                     return Ok(());
                 }
-                let pixels = converter.convert(&buf, cfg.sw * 4)?;
+                let mut pixels = recycle_rx.try_recv().unwrap_or_default();
+                converter.convert_into(&buf, cfg.sw * 4, &mut pixels)?;
                 tx.send(((start.elapsed().as_nanos() / 100) as i64, pixels))?;
             }
         });
-        mf::run(cfg, rx)?;
+        let mut iter = rx.into_iter();
+        mf::run_with(cfg, |out| {
+            let (ticks, pixels) = iter.next()?;
+            let prev = std::mem::replace(out, pixels);
+            if !prev.is_empty() {
+                let _ = recycle_tx.try_send(prev);
+            }
+            Some(ticks)
+        })?;
         return reader.join().map_err(|_| "reader panicked")?;
     }
     if handle.is_null() {
@@ -333,20 +373,36 @@ fn main() -> Result<()> {
     let return_buf = recycle.clone();
     let (tx, rx) = sync_channel(1);
     std::thread::spawn(move || {
+        const MAX_CONSECUTIVE_CONVERT_ERRORS: u32 = 30;
         let mut converter = Converter::new(cfg);
-        let frames = rx.into_iter().filter_map(move |()| {
-            let (ticks, pitch, raw) = pending.lock().unwrap().take()?;
-            let converted = converter.convert(&raw, pitch);
-            *return_buf.lock().unwrap() = raw;
-            match converted {
-                Ok(pixels) => Some((ticks, pixels)),
-                Err(err) => {
-                    eprintln!("convert: {err:?}");
-                    None
+        let mut consecutive_errors = 0u32;
+        let next_frame = |out: &mut Vec<u8>| -> Option<i64> {
+            loop {
+                rx.recv().ok()?;
+                let Some((ticks, pitch, raw)) = pending.lock().unwrap().take() else {
+                    continue;
+                };
+                let converted = converter.convert_into(&raw, pitch, out);
+                *return_buf.lock().unwrap() = raw;
+                match converted {
+                    Ok(()) => {
+                        consecutive_errors = 0;
+                        return Some(ticks);
+                    }
+                    Err(err) => {
+                        consecutive_errors += 1;
+                        eprintln!(
+                            "convert ({consecutive_errors}/{MAX_CONSECUTIVE_CONVERT_ERRORS}): {err:?}"
+                        );
+                        if consecutive_errors >= MAX_CONSECUTIVE_CONVERT_ERRORS {
+                            eprintln!("too many consecutive convert errors; stopping");
+                            std::process::exit(1);
+                        }
+                    }
                 }
             }
-        });
-        if let Err(err) = mf::run(cfg, frames) {
+        };
+        if let Err(err) = mf::run_with(cfg, next_frame) {
             eprintln!("H264: {err:?}");
             std::process::exit(1);
         }
@@ -498,5 +554,21 @@ mod tests {
         assert!(pacer.accept(0));
         assert!(pacer.accept(10_000_000));
         assert!(!pacer.accept(10_000_001));
+    }
+
+    #[test]
+    fn convert_into_reuses_nv12_output_buffer_without_reallocating() {
+        let config = cfg(30, 18, 18, 10);
+        let mut converter = Converter::new(config);
+        let mut out = Vec::new();
+        let mut out_ptr = None;
+        for salt in 0..4 {
+            let tight = frame(120, 18, salt);
+            converter.convert_into(&tight, 120, &mut out).unwrap();
+            let ptr = out.as_ptr();
+            assert_eq!(*out_ptr.get_or_insert(ptr), ptr);
+            let mut reference = Converter::new(config);
+            assert_eq!(out, reference.convert(&tight, 120).unwrap());
+        }
     }
 }
