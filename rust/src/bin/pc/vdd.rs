@@ -23,13 +23,20 @@ fn check(rc: i32, stage: &str) -> Result<()> {
     }
     Ok(())
 }
+fn pack_virtual_source_mode_index(idx: usize) -> Result<u32> {
+    let mode_idx = u16::try_from(idx)
+        .ok()
+        .filter(|&v| v < u16::MAX)
+        .ok_or("VDD: mode table index overflow")?;
+    // With QDC/SDC_VIRTUAL_MODE_AWARE, wingdi.h packs cloneGroupId in the
+    // low 16 bits (0xFFFF = DISPLAYCONFIG_PATH_CLONE_GROUP_INVALID) and
+    // sourceModeInfoIdx in the high 16 bits.
+    Ok((u32::from(mode_idx) << 16) | 0xFFFF)
+}
 fn source_mode_index(p: &PathInfo) -> usize {
     let raw = unsafe { p.sourceInfo.Anonymous.modeInfoIdx };
-    if p.flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE != 0 {
-        (raw & 0xFFFF) as usize
-    } else {
-        raw as usize
-    }
+    // Always high 16 bits when queried with QDC_VIRTUAL_MODE_AWARE.
+    (raw >> 16) as usize
 }
 fn topology() -> Result<(Vec<PathInfo>, Vec<Mode>)> {
     let flags = QDC_ALL_PATHS | QDC_VIRTUAL_MODE_AWARE;
@@ -279,8 +286,8 @@ fn apply_plan_to_topology(
     let mut paths = base_paths.to_vec();
     let mut modes = base_modes.to_vec();
     let mut p = template;
-    p.flags = DISPLAYCONFIG_PATH_ACTIVE;
-    p.sourceInfo.Anonymous.modeInfoIdx = modes.len() as _;
+    p.flags = (p.flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE) | DISPLAYCONFIG_PATH_ACTIVE;
+    p.sourceInfo.Anonymous.modeInfoIdx = pack_virtual_source_mode_index(modes.len())?;
     modes.push(Mode {
         infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
         id: p.sourceInfo.id,
@@ -938,4 +945,19 @@ pub(crate) fn park_lab() -> Result<()> {
         return Err("initial parking requires a hosted lab".into());
     }
     park()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn virtual_mode_source_index_packs_high_16_bits_and_invalid_clone_group() {
+        let packed = pack_virtual_source_mode_index(5).unwrap();
+        assert_eq!(packed, (5u32 << 16) | 0xFFFF);
+        let mut path = PathInfo::default();
+        path.sourceInfo.Anonymous.modeInfoIdx = packed;
+        assert_eq!(source_mode_index(&path), 5);
+        assert!(pack_virtual_source_mode_index(0xFFFF).is_err());
+    }
 }
