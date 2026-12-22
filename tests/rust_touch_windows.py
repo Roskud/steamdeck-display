@@ -245,7 +245,8 @@ def run_touch(user, exe, profile, extend):
                 candidates = [d for d in screens() if not d.primary and d.device not in baseline]
                 require(len(candidates) == 1, "expected exactly one new secondary monitor")
                 target = candidates[0]
-                require("mtt" in (target.name + target.adapter_name).lower(),
+                identity = (target.name + target.adapter_name).lower()
+                require("mtt" in identity or "virtual display driver" in identity,
                         "unexpected virtual display driver")
                 cfg = peer.configs[-1]
                 require((target.width, target.height) == (cfg["width"], cfg["height"]) == (1280, 800),

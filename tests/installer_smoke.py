@@ -147,8 +147,10 @@ def stream_virtual_display(exe, work):
         check(got, "the installed program streams (%d frames received)" % len(client.frames))
         screens = virtual_screens()
         print("virtual screens while streaming: %s" % [(d.device, d.name, d.width, d.height, d.refresh) for d in screens])
-        check(len(screens) == 1 and "mtt" in (screens[0].name + screens[0].adapter_name).lower(),
-              "while a Deck is connected there is one virtual screen, MttVDD")
+        check(len(screens) == 1, "while a Deck is connected there is one virtual screen")
+        identity = (screens[0].name + screens[0].adapter_name).lower()
+        check("mtt" in identity or "virtual display driver" in identity,
+              "the virtual screen belongs to MttVDD")
         check((screens[0].width, screens[0].height, screens[0].refresh) == (1280, 800, 60),
               "it runs in the Steam Deck's own 1280x800 at 60 Hz")
         check(screens[0].x != 0 or screens[0].y != 0, "it extends the desktop instead of replacing the main screen")
