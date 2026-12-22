@@ -40,8 +40,11 @@ struct Config {
     sw: u32,
     sh: u32,
 }
-// WGC must never wait for a slow transform. Only replace unencoded images.
-type Latest = Arc<Mutex<Option<(i64, Vec<u8>)>>>;
+// WGC must never wait for a slow resize/color conversion while holding its frame buffer.
+// Copy raw BGRA out of the mapped staging texture, unmap immediately, and convert on the encoder thread.
+type RawFrame = (i64, u32, Vec<u8>);
+type LatestRaw = Arc<Mutex<Option<RawFrame>>>;
+type RawRecycle = Arc<Mutex<Vec<u8>>>;
 // Older Windows releases cannot set a target WGC callback interval. Skip
 // excess callbacks before touching the staging texture or converting pixels.
 struct SoftwarePacer {
@@ -73,29 +76,29 @@ impl SoftwarePacer {
 struct Capture {
     cfg: Config,
     tx: SyncSender<()>,
-    latest: Latest,
+    latest: LatestRaw,
+    recycle: RawRecycle,
     staging: StagingTexture,
     pacer: Option<SoftwarePacer>,
     start: Instant,
-    converter: Converter,
 }
 impl GraphicsCaptureApiHandler for Capture {
-    type Flags = (Config, SyncSender<()>, Latest, bool);
+    type Flags = (Config, SyncSender<()>, LatestRaw, RawRecycle, bool);
     type Error = Box<dyn std::error::Error + Send + Sync>;
     fn new(ctx: Context<Self::Flags>) -> Result<Self> {
         Ok(Self {
             cfg: ctx.flags.0,
             tx: ctx.flags.1,
             latest: ctx.flags.2,
+            recycle: ctx.flags.3,
             staging: StagingTexture::new(
                 &ctx.device,
                 ctx.flags.0.sw,
                 ctx.flags.0.sh,
                 DXGI_FORMAT_B8G8R8A8_UNORM,
             )?,
-            pacer: ctx.flags.3.then(|| SoftwarePacer::new(ctx.flags.0.fps)),
+            pacer: ctx.flags.4.then(|| SoftwarePacer::new(ctx.flags.0.fps)),
             start: Instant::now(),
-            converter: Converter::new(ctx.flags.0),
         })
     }
     fn on_frame_arrived(&mut self, frame: &mut Frame, _: InternalCaptureControl) -> Result<()> {
@@ -112,21 +115,33 @@ impl GraphicsCaptureApiHandler for Capture {
             return Ok(());
         }
         // Allocate one staging resource per session instead of one per presentation.
+        // Release the mapped staging readback before any resize or YUV conversion.
         let context = frame.device_context();
         let target = self.staging.texture();
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        let pixels = unsafe {
+        let mut raw = self.recycle.lock().unwrap().split_off(0);
+        let pitch = unsafe {
             context.CopyResource(target, frame.as_raw_texture());
-            context.Map(target, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            if let Err(err) = context.Map(target, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) {
+                let reason = context
+                    .GetDevice()
+                    .map(|dev| dev.GetDeviceRemovedReason())
+                    .ok();
+                return Err(format!("WGC staging Map failed: {err:?} (removed={reason:?})").into());
+            }
             let _guard = Readback(context, target);
             if mapped.pData.is_null() || mapped.RowPitch < fw * 4 {
                 return Err("invalid WGC texture pitch".into());
             }
             let len = mapped.RowPitch as usize * fh as usize;
+            raw.resize(len, 0);
             let source = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), len);
-            self.converter.convert(source, mapped.RowPitch)?
+            raw.copy_from_slice(source);
+            mapped.RowPitch
         };
-        *self.latest.lock().unwrap() = Some((ticks, pixels));
+        if let Some((_, _, old)) = self.latest.lock().unwrap().replace((ticks, pitch, raw)) {
+            *self.recycle.lock().unwrap() = old;
+        }
         if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = self.tx.try_send(()) {
             return Err("encoder stopped".into());
         }
@@ -312,13 +327,25 @@ fn main() -> Result<()> {
         return Err("invalid display".into());
     }
     drop((tx, rx));
-    let latest = Latest::default();
+    let latest = LatestRaw::default();
+    let recycle = RawRecycle::default();
     let pending = latest.clone();
+    let return_buf = recycle.clone();
     let (tx, rx) = sync_channel(1);
     std::thread::spawn(move || {
-        let frames = rx
-            .into_iter()
-            .filter_map(move |()| pending.lock().unwrap().take());
+        let mut converter = Converter::new(cfg);
+        let frames = rx.into_iter().filter_map(move |()| {
+            let (ticks, pitch, raw) = pending.lock().unwrap().take()?;
+            let converted = converter.convert(&raw, pitch);
+            *return_buf.lock().unwrap() = raw;
+            match converted {
+                Ok(pixels) => Some((ticks, pixels)),
+                Err(err) => {
+                    eprintln!("convert: {err:?}");
+                    None
+                }
+            }
+        });
         if let Err(err) = mf::run(cfg, frames) {
             eprintln!("H264: {err:?}");
             std::process::exit(1);
@@ -360,7 +387,7 @@ fn main() -> Result<()> {
         interval,
         DirtyRegionSettings::Default,
         ColorFormat::Bgra8,
-        (cfg, tx, latest, !native_pacing),
+        (cfg, tx, latest, recycle, !native_pacing),
     );
     Capture::start(settings).map_err(|e| format!("{e:?}"))?;
     Ok(())
