@@ -470,6 +470,39 @@ pub(crate) fn network_recovery() -> Result<()> {
         return Err("rapid restart left a retry or active VDD target".into());
     }
     log("network reconnect, rapid restart and VDD cleanup verified");
+
+    // Expire the retained-display window with no listener to reconnect to.
+    // The transport error is expected; leaked display ownership is not.
+    let expired_state = Arc::new(Signals::default());
+    expired_state.allow_resume.store(true, Ordering::Release);
+    let host_state = expired_state.clone();
+    let (expired_tx, expired_rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        let result = stream::start(
+            address,
+            json!({"virtual_display": true, "allow_input": false, "touch_mode": "off"}),
+            host_state,
+        );
+        let _ = expired_tx.send(result);
+    });
+    let mut expired = accept(&listener)?;
+    greet(&mut expired).map_err(|error| format!("expiring session greeting: {error}"))?;
+    keyframe(&mut expired).map_err(|error| format!("expiring session VDD keyframe: {error}"))?;
+    drop(expired);
+    drop(listener);
+    match expired_rx.recv_timeout(Duration::from_secs(20)) {
+        Ok(result) if result.is_err() => (),
+        Ok(_) => return Err("expired network session stopped without a transport error".into()),
+        Err(_) => return Err("host did not stop after the reconnect window expired".into()),
+    }
+    if !expired_state.retryable.load(Ordering::Acquire)
+        || expired_state.no_retry.load(Ordering::Acquire)
+        || expired_state.virtual_failure.load(Ordering::Acquire)
+        || active(&selected(&topology()?.0)?)
+    {
+        return Err("expired reconnect left an invalid retry state or active VDD target".into());
+    }
+    log("expired reconnect window and VDD cleanup verified");
     Ok(())
 }
 
