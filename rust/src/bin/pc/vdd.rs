@@ -23,18 +23,27 @@ fn check(rc: i32, stage: &str) -> Result<()> {
     }
     Ok(())
 }
+fn source_mode_index(p: &PathInfo) -> usize {
+    let raw = unsafe { p.sourceInfo.Anonymous.modeInfoIdx };
+    if p.flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE != 0 {
+        (raw & 0xFFFF) as usize
+    } else {
+        raw as usize
+    }
+}
 fn topology() -> Result<(Vec<PathInfo>, Vec<Mode>)> {
+    let flags = QDC_ALL_PATHS | QDC_VIRTUAL_MODE_AWARE;
     for _ in 0..4 {
         let (mut n, mut m) = (0, 0);
         check(
-            unsafe { GetDisplayConfigBufferSizes(QDC_ALL_PATHS, &mut n, &mut m) } as i32,
+            unsafe { GetDisplayConfigBufferSizes(flags, &mut n, &mut m) } as i32,
             "discovery",
         )?;
         let mut paths = vec![PathInfo::default(); n as usize];
         let mut modes = vec![Mode::default(); m as usize];
         let rc = unsafe {
             QueryDisplayConfig(
-                QDC_ALL_PATHS,
+                flags,
                 &mut n,
                 paths.as_mut_ptr(),
                 &mut m,
@@ -176,7 +185,7 @@ fn apply(paths: &[PathInfo], modes: &[Mode], stage: &str) -> Result<()> {
                     paths.as_ptr(),
                     modes.len() as _,
                     modes.as_ptr(),
-                    SDC_USE_SUPPLIED_DISPLAY_CONFIG | action,
+                    SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_VIRTUAL_MODE_AWARE | action,
                 )
             },
             stage,
@@ -221,7 +230,7 @@ fn active_layout_from_ccd(
     if !active(p) {
         return Ok(None);
     }
-    let idx = unsafe { p.sourceInfo.Anonymous.modeInfoIdx } as usize;
+    let idx = source_mode_index(p);
     let mode = modes
         .get(idx)
         .filter(|m| m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
@@ -314,8 +323,13 @@ fn activate() -> Result<Activation> {
         return Err("VDD activation: target already in use or no primary".into());
     }
     let all_screens = screens();
-    let physical_rects: Vec<display_prefs::RectI32> = all_screens.iter().map(screen_rect).collect();
-    let anchor = anchor_excluding(&all_screens, None).ok_or("VDD: no desktop")?;
+    let owned_gdi = source_gdi_name(&template).ok();
+    let physical_rects: Vec<display_prefs::RectI32> = all_screens
+        .iter()
+        .filter(|s| owned_gdi.as_deref().is_none_or(|name| s.name != name))
+        .map(screen_rect)
+        .collect();
+    let anchor = anchor_excluding(&all_screens, owned_gdi.as_deref()).ok_or("VDD: no desktop")?;
     let saved = display_prefs::load_saved_layout();
     let plan = display_prefs::resolve_restore_plan(
         saved.as_ref(),
@@ -884,6 +898,10 @@ pub(crate) fn park_if_orphaned(reason: &str) -> Result<bool> {
     let _guard = unsafe { OwnedHandle::from_raw_handle(handle) };
     if error == ERROR_ALREADY_EXISTS {
         // A live worker owns the display lease; never touch it.
+        // If called after a forced kill, retry once the worker exits.
+        if reason == "forced helper stop" {
+            ORPHAN_PARK_PENDING.store(true, Ordering::Release);
+        }
         return Ok(false);
     }
     let p = match selected(&topology()?.0) {
