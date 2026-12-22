@@ -147,6 +147,16 @@ fn can_launch_stream(extend: bool, park_in_flight: bool) -> bool {
     !extend || !park_in_flight
 }
 
+fn apply_startup_minimize(lifecycle: &mut tray::Lifecycle, requested: bool) -> bool {
+    if requested && lifecycle.tray_available {
+        lifecycle.hidden = true;
+        lifecycle.hide_count = lifecycle.hide_count.saturating_add(1);
+        true
+    } else {
+        false
+    }
+}
+
 fn try_spawn_orphan_park(
     in_flight: &Arc<AtomicBool>,
     tx: &Sender<Msg>,
@@ -293,7 +303,9 @@ pub fn run(mut cfg: Value) -> Result<()> {
     video.enable_screen_saver();
     let mut window = video.window("DeckDisplay", 760, 550);
     window.position_centered().resizable().allow_highdpi();
-    if arg("--screenshot").is_some() {
+    let preview = arg("--screenshot");
+    let start_minimized = preview.is_none() && flag("--minimized");
+    if preview.is_some() || start_minimized {
         window.hidden();
     }
     let mut window = window.build()?;
@@ -322,7 +334,6 @@ pub fn run(mut cfg: Value) -> Result<()> {
             && std::env::var("LANG").unwrap_or_default().starts_with("ru"));
     let mut auto = cfg["auto_connect"].as_bool().unwrap_or(!ip.is_empty());
     let has_driver = win::installed();
-    let preview = arg("--screenshot");
     let mut next_orphan_retry = 0u64;
     let park_in_flight = Arc::new(AtomicBool::new(false));
     let display_change_in_flight = Arc::new(AtomicBool::new(false));
@@ -353,6 +364,13 @@ pub fn run(mut cfg: Value) -> Result<()> {
             .as_ref()
             .is_some_and(tray::TrayHost::tray_available),
     );
+    if start_minimized && !apply_startup_minimize(&mut lifecycle, true) {
+        if let Some(t) = &tray_host {
+            t.restore_window();
+        } else {
+            c.window_mut().show();
+        }
+    }
     let mut hover = (0, 0);
     let main = Rect::new(486, 143, 218, 58);
     let copy = Rect::new(40, 290, 326, 54);
@@ -576,7 +594,10 @@ pub fn run(mut cfg: Value) -> Result<()> {
                         "size":p.map(|x|x.size),
                         "sent_fps":p.and_then(|x|if x.stage(now)==Stage::Quiet {Some(0)} else {x.fps}),
                         "transport":device.map(|x|link(x.ip())),
-                        "rtt_us":active.as_ref().map(|s|s.rtt.load(Ordering::Relaxed))
+                        "rtt_us":active.as_ref().map(|s|s.rtt.load(Ordering::Relaxed)),
+                        "tray_hidden": lifecycle.hidden,
+                        "tray_available": lifecycle.tray_available,
+                        "orphan_park_pending": win::vdd::orphan_park_pending()
                     });
                     report_status = Some((
                         now,
@@ -1458,5 +1479,24 @@ mod capture_guard_tests {
         assert!(can_launch_stream(true, false));
         assert!(can_launch_stream(false, true));
         assert!(can_launch_stream(false, false));
+    }
+
+    #[test]
+    fn startup_minimize_hides_only_when_tray_is_available() {
+        let mut with_tray = tray::Lifecycle::new(true);
+        assert!(apply_startup_minimize(&mut with_tray, true));
+        assert!(with_tray.hidden);
+        assert_eq!(with_tray.hide_count, 1);
+        assert!(!with_tray.should_exit());
+
+        let mut without_tray = tray::Lifecycle::new(false);
+        assert!(!apply_startup_minimize(&mut without_tray, true));
+        assert!(!without_tray.hidden);
+        assert_eq!(without_tray.hide_count, 0);
+
+        let mut normal = tray::Lifecycle::new(true);
+        assert!(!apply_startup_minimize(&mut normal, false));
+        assert!(!normal.hidden);
+        assert_eq!(normal.hide_count, 0);
     }
 }

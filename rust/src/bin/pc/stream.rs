@@ -86,7 +86,7 @@ impl Drop for Link {
 pub fn helper() -> PathBuf {
     directory().join("deckdisplay-video.exe")
 }
-pub(super) fn packet(input: &mut impl Read) -> io::Result<(u8, u32, Vec<u8>)> {
+pub(super) fn packet_into(input: &mut impl Read, data: &mut Vec<u8>) -> io::Result<(u8, u32)> {
     let mut h = [0; 9];
     input.read_exact(&mut h)?;
     let n = le32(&h[5..]) as usize;
@@ -95,9 +95,15 @@ pub(super) fn packet(input: &mut impl Read) -> io::Result<(u8, u32, Vec<u8>)> {
     }
     // Reserve room for both protocol headers. Send each video frame in one write.
     let prefix = if h[0] == 0 { 0 } else { 24 };
-    let mut data = vec![0; n + prefix];
+    data.resize(n + prefix, 0);
     input.read_exact(&mut data[prefix..])?;
-    Ok((h[0], le32(&h[1..]), data))
+    Ok((h[0], le32(&h[1..])))
+}
+
+pub(super) fn packet(input: &mut impl Read) -> io::Result<(u8, u32, Vec<u8>)> {
+    let mut data = Vec::new();
+    let (kind, ts) = packet_into(input, &mut data)?;
+    Ok((kind, ts, data))
 }
 pub fn selftest() -> Result<()> {
     let out = hidden(helper())
@@ -725,9 +731,14 @@ fn run_link(
         // rx is dropped before worker on every exit (reverse declaration order),
         // releasing a reader blocked in send. Do not join a reader in pipe I/O.
         let (tx, rx) = sync_channel(1);
+        let (reuse_tx, reuse_rx) = sync_channel::<Vec<u8>>(2);
         thread::spawn(move || {
-            while let Ok(p) = packet(&mut stdout) {
-                if tx.send(p).is_err() {
+            loop {
+                let mut buf = reuse_rx.try_recv().unwrap_or_default();
+                let Ok((kind, ts)) = packet_into(&mut stdout, &mut buf) else {
+                    break;
+                };
+                if tx.send((kind, ts, buf)).is_err() {
                     break;
                 }
             }
@@ -809,6 +820,7 @@ fn run_link(
                 cfg.extend_from_slice(&(name.len() as u16).to_le_bytes());
                 cfg.extend_from_slice(&p);
                 cfg.extend_from_slice(name);
+                let _ = reuse_tx.try_send(p);
                 transport(state, send(s, DD_MSG_VIDEO_CONFIG, 0, &cfg))?;
                 has_video_config = true;
             } else {
@@ -824,10 +836,14 @@ fn run_link(
                 p[..4].copy_from_slice(&len.to_le_bytes());
                 p[4] = DD_MSG_VIDEO_FRAME;
                 p[5] = (kind == 2) as u8;
+                p[6] = 0;
+                p[7] = 0;
                 p[8..12].copy_from_slice(&index.to_le_bytes());
                 p[12..16].copy_from_slice(&ts.to_le_bytes());
                 p[16..24].copy_from_slice(&t.to_le_bytes());
-                transport(state, s.write_all(&p))?;
+                let write_res = s.write_all(&p);
+                let _ = reuse_tx.try_send(p);
+                transport(state, write_res)?;
                 let sent = us();
                 meter.peak = meter.peak.max(sent - t);
                 owner.progress.lock().unwrap().sent(sent);
@@ -1155,5 +1171,36 @@ mod tests {
         });
         assert!(ready.wait_timeout(Duration::from_secs(1)));
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn packet_into_reuses_buffer_allocation_and_preserves_prefix() {
+        let mut raw = Vec::new();
+        // Packet 0 (SPS/PPS, kind=0, ts=10, len=3)
+        raw.push(0);
+        raw.extend_from_slice(&10u32.to_le_bytes());
+        raw.extend_from_slice(&3u32.to_le_bytes());
+        raw.extend_from_slice(&[0xAA, 0xBB, 0xCC]);
+        // Packet 1 (IDR, kind=2, ts=20, len=4)
+        raw.push(2);
+        raw.extend_from_slice(&20u32.to_le_bytes());
+        raw.extend_from_slice(&4u32.to_le_bytes());
+        raw.extend_from_slice(&[1, 2, 3, 4]);
+
+        let mut cursor = io::Cursor::new(raw);
+        let mut buf = Vec::with_capacity(64);
+        let cap = buf.capacity();
+        let ptr = buf.as_ptr();
+
+        assert_eq!(packet_into(&mut cursor, &mut buf).unwrap(), (0, 10));
+        assert_eq!(&buf, &[0xAA, 0xBB, 0xCC]);
+        assert_eq!(buf.capacity(), cap);
+        assert_eq!(buf.as_ptr(), ptr);
+
+        assert_eq!(packet_into(&mut cursor, &mut buf).unwrap(), (2, 20));
+        assert_eq!(buf.len(), 24 + 4);
+        assert_eq!(&buf[24..], &[1, 2, 3, 4]);
+        assert_eq!(buf.capacity(), cap);
+        assert_eq!(buf.as_ptr(), ptr);
     }
 }
