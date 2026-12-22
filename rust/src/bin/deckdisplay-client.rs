@@ -766,13 +766,9 @@ fn main() -> Result<(), String> {
         c.clear();
         if let Some(v) = &tex {
             c.copy(v, None, None)?;
-            if stats {
-                panel(&mut c, Rect::new(18, 20, 1020, 68), 14, 0x0a1220);
-                let label = if quiet {
-                    tr("No new frames", "Нет новых кадров")
-                } else {
-                    &report
-                };
+            if let Some(label) = frame_overlay(quiet, stats, ru, &report) {
+                let width = if stats { 1020 } else { 360 };
+                panel(&mut c, Rect::new(18, 20, width, 68), 14, 0x0a1220);
                 font.draw(&mut c, label, 38, 38, 22, MINT, false)
             }
         } else {
@@ -1006,6 +1002,34 @@ fn finger_event(kind: u8, touch_id: i64, finger_id: i64, x: f32, y: f32) -> Even
             dy: 0.,
             pressure: 0.,
         },
+    }
+}
+
+// A quiet capture can be a static desktop, not necessarily a failure.
+// Still surface the absence of new frames even with statistics disabled.
+fn frame_overlay(quiet: bool, stats: bool, ru: bool, report: &str) -> Option<&str> {
+    if quiet {
+        Some(if ru { "Нет новых кадров" } else { "No new frames" })
+    } else {
+        stats.then_some(report)
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+
+    #[test]
+    fn quiet_capture_is_visible_without_optional_statistics() {
+        assert_eq!(frame_overlay(true, false, true, ""), Some("Нет новых кадров"));
+        assert_eq!(frame_overlay(true, false, false, ""), Some("No new frames"));
+        assert_eq!(frame_overlay(true, true, false, "60 FPS"), Some("No new frames"));
+    }
+
+    #[test]
+    fn new_frames_restore_the_users_statistics_preference() {
+        assert_eq!(frame_overlay(false, false, false, "60 FPS"), None);
+        assert_eq!(frame_overlay(false, true, false, "60 FPS"), Some("60 FPS"));
     }
 }
 
