@@ -65,8 +65,11 @@ jobs:
           if ($env:CANDIDATE_RUN -notmatch '^[0-9]{1,20}$' -or
               $env:CANDIDATE_SHA -notmatch '^[a-f0-9]{40}$') { throw 'Invalid build reference' }
           $run = gh run view $env:CANDIDATE_RUN --repo $env:GITHUB_REPOSITORY --json headSha,conclusion,status | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $run.headSha -ne $env:CANDIDATE_SHA -or
-              $run.status -ne 'completed' -or $run.conclusion -ne 'success') { throw 'Unverified CI build' }
+          if ($LASTEXITCODE -ne 0 -or $run.headSha -ne $env:CANDIDATE_SHA) { throw 'Unverified CI build' }
+          $current = $env:CANDIDATE_RUN -eq $env:GITHUB_RUN_ID -and
+            $env:CANDIDATE_SHA -eq $env:GITHUB_SHA -and $run.status -eq 'in_progress'
+          $finished = $run.status -eq 'completed' -and $run.conclusion -eq 'success'
+          if (-not ($current -or $finished)) { throw 'CI build is not a verified candidate' }
       - uses: actions/download-artifact@v4
         with:
           name: DeckDisplay-Windows-x64
