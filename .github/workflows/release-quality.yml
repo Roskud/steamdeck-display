@@ -184,7 +184,9 @@ jobs:
           foreach ($scene in @('pattern', 'text-scroll', 'textured-motion')) {
             $report = Get-Content -LiteralPath "native-report/$scene.json" -Raw
             Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "## Native performance: $scene`n``````json`n$report`n``````"
-            $notice = $report -replace '%', '%25' -replace "`r?`n", ' | '
+            $compact = $report | ConvertFrom-Json
+            foreach ($run in $compact.runs) { $run.PSObject.Properties.Remove('frame_bytes') }
+            $notice = ($compact | ConvertTo-Json -Depth 10 -Compress) -replace '%', '%25'
             Write-Host "::notice title=Native performance $scene::$notice"
           }
       - name: Upload native performance reports
