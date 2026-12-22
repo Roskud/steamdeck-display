@@ -2,9 +2,9 @@
 
     python tests/installer_smoke.py host/dist/DeckDisplay-Setup-x64.exe
 
-On hosted Windows, the fresh default installs the app and MttVDD, verifies the
-dedicated target and uninstalls only that device. A previous 3.0.0 installation
-is then upgraded to the same default MttVDD lifecycle.
+On hosted Windows, a fresh default install and an ordinary update from 3.0.0
+must not install MttVDD. A separate, explicit opt-in then adds the dedicated
+target, which is tested and removed by the owned-device lifecycle.
 The installed program then streams to a client: the virtual screen appears in
 the Deck's 1280x800 at 60 Hz, and when the program is killed outright, the driver takes the
 screen away by itself. Then the program runs the way a person runs it - window, tray icon,
@@ -647,8 +647,8 @@ def reconnect_virtual_display(exe, work, case):
             if root is not None:
                 root.destroy()
 
-def default_install_with_driver(setup, work, app, exe, menu, desktop):
-    """Prove the shipped default installs the app and its MttVDD target."""
+def default_install_without_driver(setup, work, app, exe, menu, desktop):
+    """Prove the default installs only the app, without modifying drivers."""
     if (os.name != "nt" or os.getenv("GITHUB_ACTIONS") != "true"
             or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"):
         print("Skipping hosted-only default installer MttVDD check")
@@ -668,14 +668,9 @@ def default_install_with_driver(setup, work, app, exe, menu, desktop):
               "fresh default install contains the app and its video helper")
         check(os.path.isfile(menu) and os.path.isfile(desktop),
               "fresh default install keeps the Start menu and desktop shortcuts")
-        check(vdisplay.driver_installed(), "fresh default install added MttVDD")
-        check("RESULT installed" in read(os.path.join(app, "virtual-display.log")),
-              "fresh default install invoked the mandatory virtual-display setup")
-        targets = os.path.join(work, "default-targets.log")
-        subprocess.run([exe, "--list-vdd", "--log-file", targets], timeout=120, check=True)
-        lines = [line for line in read(targets).splitlines() if line.startswith("DECKDISPLAY_VDD_TARGET=")]
-        check(len(lines) == 1 and lines[0].endswith("active=false"),
-              "fresh default install exposes exactly one compatible parked MttVDD target")
+        check(not vdisplay.driver_installed(), "fresh default install did not add MttVDD")
+        check(not os.path.exists(os.path.join(app, "virtual-display.log")),
+              "fresh default install did not invoke virtual-display setup")
     finally:
         if os.path.isfile(uninstaller):
             done = subprocess.run([uninstaller, *SILENT], timeout=90)
@@ -684,7 +679,7 @@ def default_install_with_driver(setup, work, app, exe, menu, desktop):
           "default proof left no package or saved installer task selection before legacy upgrade")
     check(not os.path.exists(menu) and not os.path.exists(desktop),
           "default proof removed its shortcuts before the legacy install")
-    check(not vdisplay.driver_installed(), "default uninstall removed its MttVDD device")
+    check(not vdisplay.driver_installed(), "default uninstall left MttVDD absent")
 
 
 
@@ -699,13 +694,16 @@ def install_previous_release(work):
     check(not vdisplay.driver_installed(), "3.0.0 installed without MttVDD")
 
 
-def installer_uses_default_mttvdd():
-    """The installer has one mandatory MttVDD path and no legacy driver task."""
+def installer_uses_opt_in_mttvdd():
+    """The installer has one explicit MttVDD path and no legacy driver task."""
     script = read(os.path.join(ROOT, "host", "installer", "DeckDisplay.iss"))
     check("parsec" not in script.lower(), "the installer contains no legacy driver integration")
     check("parsecrollback" not in script, "there is no optional driver rollback task")
     check(script.count("Parameters := '--install-virtual-display") == 1,
-          "the installer invokes the mandatory virtual-display setup once")
+          "the installer has only one virtual-display setup command")
+    check(re.search(r'^Name: "vdd";.*Flags: unchecked checkedonce$', script, re.MULTILINE)
+          and "not WizardIsTaskSelected('vdd')" in script,
+          "install and update leave the MttVDD task unchecked unless explicitly selected")
     check("CurStepChanged" in script and "ResultCode <> 0" in script,
           "a failed driver installation fails setup instead of silently finishing")
     build = read(os.path.join(ROOT, "host", "build_windows.py"))
@@ -716,7 +714,7 @@ def installer_uses_default_mttvdd():
 
 def main():
     setup = os.path.abspath(sys.argv[1])
-    installer_uses_default_mttvdd()
+    installer_uses_opt_in_mttvdd()
     version = read(os.path.join(ROOT, "VERSION")).strip()
     check(os.path.isfile(setup), "found %s (%.1f MB)" % (setup, os.path.getsize(setup) / 1e6))
     check(vdisplay.is_admin(), "running as administrator")
@@ -731,15 +729,28 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         os.environ["DECKDISPLAY_CONFIG_DIR"] = os.path.join(work, "config")
 
-        default_install_with_driver(setup, work, app, exe, menu, desktop)
+        default_install_without_driver(setup, work, app, exe, menu, desktop)
 
         # ---- upgrade the previous release and opt into the new virtual display ----------------------
         install_previous_release(work)
         os.makedirs(os.environ["DECKDISPLAY_CONFIG_DIR"], exist_ok=True)
-        with open(os.path.join(os.environ["DECKDISPLAY_CONFIG_DIR"], "settings.json"), "w") as cfg:
+        config_path = os.path.join(os.environ["DECKDISPLAY_CONFIG_DIR"], "settings.json")
+        with open(config_path, "w") as cfg:
             json.dump({"virtual_display": True}, cfg)
+        with open(config_path, "rb") as cfg:
+            saved_config = cfg.read()
+        log = os.path.join(work, "setup-no-driver.log")
+        done = subprocess.run([setup, *SILENT, "/LOG=" + log], timeout=120)
+        if done.returncode != 0:
+            print(read(log)[-4000:])
+        check(done.returncode == 0, "ordinary upgrade from 3.0.0 succeeds")
+        check(not vdisplay.driver_installed() and not os.path.exists(os.path.join(app, "virtual-display.log")),
+              "ordinary upgrade does not install MttVDD or run driver setup")
+        with open(config_path, "rb") as cfg:
+            check(cfg.read() == saved_config, "ordinary upgrade preserves the user's settings")
+
         log = os.path.join(work, "setup.log")
-        done = subprocess.run([setup, *SILENT, "/LOG=" + log], timeout=900)
+        done = subprocess.run([setup, *SILENT, "/MERGETASKS=vdd", "/LOG=" + log], timeout=900)
         if done.returncode != 0:
             print(read(log)[-4000:])
         check(done.returncode == 0, "the installer finishes without asking anything (exit code %d)" % done.returncode)
@@ -755,7 +766,7 @@ def main():
         check("RESULT installed" in driver_log, "the installer set up the virtual display")
         check("downloading" not in driver_log and "SignPath Foundation Authenticode" in driver_log,
               "from the shipped pinned MttVDD package, after checking Authenticode - no download")
-        check(vdisplay.driver_installed(), "the default MttVDD device is installed")
+        check(vdisplay.driver_installed(), "the explicitly selected MttVDD device is installed")
         targets = os.path.join(work, "installed-targets.log")
         subprocess.run([exe, "--list-vdd", "--log-file", targets], timeout=120, check=True)
         lines = [line for line in read(targets).splitlines() if line.startswith("DECKDISPLAY_VDD_TARGET=")]
@@ -771,9 +782,16 @@ def main():
             reconnect_virtual_display(exe, work, case)
 
         # ---- installing again (an update) must not disturb anything --------------------------------
-        done = subprocess.run([setup, *SILENT, "/LOG=" + os.path.join(work, "setup2.log")], timeout=900)
+        driver_log = read(os.path.join(app, "virtual-display.log"))
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\DeckDisplay") as key:
+            device_record = winreg.QueryValueEx(key, "MttVDDDevice")
+        done = subprocess.run([setup, *SILENT, "/LOG=" + os.path.join(work, "setup2.log")], timeout=120)
         check(done.returncode == 0, "installing over the existing copy works")
-        check("RESULT present" in read(os.path.join(app, "virtual-display.log")), "the second run leaves the driver alone")
+        check(read(os.path.join(app, "virtual-display.log")) == driver_log,
+              "an update does not repeat the previously selected driver task")
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\DeckDisplay") as key:
+            check(winreg.QueryValueEx(key, "MttVDDDevice") == device_record,
+                  "an ordinary update preserves the owned device record")
         check(vdisplay.driver_installed() and not virtual_screens(), "MttVDD is still there, with no monitor")
 
         # ---- uninstall ---------------------------------------------------------------------------------------

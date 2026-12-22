@@ -56,6 +56,8 @@ Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 [CustomMessages]
 en.DesktopIcon=Create a shortcut on the desktop
 ru.DesktopIcon=Создать ярлык на рабочем столе
+en.InstallVirtualDisplay=Install the MttVDD driver for Extend mode
+ru.InstallVirtualDisplay=Установить драйвер MttVDD для режима «Расширить»
 en.InstallingVirtualDisplay=Installing the MttVDD virtual display driver...
 ru.InstallingVirtualDisplay=Устанавливается драйвер виртуального дисплея MttVDD...
 en.StartProgram=Start DeckDisplay
@@ -65,6 +67,8 @@ ru.VirtualDisplayFailed=Не удалось установить MttVDD. См. v
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:DesktopIcon}"
+; Require a new explicit choice on updates; preserve other saved tasks.
+Name: "vdd"; Description: "{cm:InstallVirtualDisplay}"; Flags: unchecked checkedonce
 
 [InstallDelete]
 Type: files; Name: "{app}\ffmpeg.exe"
@@ -85,7 +89,7 @@ var
   ResultCode: Integer;
   Parameters: String;
 begin
-  if CurStep <> ssPostInstall then
+  if (CurStep <> ssPostInstall) or (not WizardIsTaskSelected('vdd')) then
     exit;
   WizardForm.StatusLabel.Caption := CustomMessage('InstallingVirtualDisplay');
   Parameters := '--install-virtual-display --log-file "' +
