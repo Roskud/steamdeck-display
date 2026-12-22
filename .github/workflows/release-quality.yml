@@ -20,7 +20,7 @@ on:
         type: boolean
         default: false
       touch_extend:
-        description: In addition, explicitly install Parsec in the disposable VM and verify touch on its virtual screen
+        description: In addition, install the default MttVDD in the disposable VM and verify touch on its virtual screen
         type: boolean
         default: false
   workflow_call:
@@ -97,7 +97,7 @@ jobs:
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: python -u tests/rust_touch_windows.py candidate/DeckDisplay/DeckDisplay.exe
-      - name: Validate native touch on an opted-in virtual display
+      - name: Validate native touch on the default MttVDD virtual display
         if: ${{ !cancelled() && steps.unpack.outcome == 'success' && inputs.touch_extend }}
         shell: pwsh
         env:
@@ -109,11 +109,10 @@ jobs:
           $app = Join-Path $env:ProgramFiles 'DeckDisplay'
           $uninstaller = Join-Path $app 'unins000.exe'
           if (Test-Path -LiteralPath $app) { throw 'Expected a clean VM without DeckDisplay' }
-          $env:DECKDISPLAY_DRIVER = "parsec"
           $setup = (Resolve-Path 'candidate-files/DeckDisplay-Setup-x64.exe').Path
           $common = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-')
           try {
-              $install = Start-Process -FilePath $setup -ArgumentList ($common + '/MERGETASKS=parsecrollback') -Wait -PassThru -WindowStyle Hidden
+              $install = Start-Process -FilePath $setup -ArgumentList $common -Wait -PassThru -WindowStyle Hidden
               if ($install.ExitCode -ne 0) { throw "Hosted setup exit $($install.ExitCode)" }
               python -u tests/rust_touch_windows.py (Join-Path $app 'DeckDisplay.exe') --extend
               if ($LASTEXITCODE -ne 0) { throw "Virtual native touch probe exited $LASTEXITCODE" }

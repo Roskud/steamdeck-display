@@ -1,6 +1,7 @@
 //! DeckDisplay v1 wire protocol and shared UI.
 pub mod protocol;
 pub mod ui;
+pub mod vdd_setup;
 pub use protocol::*;
 use std::{
     io::{self, Read, Write},

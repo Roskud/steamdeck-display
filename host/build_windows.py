@@ -23,15 +23,18 @@ APP_DIR = os.path.join(DIST, "DeckDisplay")
 ZIP_PATH = os.path.join(DIST, "DeckDisplay-Windows-x64.zip")
 SETUP_PATH = os.path.join(DIST, "DeckDisplay-Setup-x64.exe")
 
-# The virtual display is Parsec's driver: its installer is fetched from Parsec at build time
-# and shipped unmodified once its signature checks out (add_parsec_driver). Also shipped:
-# the tool that takes away the driver earlier versions installed (MttVDD) - fetched as
-# released, unmodified, and checked against this checksum.
-NEFCON = {
-    "name": "nefcon 1.14.0",
-    "url": "https://github.com/nefarius/nefcon/releases/download/v1.14.0/nefcon_v1.14.0.zip",
-    "sha256": "a15557da24a9efca203158de3b43b0eaf982db231f0194031f1ed428bc13e669",
-    "files": {"x64/nefconc.exe": "nefconc.exe"},
+# The signed MttVDD driver is fetched at build time, pinned by archive and per-file
+# SHA-256, and shipped with every Windows package for offline installation.
+MTTVDD = {
+    "name": "MttVDD 26.12.3 (INF 26.12.3.103)",
+    "url": "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/26.12.3/VirtualDisplayDriver-x64.Driver.Only.zip",
+    "sha256": "9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066",
+    "files": {
+        "MttVDD.cat": "ee3501e3120210e16cf198b57cac55b23f4ad41a58f597199d99c47d6a5f5ac8",
+        "MttVDD.dll": "b0e39e6ea01171f1dca7b047d09100400f40883ce6a4fe1b37eb80ac095d7828",
+        "MttVDD.inf": "2cb2bbf71a3174bc37e5e12be245eb8b767b6b3aac0ab2b36da55ccc61f943b9",
+        "vdd_settings.xml": "f2d9d56cb62ab7f406b47b0c351aebe8b22486e7567953d591f69d439e03a535",
+    },
 }
 
 VERSION_INFO = """\
@@ -60,8 +63,9 @@ DeckDisplay {version} - Steam Deck as a second monitor
 1. On the Steam Deck: install and start DeckDisplay (see the project page).
 2. Launch DeckDisplay.exe and choose Mirror (1) or Extend (2).
    Use Connect or Stop to control discovery. F8 writes diagnostics.json.
-3. Extend requires a dedicated, parked MttVDD 26.12.3 lab target.
-   See docs/vdd-audit.md. Parsec is only for explicit rollback.
+3. The installer sets up signed MttVDD 26.12.3 by default. Extend then uses
+   its single dedicated monitor without environment variables or extra tools.
+   Windows may ask once to approve the SignPath Foundation publisher.
 
 Keep DeckDisplay.exe and deckdisplay-video.exe together.
 
@@ -76,8 +80,10 @@ DeckDisplay {version} - Steam Deck как второй монитор
 1. На Steam Deck: установите и запустите DeckDisplay (см. страницу проекта).
 2. Откройте DeckDisplay.exe, выберите «Дублировать» (1) или «Расширить» (2).
    Кнопка «Стоп» отменяет подключение. F8 сохраняет diagnostics.json.
-3. Для «Расширить» нужен выделенный отключённый монитор MttVDD 26.12.3
-   в тестовой Windows. См. docs/vdd-audit.md. Parsec оставлен для явного отката.
+3. Установщик по умолчанию устанавливает подписанный MttVDD 26.12.3.
+   После этого «Расширить» использует его выделенный монитор без переменных
+   окружения и дополнительных утилит. Windows может один раз запросить
+   подтверждение издателя SignPath Foundation.
 
 Держите DeckDisplay.exe и deckdisplay-video.exe в одной папке.
 
@@ -96,27 +102,20 @@ DeckDisplay Video (deckdisplay-video.exe)
 Windows Graphics Capture and Media Foundation are Windows components.
 See RUST-NOTICES.txt for dependencies of the native helper.
 
-Parsec Virtual Display Driver (drivers\\parsec-vdd-0.45.0.0.exe)
----------------------------------------------------------------
-Parsec's own driver installer, unmodified, as published at
-{parsec_url}
-(SHA-256 {parsec_sha256}). It is run only when you ask for the virtual
-display (in the installer or in the program), and only after Windows has confirmed its
-signature by Parsec Cloud, Inc. The driver is Parsec's software under Parsec's terms
-(https://parsec.app). DeckDisplay talks to it the way
-https://github.com/nomi-san/parsec-vdd documents (core/parsec-vdd.h, BSD-style licence,
-Copyright (c) 2023 Nguyen Duy).
+Virtual Display Driver / MttVDD (drivers\\vdd)
+-----------------------------------------------
+The signed driver package, unmodified, as published at
+{mttvdd_url}
+Archive SHA-256: {mttvdd_sha256}. Every packaged file is checked again by its
+own pinned SHA-256 before installation; Windows Authenticode must accept the
+catalog and driver DLL. DeckDisplay never adds a trusted publisher and asks
+SetupAPI to create only its dedicated root-enumerated device.
 
-nefcon (drivers\\vdd\\nefconc.exe)
----------------------------------
-The driver tool by Nefarius, unmodified; it removes the virtual display driver
-(Virtual Display Driver, MttVDD) that DeckDisplay 2.1 and older installed.
+  Version: {mttvdd_name}
+  Source:  https://github.com/VirtualDrivers/Virtual-Display-Driver
+  License: MIT License, Copyright (c) 2024 Virtual Display
 
-  Version: {nefcon_name}
-  Source:  https://github.com/nefarius/nefcon
-  License: MIT License, Copyright (c) 2022-2026 Nefarius Software Solutions e.U.
-
-The MIT License, under which nefcon is provided:
+The MIT License, under which MttVDD is provided:
 
   Permission is hereby granted, free of charge, to any person obtaining a copy of this
   software and associated documentation files (the "Software"), to deal in the Software
@@ -166,32 +165,19 @@ def fetch(item) -> str:
     return path
 
 
-def add_parsec_driver(app_dir: str) -> str:
-    """Puts Parsec's own, unmodified driver installer into <app>/drivers, so that installing
-    the virtual display needs no download (Parsec's server is not reachable everywhere).
-    It must carry a signature by Parsec that Windows trusts - checked here and again before
-    it is run on a PC."""
-    from deckdisplay_host.parsecvdd import INSTALLER_NAME, INSTALLER_URL, SIGNERS, signature
-    path = fetch({"url": INSTALLER_URL})
-    trusted, signer = signature(path)
-    with open(path, "rb") as fh:
-        digest = hashlib.sha256(fh.read()).hexdigest()
-    print("Parsec driver installer: %s, %s, signed by %s" % (digest, "trusted" if trusted else "NOT trusted", signer))
-    if not (trusted and any(name.lower() in signer.lower() for name in SIGNERS)):
-        raise SystemExit("the downloaded Parsec driver installer is not signed by Parsec")
-    os.makedirs(os.path.join(app_dir, "drivers"), exist_ok=True)
-    shutil.copy2(path, os.path.join(app_dir, "drivers", INSTALLER_NAME))
-    return digest
-
-
 def add_virtual_display(app_dir: str) -> None:
-    """Puts the tool that removes the old virtual display driver into <app>/drivers/vdd."""
+    """Ship the complete pinned MttVDD package for offline default installation."""
     dest = os.path.join(app_dir, "drivers", "vdd")
     os.makedirs(dest, exist_ok=True)
-    with zipfile.ZipFile(fetch(NEFCON)) as archive:
-        for member, name in NEFCON["files"].items():
-            with archive.open(member) as source, open(os.path.join(dest, name), "wb") as out:
-                shutil.copyfileobj(source, out)
+    with zipfile.ZipFile(fetch(MTTVDD)) as archive:
+        for name, expected in MTTVDD["files"].items():
+            data = archive.read(name)
+            actual = hashlib.sha256(data).hexdigest()
+            if actual != expected:
+                raise SystemExit("%s has checksum %s, expected %s" % (name, actual, expected))
+            with open(os.path.join(dest, name), "wb") as out:
+                out.write(data)
+    print("Pinned MttVDD package and all four file hashes verified")
 
 
 def find_inno_setup() -> str:
@@ -212,7 +198,6 @@ def main() -> int:
     version = open(os.path.join(ROOT, "VERSION"), encoding="utf-8").read().strip()
     sys.path.insert(0, HERE)
     import deckdisplay_host
-    from deckdisplay_host.parsecvdd import INSTALLER_URL
     if deckdisplay_host.__version__ != version:
         print("VERSION (%s) and deckdisplay_host.__version__ (%s) differ" % (version, deckdisplay_host.__version__))
         return 1
@@ -233,10 +218,9 @@ def main() -> int:
     shutil.copy2(os.path.join(target, "release", "deckdisplay-video.exe"), APP_DIR)
     run([sys.executable, os.path.join(native, "notices.py"), APP_DIR], cwd=native)
     add_virtual_display(APP_DIR)
-    parsec_sha256 = add_parsec_driver(APP_DIR)
     with open(os.path.join(APP_DIR, "THIRD-PARTY-NOTICES.txt"), "w", encoding="utf-8") as fh:
         fh.write(NOTICES.format(
-                                parsec_url=INSTALLER_URL, parsec_sha256=parsec_sha256, nefcon_name=NEFCON["name"]))
+            mttvdd_url=MTTVDD["url"], mttvdd_sha256=MTTVDD["sha256"], mttvdd_name=MTTVDD["name"]))
     shutil.copy2(os.path.join(ROOT, "LICENSE"), os.path.join(APP_DIR, "LICENSE.txt"))
     with open(os.path.join(APP_DIR, "README.txt"), "w", encoding="utf-8-sig") as fh:
         fh.write(README_TXT.format(version=version))

@@ -54,17 +54,16 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [CustomMessages]
-en.VirtualDisplay=Rollback only — install Parsec (requires DECKDISPLAY_DRIVER=parsec to use)
-ru.VirtualDisplay=Только для отката — установить Parsec (для запуска нужен DECKDISPLAY_DRIVER=parsec)
 en.DesktopIcon=Create a shortcut on the desktop
 ru.DesktopIcon=Создать ярлык на рабочем столе
-en.InstallingVirtualDisplay=Installing the Parsec virtual display driver...
-ru.InstallingVirtualDisplay=Устанавливается драйвер виртуального дисплея Parsec...
+en.InstallingVirtualDisplay=Installing the MttVDD virtual display driver...
+ru.InstallingVirtualDisplay=Устанавливается драйвер виртуального дисплея MttVDD...
 en.StartProgram=Start DeckDisplay
 ru.StartProgram=Запустить DeckDisplay
+en.VirtualDisplayFailed=MttVDD could not be installed. See virtual-display.log in the DeckDisplay folder. No trusted certificates or Windows security settings were changed.
+ru.VirtualDisplayFailed=Не удалось установить MttVDD. См. virtual-display.log в папке DeckDisplay. Доверенные сертификаты и настройки безопасности Windows не изменялись.
 
 [Tasks]
-Name: "parsecrollback"; Description: "{cm:VirtualDisplay}"; Flags: unchecked checkedonce
 Name: "desktopicon"; Description: "{cm:DesktopIcon}"
 
 [InstallDelete]
@@ -78,12 +77,26 @@ Name: "{autoprograms}\DeckDisplay"; Filename: "{app}\DeckDisplay.exe"
 Name: "{autodesktop}\DeckDisplay"; Filename: "{app}\DeckDisplay.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\DeckDisplay.exe"; Parameters: "--install-virtual-display --parsec-rollback --log-file ""{app}\virtual-display.log"""; \
-    StatusMsg: "{cm:InstallingVirtualDisplay}"; Flags: runhidden waituntilterminated; Tasks: parsecrollback
 Filename: "{app}\DeckDisplay.exe"; Description: "{cm:StartProgram}"; Flags: nowait postinstall skipifsilent runasoriginaluser unchecked
 
+[Code]
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ResultCode: Integer;
+  Parameters: String;
+begin
+  if CurStep <> ssPostInstall then
+    exit;
+  WizardForm.StatusLabel.Caption := CustomMessage('InstallingVirtualDisplay');
+  Parameters := '--install-virtual-display --log-file "' +
+    ExpandConstant('{app}\virtual-display.log') + '"';
+  if (not Exec(ExpandConstant('{app}\DeckDisplay.exe'), Parameters, '',
+       SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+    RaiseException(CustomMessage('VirtualDisplayFailed'));
+end;
+
 [UninstallRun]
-; Takes the virtual display away again - but only if this program installed it.
+; Removes only the exact MttVDD device instance created by DeckDisplay.
 Filename: "{app}\DeckDisplay.exe"; Parameters: "--remove-virtual-display --log-file ""{app}\virtual-display.log"""; \
     Flags: runhidden waituntilterminated; RunOnceId: "RemoveVirtualDisplay"
 

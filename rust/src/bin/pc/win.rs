@@ -1,30 +1,15 @@
 use super::*;
 #[path = "vdd.rs"]
 pub(super) mod vdd;
-pub(super) fn rollback() -> bool {
-    std::env::var("DECKDISPLAY_DRIVER").as_deref() == Ok("parsec")
-}
 pub fn installed() -> bool {
-    if rollback() {
-        parsec_installed()
-    } else {
-        vdd::installed()
-    }
+    vdd::installed()
 }
-use sha2::{Digest, Sha256};
 use std::{
-    collections::HashSet,
     ptr::{null, null_mut},
     sync::Mutex,
     time::Instant,
 };
-use windows_sys::{
-    Win32::{
-        Devices::DeviceAndDriverInstallation::*, Foundation::*, Graphics::Gdi::*,
-        Storage::FileSystem::*, System::IO::*,
-    },
-    core::GUID,
-};
+use windows_sys::Win32::{Foundation::*, Graphics::Gdi::*};
 use winreg::{RegKey, enums::*};
 #[derive(Clone, Debug, Default)]
 pub struct Screen {
@@ -50,21 +35,6 @@ pub fn screens() -> Vec<Screen> {
             info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
             if GetMonitorInfoW(m, &mut info.monitorInfo) != 0 {
                 let r = info.monitorInfo.rcMonitor;
-                let mut d = DISPLAY_DEVICEW::default();
-                d.cb = size_of::<DISPLAY_DEVICEW>() as u32;
-                let mut parsec = false;
-                for index in 0..64 {
-                    if EnumDisplayDevicesW(null(), index, &mut d, 0) == 0 {
-                        break;
-                    }
-                    if string(&d.DeviceName) == string(&info.szDevice) {
-                        parsec = string(&d.DeviceString).to_lowercase().contains("parsec");
-                        break;
-                    }
-                }
-                if EnumDisplayDevicesW(info.szDevice.as_ptr(), 0, &mut d, 0) != 0 {
-                    parsec |= string(&d.DeviceString).to_lowercase().contains("parsec")
-                }
                 (*(ptr as *mut Vec<Screen>)).push(Screen {
                     id: m as usize,
                     name: string(&info.szDevice),
@@ -73,7 +43,7 @@ pub fn screens() -> Vec<Screen> {
                     w: r.right - r.left,
                     h: r.bottom - r.top,
                     primary: info.monitorInfo.dwFlags & 1 != 0,
-                    virtual_deck: parsec,
+                    virtual_deck: false,
                 });
             }
             1
@@ -93,201 +63,27 @@ pub(super) fn virtual_screen(
     state: &Signals,
 ) -> Result<Option<Screen>> {
     let deadline = Instant::now() + DISPLAY_SETUP_TIMEOUT;
-    if !rollback() {
-        let mut reason = String::from("VDD activation timeout");
-        while Instant::now() < deadline {
-            if state.done.load(Ordering::Acquire) {
-                return Ok(None);
-            }
-            display.progress()?;
-            if display.activated.load(Ordering::Acquire) {
-                match vdd::ready() {
-                    Ok(d) if !before.iter().any(|b| b.name == d.name) => return Ok(Some(d)),
-                    Ok(_) => reason = "VDD: existing source".into(),
-                    Err(e) => reason = e.to_string(),
-                }
-            }
-            sleep_ms(100);
-        }
-        mark_virtual_failure(state);
-        return Err(reason.into());
-    }
-    let mut attempted = HashSet::new();
+    let mut reason = String::from("VDD activation timeout");
     while Instant::now() < deadline {
         if state.done.load(Ordering::Acquire) {
             return Ok(None);
         }
         display.progress()?;
-        if let Some(d) = screens()
-            .into_iter()
-            .find(|d| d.virtual_deck && !d.primary && !before.iter().any(|b| b.name == d.name))
-        {
-            if state.done.load(Ordering::Acquire) {
-                return Ok(None);
-            }
-            display.progress()?;
-            let name = wide(&d.name);
-            let mut m = DEVMODEW::default();
-            m.dmSize = size_of::<DEVMODEW>() as u16;
-            if unsafe { EnumDisplaySettingsW(name.as_ptr(), ENUM_CURRENT_SETTINGS, &mut m) } != 0 {
-                if state.done.load(Ordering::Acquire) {
-                    return Ok(None);
-                }
-                display.progress()?;
-                if (m.dmPelsWidth, m.dmPelsHeight, m.dmDisplayFrequency) == (1280, 800, 60) {
-                    sleep_ms(350);
-                    if state.done.load(Ordering::Acquire) {
-                        return Ok(None);
-                    }
-                    display.progress()?;
-                    if let Some(new) = screens()
-                        .into_iter()
-                        .find(|s| s.name == d.name && s.w == 1280 && s.h == 800)
-                    {
-                        if state.done.load(Ordering::Acquire) {
-                            return Ok(None);
-                        }
-                        display.progress()?;
-                        return Ok(Some(new));
-                    }
-                } else if attempted.insert(d.name) {
-                    m.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
-                    m.dmPelsWidth = 1280;
-                    m.dmPelsHeight = 800;
-                    m.dmDisplayFrequency = 60;
-                    let result = unsafe {
-                        ChangeDisplaySettingsExW(name.as_ptr(), &m, null_mut(), 0, null())
-                    };
-                    if result != 0 {
-                        log(&format!("mode change: {result}"));
-                        mark_virtual_failure(state);
-                        return Err("Parsec rejected the 1280x800 display mode".into());
-                    }
-                    sleep_ms(350);
-                }
+        if display.activated.load(Ordering::Acquire) {
+            match vdd::ready() {
+                Ok(d) if !before.iter().any(|b| b.name == d.name) => return Ok(Some(d)),
+                Ok(_) => reason = "VDD: existing source".into(),
+                Err(e) => reason = e.to_string(),
             }
         }
-        sleep_ms(150);
+        sleep_ms(100);
     }
     mark_virtual_failure(state);
-    Err("Parsec 1280x800 unavailable".into())
+    Err(reason.into())
 }
 
-fn adapter() -> Result<HANDLE> {
-    unsafe {
-        let guid = GUID::from_u128(0x00b41627_04c4_429e_a26e_0265cf50c8fa);
-        let set = SetupDiGetClassDevsW(
-            &guid,
-            null(),
-            null_mut(),
-            DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
-        );
-        if set as isize == -1 {
-            return Err(io::Error::last_os_error().into());
-        }
-        let mut data = SP_DEVICE_INTERFACE_DATA::default();
-        data.cbSize = size_of::<SP_DEVICE_INTERFACE_DATA>() as u32;
-        let mut found = INVALID_HANDLE_VALUE;
-        for i in 0..32 {
-            if SetupDiEnumDeviceInterfaces(set, null(), &guid, i, &mut data) == 0 {
-                break;
-            }
-            let mut buf = [0u32; 1024];
-            buf[0] = size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
-            if SetupDiGetDeviceInterfaceDetailW(
-                set,
-                &data,
-                buf.as_mut_ptr().cast(),
-                4096,
-                null_mut(),
-                null_mut(),
-            ) == 0
-            {
-                continue;
-            }
-            found = CreateFileW(
-                buf.as_ptr().add(1).cast(),
-                GENERIC_READ | GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                null(),
-                OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
-                null_mut(),
-            );
-            if found != INVALID_HANDLE_VALUE {
-                break;
-            }
-        }
-        SetupDiDestroyDeviceInfoList(set);
-        if found == INVALID_HANDLE_VALUE {
-            return Err("Parsec driver unavailable".into());
-        }
-        Ok(found)
-    }
-}
 pub fn worker() -> Result<()> {
-    if !rollback() {
-        return vdd::worker();
-    }
-    let h = adapter()?;
-    let ctl = |code: u32, index: u16| -> io::Result<u32> {
-        let mut data = [0u8; 32];
-        data[..2].copy_from_slice(&index.to_be_bytes());
-        let mut out = 0u32;
-        let mut len = 0;
-        if unsafe {
-            DeviceIoControl(
-                h,
-                code,
-                data.as_ptr().cast(),
-                32,
-                (&mut out as *mut u32).cast(),
-                4,
-                &mut len,
-                null_mut(),
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(out)
-    };
-    let index = u16::try_from(ctl(0x22e004, 0)?)?;
-    let mut b = [0];
-    let mut stdin = io::stdin().lock();
-    // Consume a lease byte before touching the adapter. On EOF the owner is
-    // already stopping; do not let an extra periodic heartbeat delay unplug.
-    while stdin.read_exact(&mut b).is_ok() && b[0] == 1 && ctl(0x22a00c, 0).is_ok() {}
-    let stopped = Instant::now();
-    log("Parsec display worker: unplug requested");
-    let unplug = ctl(0x22a008, index);
-    log(&format!(
-        "Parsec display worker: unplug returned after {} ms ({})",
-        stopped.elapsed().as_millis(),
-        if unplug.is_ok() { "ok" } else { "failed" }
-    ));
-    if unplug.is_ok() {
-        // Preserve the driver's existing post-remove update; it is distinct
-        // from the periodic heartbeat stopped by closing the lease.
-        log("Parsec display worker: post-unplug update requested");
-        let update = ctl(0x22a00c, 0);
-        log(&format!(
-            "Parsec display worker: post-unplug update returned after {} ms ({})",
-            stopped.elapsed().as_millis(),
-            if update.is_ok() { "ok" } else { "failed" }
-        ));
-    }
-    let close_result = unsafe { CloseHandle(h) };
-    log(&format!(
-        "Parsec display worker: adapter handle closed after {} ms ({})",
-        stopped.elapsed().as_millis(),
-        if close_result != 0 { "ok" } else { "failed" }
-    ));
-    unplug?;
-    if close_result == 0 {
-        return Err("Parsec adapter handle did not close cleanly".into());
-    }
-    Ok(())
+    vdd::worker()
 }
 // The plug-in worker is only kept alive while its owning session advances.
 const LEASE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -365,16 +161,14 @@ impl Display {
             .spawn()
             .inspect_err(|_| mark_virtual_failure(&state))?;
         let activated = Arc::new(AtomicBool::new(false));
-        if !rollback() {
-            let signal = activated.clone();
-            let mut out = child.stdout.take().unwrap();
-            thread::spawn(move || {
-                let mut msg = [0; 2];
-                if out.read_exact(&mut msg).is_ok() && msg == *b"1\n" {
-                    signal.store(true, Ordering::Release)
-                }
-            });
-        }
+        let signal = activated.clone();
+        let mut out = child.stdout.take().unwrap();
+        thread::spawn(move || {
+            let mut msg = [0; 2];
+            if out.read_exact(&mut msg).is_ok() && msg == *b"1\n" {
+                signal.store(true, Ordering::Release)
+            }
+        });
         let pipe = child.stdin.take().unwrap();
         let lease = Arc::new(Mutex::new(Lease::Active(Instant::now())));
         let heartbeat = lease.clone();
@@ -442,73 +236,44 @@ impl Drop for Display {
     }
 }
 
-fn checked(name: &str, digest: &str, args: &[&str]) -> Result<()> {
-    let exe = directory().join("drivers").join(name);
-    if format!("{:X}", Sha256::digest(std::fs::read(&exe)?)) != digest {
-        return Err("driver hash mismatch".into());
-    }
-    if !matches!(hidden(exe).args(args).status()?.code(), Some(0 | 3010)) {
-        return Err("driver installer failed".into());
-    }
-    Ok(())
-}
-pub fn parsec_installed() -> bool {
-    let lm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    [KEY_WOW64_32KEY, KEY_WOW64_64KEY].iter().any(|f| {
-        lm.open_subkey_with_flags(
-            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ParsecVDD",
-            KEY_READ | f,
-        )
-        .is_ok()
-    })
-}
 pub fn setup(install: bool) -> Result<&'static str> {
     let (key, _) = RegKey::predef(HKEY_LOCAL_MACHINE).create_subkey(r"SOFTWARE\DeckDisplay")?;
-    let has = |s: &str| key.get_value::<u32, _>(s).unwrap_or_default() != 0;
-    if !rollback() && !(install && flag("--parsec-rollback")) {
-        return if install {
-            Err("VDD requires explicit lab provisioning".into())
-        } else {
-            Ok("preserved")
-        };
-    }
-    let k = "ParsecVirtualDisplay";
+    const OWNER: &str = "MttVDDDevice";
     if install {
-        if parsec_installed() {
+        if vdd::installed() {
             return Ok("present");
         }
-        checked(
-            "parsec-vdd-0.45.0.0.exe",
-            "E23332448FDAF5AA017CB308DB5EF6855FAC526A7DED05D80C039404126D5362",
-            &["/S"],
-        )?;
-        if !parsec_installed() {
-            return Err("Parsec installation failed".into());
+        if vdd::any_device()? {
+            return Err("An existing MttVDD device is not the single supported 26.12.3.103 target; leaving it unchanged".into());
         }
-        log("Verified pinned package signed by Parsec Cloud");
-        key.set_value(k, &1u32)?;
-        Ok("installed")
-    } else {
-        if !has(k) {
-            return Ok("not_ours");
-        }
-        if parsec_installed() {
-            let path = PathBuf::from(std::env::var_os("ProgramFiles").ok_or("ProgramFiles")?)
-                .join(r"Parsec Virtual Display Driver\uninstall.exe");
-            hidden(path).arg("/S").status()?;
-            for _ in 0..100 {
-                if !parsec_installed() {
-                    break;
-                }
-                sleep_ms(200)
+        let package = directory().join("drivers").join("vdd");
+        let installed = vdd_setup::install_package(&package, false)?;
+        key.set_value(OWNER, &installed.instance_id)?;
+        for _ in 0..300 {
+            if vdd::installed() {
+                vdd::park()?;
+                log(
+                    "Verified pinned MttVDD package and SignPath Foundation Authenticode signatures",
+                );
+                return Ok(if installed.reboot {
+                    "reboot"
+                } else {
+                    "installed"
+                });
             }
-            if parsec_installed() {
-                return Err("Parsec uninstall failed".into());
-            }
+            sleep_ms(100);
         }
-        key.delete_value(k)?;
-        Ok("removed")
+        return Err(
+            "MttVDD was installed but its dedicated target did not become available".into(),
+        );
     }
+    let Ok(instance) = key.get_value::<String, _>(OWNER) else {
+        return Ok("not_ours");
+    };
+    vdd_setup::remove_device(&instance)?;
+    vdd_setup::remove_owned_files(&directory().join("drivers").join("vdd"));
+    key.delete_value(OWNER)?;
+    Ok("removed")
 }
 
 #[cfg(test)]

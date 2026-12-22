@@ -2,9 +2,9 @@
 
     python tests/installer_smoke.py host/dist/DeckDisplay-Setup-x64.exe
 
-On hosted Windows, the fresh default installs the app without a virtual driver,
-then uninstalls cleanly. For rollback testing install 3.0.0 without a driver,
-then opt into Parsec explicitly and exercise its original lifecycle.
+On hosted Windows, the fresh default installs the app and MttVDD, verifies the
+dedicated target and uninstalls only that device. A previous 3.0.0 installation
+is then upgraded to the same default MttVDD lifecycle.
 The installed program then streams to a client: the virtual screen appears in
 the Deck's 1280x800 at 60 Hz, and when the program is killed outright, the driver takes the
 screen away by itself. Then the program runs the way a person runs it - window, tray icon,
@@ -29,13 +29,12 @@ ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 sys.path.insert(0, os.path.join(ROOT, "host"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from deckdisplay_host import parsecvdd, vdisplay  # noqa: E402
+from deckdisplay_host import vdisplay  # noqa: E402
 from fake_client import FakeClient  # noqa: E402
 
 APP_ID = "{6B1F3C52-7B0A-4E0B-9D5C-DECCD15B1A20}_is1"
 UNINSTALL_KEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall" + "\\" + APP_ID
 SILENT = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"]
-VIRTUAL_DISPLAY_OPT_IN = "/MERGETASKS=parsecrollback"
 PREVIOUS = "https://github.com/Roskud/steamdeck-display/releases/download/v3.0.0/DeckDisplay-Setup-x64.exe"
 
 
@@ -148,8 +147,8 @@ def stream_virtual_display(exe, work):
         check(got, "the installed program streams (%d frames received)" % len(client.frames))
         screens = virtual_screens()
         print("virtual screens while streaming: %s" % [(d.device, d.name, d.width, d.height, d.refresh) for d in screens])
-        check(len(screens) == 1 and "parsec" in (screens[0].name + screens[0].adapter_name).lower(),
-              "while a Deck is connected there is one virtual screen, Parsec's")
+        check(len(screens) == 1 and "mtt" in (screens[0].name + screens[0].adapter_name).lower(),
+              "while a Deck is connected there is one virtual screen, MttVDD")
         check((screens[0].width, screens[0].height, screens[0].refresh) == (1280, 800, 60),
               "it runs in the Steam Deck's own 1280x800 at 60 Hz")
         check(screens[0].x != 0 or screens[0].y != 0, "it extends the desktop instead of replacing the main screen")
@@ -178,7 +177,7 @@ def test_helper_loss(exe, work):
                        if os.path.samefile(child.exe(), exe) and "--display-worker" in child.cmdline()]
             check(len(helpers) == 1, "one separate process owns the virtual monitor")
             helpers[0].kill()
-            check(proc.wait(timeout=15) == 0, "the host ends the session cleanly after losing the helper")
+            check(proc.wait(timeout=15) != 0, "the host reports MttVDD helper loss without hanging")
             check("Stopping capture" in read(log) and client.connections == 1, "no automatic retry after helper loss")
             check(wait_for(lambda: not virtual_screens(), 15), "no virtual screen left after helper loss")
         finally:
@@ -644,11 +643,11 @@ def reconnect_virtual_display(exe, work, case):
             if root is not None:
                 root.destroy()
 
-def default_install_without_driver(setup, work, app, exe, menu, desktop):
-    """Prove the shipped default installs only the app on a fresh hosted machine."""
+def default_install_with_driver(setup, work, app, exe, menu, desktop):
+    """Prove the shipped default installs the app and its MttVDD target."""
     if (os.name != "nt" or os.getenv("GITHUB_ACTIONS") != "true"
             or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"):
-        print("Skipping hosted-only default installer driver opt-in check")
+        print("Skipping hosted-only default installer MttVDD check")
         return
 
     log = os.path.join(work, "setup-default.log")
@@ -665,10 +664,14 @@ def default_install_without_driver(setup, work, app, exe, menu, desktop):
               "fresh default install contains the app and its video helper")
         check(os.path.isfile(menu) and os.path.isfile(desktop),
               "fresh default install keeps the Start menu and desktop shortcuts")
-        check(not vdisplay.driver_installed() and not parsecvdd.driver_installed(),
-              "fresh default install did not add MttVDD or Parsec")
-        check(not os.path.exists(os.path.join(app, "virtual-display.log")),
-              "fresh default install never invoked the virtual-display setup task")
+        check(vdisplay.driver_installed(), "fresh default install added MttVDD")
+        check("RESULT installed" in read(os.path.join(app, "virtual-display.log")),
+              "fresh default install invoked the mandatory virtual-display setup")
+        targets = os.path.join(work, "default-targets.log")
+        subprocess.run([exe, "--list-vdd", "--log-file", targets], timeout=120, check=True)
+        lines = [line for line in read(targets).splitlines() if line.startswith("DECKDISPLAY_VDD_TARGET=")]
+        check(len(lines) == 1 and lines[0].endswith("active=false"),
+              "fresh default install exposes exactly one compatible parked MttVDD target")
     finally:
         if os.path.isfile(uninstaller):
             done = subprocess.run([uninstaller, *SILENT], timeout=90)
@@ -677,8 +680,7 @@ def default_install_without_driver(setup, work, app, exe, menu, desktop):
           "default proof left no package or saved installer task selection before legacy upgrade")
     check(not os.path.exists(menu) and not os.path.exists(desktop),
           "default proof removed its shortcuts before the legacy install")
-    check(not vdisplay.driver_installed() and not parsecvdd.driver_installed(),
-          "default uninstall left no driver")
+    check(not vdisplay.driver_installed(), "default uninstall removed its MttVDD device")
 
 
 
@@ -690,16 +692,31 @@ def install_previous_release(work):
         out.write(response.read())
     done = subprocess.run([path, *SILENT, "/TASKS=desktopicon", "/LOG=" + os.path.join(work, "previous.log")], timeout=900)
     check(done.returncode == 0, "the previous release (%s) installs" % PREVIOUS.split("/")[-2])
-    check(not vdisplay.driver_installed() and not parsecvdd.driver_installed(), "3.0.0 installed without drivers")
+    check(not vdisplay.driver_installed(), "3.0.0 installed without MttVDD")
+
+
+def installer_uses_default_mttvdd():
+    """The installer has one mandatory MttVDD path and no legacy driver task."""
+    script = read(os.path.join(ROOT, "host", "installer", "DeckDisplay.iss"))
+    check("parsec" not in script.lower(), "the installer contains no legacy driver integration")
+    check("parsecrollback" not in script, "there is no optional driver rollback task")
+    check(script.count("--install-virtual-display") == 1,
+          "the installer invokes the mandatory virtual-display setup once")
+    check("CurStepChanged" in script and "ResultCode <> 0" in script,
+          "a failed driver installation fails setup instead of silently finishing")
+    build = read(os.path.join(ROOT, "host", "build_windows.py"))
+    check("MTTVDD" in build and "9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066" in build,
+          "the official pinned MttVDD archive is part of the Windows build")
+    check("parsec" not in build.lower(), "the packaging path contains no legacy driver downloads")
 
 
 def main():
     setup = os.path.abspath(sys.argv[1])
+    installer_uses_default_mttvdd()
     version = read(os.path.join(ROOT, "VERSION")).strip()
     check(os.path.isfile(setup), "found %s (%.1f MB)" % (setup, os.path.getsize(setup) / 1e6))
     check(vdisplay.is_admin(), "running as administrator")
-    check(not vdisplay.driver_installed() and not parsecvdd.driver_installed(),
-          "the machine starts without a virtual display driver")
+    check(not vdisplay.driver_installed(), "the machine starts without MttVDD")
     app = os.path.join(os.environ["ProgramFiles"], "DeckDisplay")
     exe = os.path.join(app, "DeckDisplay.exe")
     menu = os.path.join(os.environ["ProgramData"], r"Microsoft\Windows\Start Menu\Programs\DeckDisplay.lnk")
@@ -710,16 +727,15 @@ def main():
     with tempfile.TemporaryDirectory() as work:
         os.environ["DECKDISPLAY_CONFIG_DIR"] = os.path.join(work, "config")
 
-        default_install_without_driver(setup, work, app, exe, menu, desktop)
+        default_install_with_driver(setup, work, app, exe, menu, desktop)
 
         # ---- upgrade the previous release and opt into the new virtual display ----------------------
         install_previous_release(work)
-        os.environ["DECKDISPLAY_DRIVER"] = "parsec"
         os.makedirs(os.environ["DECKDISPLAY_CONFIG_DIR"], exist_ok=True)
         with open(os.path.join(os.environ["DECKDISPLAY_CONFIG_DIR"], "settings.json"), "w") as cfg:
             json.dump({"virtual_display": True}, cfg)
         log = os.path.join(work, "setup.log")
-        done = subprocess.run([setup, *SILENT, VIRTUAL_DISPLAY_OPT_IN, "/LOG=" + log], timeout=900)
+        done = subprocess.run([setup, *SILENT, "/LOG=" + log], timeout=900)
         if done.returncode != 0:
             print(read(log)[-4000:])
         check(done.returncode == 0, "the installer finishes without asking anything (exit code %d)" % done.returncode)
@@ -733,13 +749,14 @@ def main():
         driver_log = read(os.path.join(app, "virtual-display.log"))
         print(driver_log)
         check("RESULT installed" in driver_log, "the installer set up the virtual display")
-        check("downloading" not in driver_log and "signed by Parsec Cloud" in driver_log,
-              "from the driver installer it ships, after checking its signature by Parsec - no download")
-        check(wait_for(lambda: not vdisplay.driver_installed(), 30) and not vdisplay.installed_by_us(),
-              "the old driver of the previous release is gone")
-        check(not os.path.exists(vdisplay.VDD_CONFIG), "and so is its settings file")
-        check(parsecvdd.driver_installed() and vdisplay.installed_parsec_by_us(), "Parsec's virtual display driver is in")
-        check(parsecvdd.available(), "and its device can be opened")
+        check("downloading" not in driver_log and "SignPath Foundation Authenticode" in driver_log,
+              "from the shipped pinned MttVDD package, after checking Authenticode - no download")
+        check(vdisplay.driver_installed(), "the default MttVDD device is installed")
+        targets = os.path.join(work, "installed-targets.log")
+        subprocess.run([exe, "--list-vdd", "--log-file", targets], timeout=120, check=True)
+        lines = [line for line in read(targets).splitlines() if line.startswith("DECKDISPLAY_VDD_TARGET=")]
+        check(len(lines) == 1 and lines[0].endswith("active=false"),
+              "Extend has one compatible MttVDD target without environment variables")
         check(wait_for(lambda: not virtual_screens(), 30) and len(list_displays()) == monitors_before,
               "no extra monitor while no Deck is connected")
 
@@ -750,10 +767,10 @@ def main():
             reconnect_virtual_display(exe, work, case)
 
         # ---- installing again (an update) must not disturb anything --------------------------------
-        done = subprocess.run([setup, *SILENT, VIRTUAL_DISPLAY_OPT_IN, "/LOG=" + os.path.join(work, "setup2.log")], timeout=900)
+        done = subprocess.run([setup, *SILENT, "/LOG=" + os.path.join(work, "setup2.log")], timeout=900)
         check(done.returncode == 0, "installing over the existing copy works")
         check("RESULT present" in read(os.path.join(app, "virtual-display.log")), "the second run leaves the driver alone")
-        check(parsecvdd.driver_installed() and not virtual_screens(), "the driver is still there, with no monitor")
+        check(vdisplay.driver_installed() and not virtual_screens(), "MttVDD is still there, with no monitor")
 
         # ---- uninstall ---------------------------------------------------------------------------------------
         uninstaller = os.path.join(app, "unins000.exe")
@@ -763,9 +780,14 @@ def main():
         check(gone, "uninstalling removes the program")
         check(uninstall_entry() is None, "Windows no longer lists it")
         check(not os.path.exists(menu) and not os.path.exists(desktop), "the shortcuts are gone")
-        check(wait_for(lambda: not parsecvdd.driver_installed(), 60), "the Parsec driver it installed is gone")
-        check(not vdisplay.installed_by_us() and not vdisplay.installed_parsec_by_us(),
-              "nothing is left recorded in the registry")
+        check(wait_for(lambda: not vdisplay.driver_installed(), 60), "the MttVDD device it installed is gone")
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\DeckDisplay") as key:
+            try:
+                winreg.QueryValueEx(key, "MttVDDDevice")
+                owned = True
+            except FileNotFoundError:
+                owned = False
+        check(not owned, "the owned MttVDD device record is gone")
         left = [name for name in os.listdir(app)] if os.path.isdir(app) else []
         check(not left, "the program folder is empty or gone (left: %s)" % left)
         check(len(list_displays()) == monitors_before and not virtual_screens(),
@@ -778,11 +800,11 @@ def main():
         result = press_button(portable, "install", button_log)
         print(read(button_log))
         check(result == "installed", "the program installs the virtual display by itself (%s)" % result)
-        check(parsecvdd.driver_installed() and vdisplay.installed_parsec_by_us(), "Windows knows the driver again")
+        check(vdisplay.driver_installed(), "Windows knows the MttVDD device again")
         result = press_button(portable, "remove", button_log)
         print(read(button_log))
         check(result == "removed", "the program removes it again (%s)" % result)
-        check(wait_for(lambda: not parsecvdd.driver_installed(), 60), "and nothing of it is left")
+        check(wait_for(lambda: not vdisplay.driver_installed(), 60), "and the owned MttVDD device is gone")
     print("RESULT PASS")
 
 

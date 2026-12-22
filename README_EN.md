@@ -24,7 +24,7 @@ Move a chat window, music player or map to your Deck. Extend the desktop or mirr
 
 Requires Windows 10 version 2004 or later or Windows 11 (x64), and SteamOS on Deck.
 
-1. **On Windows**, run the [installer](https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-Setup-x64.exe). Start with Mirror. Clear the Parsec virtual display checkbox in the 3.0.0 installer, including during upgrades. Only Extend needs this driver in 3.0.0. If Windows has previously frozen with a virtual display, avoid retrying Extend.
+1. **On Windows**, run the [installer](https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-Setup-x64.exe). Signed MttVDD 26.12.3 is installed by default with the app; no optional driver task or extra utility is needed. Mirror and Extend are then available. Windows may ask once to approve the SignPath Foundation publisher. If Windows has previously frozen with a virtual display, start by mirroring the physical monitor.
 2. **On Steam Deck**, switch to Desktop Mode. Extract the [archive](https://github.com/Roskud/steamdeck-display/releases/latest/download/DeckDisplay-SteamDeck.tar.gz), open a terminal in the `DeckDisplay-SteamDeck` folder, run `./install.sh --no-usb` for a network-only setup, and launch DeckDisplay.
 3. **On the same Wi-Fi or Ethernet network**, open DeckDisplay on your PC, choose a screen mode and click **Connect**. If discovery fails, click **Enter IP address**, type the Deck's address and press Enter.
 4. In **Windows Settings → System → Display**, drag the second display to match the position of your Deck. The cursor will cross at the corresponding edge.

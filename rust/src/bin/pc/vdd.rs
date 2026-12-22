@@ -117,21 +117,50 @@ pub(crate) fn list() -> Result<()> {
     Ok(())
 }
 fn selected(paths: &[PathInfo]) -> Result<PathInfo> {
-    let id = std::env::var("DECKDISPLAY_VDD_TARGET")
-        .map_err(|_| "VDD discovery: no dedicated target selected")?;
-    let mut found = paths
-        .iter()
-        .filter(|p| p.targetInfo.targetAvailable != 0 && identity(p).is_ok_and(|s| s == id));
-    let p = *found
-        .next()
-        .ok_or("VDD discovery: selected monitor unavailable")?;
+    let requested = std::env::var("DECKDISPLAY_VDD_TARGET").ok();
+    let mut found = paths.iter().filter(|p| {
+        p.targetInfo.targetAvailable != 0
+            && identity(p).is_ok_and(|id| requested.as_ref().is_none_or(|wanted| *wanted == id))
+    });
+    let p = *found.next().ok_or_else(|| {
+        if requested.is_some() {
+            "VDD discovery: selected monitor unavailable"
+        } else {
+            "VDD discovery: no compatible MttVDD 26.12.3.103 target"
+        }
+    })?;
     if found.next().is_some() || source(&p).0 != target(&p).0 || source(&p).1 != target(&p).1 {
-        return Err("VDD discovery: ambiguous monitor".into());
+        return Err("VDD discovery: multiple or ambiguous MttVDD targets".into());
     }
     Ok(p)
 }
 pub(super) fn installed() -> bool {
     topology().and_then(|(p, _)| selected(&p)).is_ok()
+}
+pub(super) fn any_device() -> Result<bool> {
+    let lm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    let root = match lm.open_subkey(r"SYSTEM\CurrentControlSet\Enum\ROOT") {
+        Ok(root) => root,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    for class in root.enum_keys() {
+        let class = root.open_subkey(class?)?;
+        for instance in class.enum_keys() {
+            let device = class.open_subkey(instance?)?;
+            let ids: Vec<String> = match device.get_value("HardwareID") {
+                Ok(ids) => ids,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            if ids.iter().any(|id| {
+                id.eq_ignore_ascii_case(r"Root\MttVDD") || id.eq_ignore_ascii_case("MttVDD")
+            }) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 fn apply(paths: &[PathInfo], modes: &[Mode], stage: &str) -> Result<()> {
     if paths.is_empty() {
@@ -316,9 +345,6 @@ pub(crate) fn primary_probe() -> Result<()> {
     )
 }
 pub(crate) fn cycles() -> Result<()> {
-    if rollback() {
-        return Err("MttVDD only".into());
-    }
     let paths = topology()?.0;
     let original = selected(&paths)?;
     if active(&original) {
@@ -348,7 +374,6 @@ pub(crate) fn cycles() -> Result<()> {
 pub(crate) fn network_recovery() -> Result<()> {
     if std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
         || std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
-        || rollback()
     {
         return Err("network recovery requires a hosted MttVDD lab".into());
     }
@@ -558,7 +583,6 @@ pub(crate) fn network_recovery() -> Result<()> {
 pub(crate) fn crash_parent() -> Result<()> {
     if std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
         || std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
-        || rollback()
     {
         return Err("crash parent requires a hosted MttVDD lab".into());
     }
@@ -578,7 +602,6 @@ pub(crate) fn crash_parent() -> Result<()> {
 pub(crate) fn crash_recovery() -> Result<()> {
     if std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
         || std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
-        || rollback()
     {
         return Err("crash recovery requires a hosted MttVDD lab".into());
     }
@@ -632,18 +655,20 @@ pub(crate) fn crash_recovery() -> Result<()> {
     Ok(())
 }
 
+pub(super) fn park() -> Result<()> {
+    let p = selected(&topology()?.0)?;
+    if active(&p) {
+        detach(&p)?;
+    }
+    Ok(())
+}
+
 // Called exclusively by the disposable lab workflow after fresh provisioning.
-// The target must still match the path explicitly supplied by the caller.
 pub(crate) fn park_lab() -> Result<()> {
     if std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted")
         || std::env::var("GITHUB_ACTIONS").as_deref() != Ok("true")
-        || rollback()
     {
         return Err("initial parking requires a hosted lab".into());
     }
-    let p = selected(&topology()?.0)?;
-    if active(&p) {
-        detach(&p)?
-    }
-    Ok(())
+    park()
 }

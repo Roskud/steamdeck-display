@@ -535,15 +535,6 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
             log("Retained virtual desktop: Deck identity changed");
             return Ok(());
         }
-        if win::rollback()
-            && !win::screens()
-                .iter()
-                .any(|screen| same_virtual_screen(&d, screen))
-        {
-            state.virtual_failure.store(true, Ordering::Release);
-            state.no_retry.store(true, Ordering::Release);
-            return Err("Retained virtual desktop: original Parsec screen changed".into());
-        }
         driver.progress()?;
         if !resume_pending(&state, deadline) {
             return result;
@@ -576,7 +567,7 @@ fn run_link(
         return Ok(());
     }
     let s = &mut connection.0;
-    let fps = if display.is_some() && !win::rollback() {
+    let fps = if display.is_some() {
         60
     } else {
         negotiated_fps(settings, val(hello, "refresh"))
@@ -642,10 +633,7 @@ fn run_link(
         if let Some(driver) = display.as_mut() {
             driver.progress()?;
         }
-        if display.is_some()
-            && !win::rollback()
-            && !win::vdd::ready().is_ok_and(|new| same_virtual_screen(d, &new))
-        {
+        if display.is_some() && !win::vdd::ready().is_ok_and(|new| same_virtual_screen(d, &new)) {
             owner.virtual_failure.store(true, Ordering::Release);
             owner.no_retry.store(true, Ordering::Release);
             return Err("VDD identity or mode changed before WGC".into());
@@ -725,12 +713,7 @@ fn run_link(
                 log(&format!(
                     "Stopping capture after display helper loss: {error}"
                 ));
-                // Parsec releases its display on handle loss. Complete the normal
-                // shutdown path while keeping the supervisor's no-retry guard.
                 // A lost CCD owner cannot attest that it parked the output.
-                if win::rollback() {
-                    break 'restart;
-                }
                 return Err(error);
             }
             // A new helper will start with an IDR. Repeated IDR requests

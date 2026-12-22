@@ -86,7 +86,7 @@ jobs:
         shell: pwsh
         run: |
           $env:CMAKE_POLICY_VERSION_MINIMUM = "3.5"
-          cargo test --manifest-path rust/Cargo.toml --release --locked --bin DeckDisplay
+          cargo test --manifest-path rust/Cargo.toml --release --locked --lib --bin DeckDisplay
       - name: Build DeckDisplay.exe and the installer
         run: python host/build_windows.py --installer
       - name: Rust host and receiver over loopback

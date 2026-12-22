@@ -2,9 +2,8 @@
 
     python tests/rust_touch_windows.py path/to/DeckDisplay.exe [--extend]
 
-Default is mirror (no driver required). --extend requires DECKDISPLAY_VDD_TARGET
-for an installed, parked MttVDD monitor or DECKDISPLAY_DRIVER=parsec for the
-legacy rollback probe in a disposable runner. This test never installs a driver.
+Default is mirror (no driver required). --extend uses the single compatible,
+parked MttVDD monitor installed by DeckDisplay. This test never installs a driver.
 """
 from __future__ import annotations
 
@@ -227,11 +226,9 @@ def run_touch(user, exe, profile, extend):
         "virtual_display": extend, "auto_update": False,
     }), encoding="utf-8")
     env = dict(os.environ, DECKDISPLAY_CONFIG_DIR=str(profile))
-    legacy = env.get("DECKDISPLAY_DRIVER") == "parsec"
     if extend:
-        require(legacy or env.get("DECKDISPLAY_VDD_TARGET", "").strip(),
-                "select a parked DECKDISPLAY_VDD_TARGET or explicitly request Parsec rollback")
-    label = ("Parsec" if legacy else "MttVDD") if extend else "mirror"
+        env.pop("DECKDISPLAY_VDD_TARGET", None)
+    label = "MttVDD" if extend else "mirror"
     baseline = {display.device for display in monitors}
     with FakeClient(refresh=60) as peer:
         try:
@@ -248,8 +245,8 @@ def run_touch(user, exe, profile, extend):
                 candidates = [d for d in screens() if not d.primary and d.device not in baseline]
                 require(len(candidates) == 1, "expected exactly one new secondary monitor")
                 target = candidates[0]
-                is_parsec = "parsec" in (target.name + target.adapter_name).lower()
-                require(is_parsec == legacy, "unexpected virtual display driver")
+                require("mtt" in (target.name + target.adapter_name).lower(),
+                        "unexpected virtual display driver")
                 cfg = peer.configs[-1]
                 require((target.width, target.height) == (cfg["width"], cfg["height"]) == (1280, 800),
                         f"unexpected {label} geometry: {target.width}x{target.height} vs "
