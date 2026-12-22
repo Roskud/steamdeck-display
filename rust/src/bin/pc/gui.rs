@@ -51,12 +51,26 @@ fn manual_address_complete(input: &str) -> bool {
     input.is_empty() || address(input).is_some()
 }
 
+fn push_manual_address(input: &mut String, text: &str) {
+    for ch in text.chars() {
+        if input.len() < MAX_MANUAL_ADDRESS_LEN && (ch.is_ascii_hexdigit() || ".:[]".contains(ch)) {
+            input.push(ch);
+        }
+    }
+}
+
 fn discover(settings: &Value) -> Result<Option<SocketAddr>> {
-    let sock = UdpSocket::bind("0.0.0.0:0")?;
-    sock.set_broadcast(true)?;
-    sock.set_read_timeout(Some(Duration::from_millis(450)))?;
     let manual = settings["manual_address"].as_str().and_then(address);
     let last = settings["last_address"].as_str().and_then(address);
+    let sock = UdpSocket::bind(if manual.is_some_and(|a| a.is_ipv6()) {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    })?;
+    if manual.is_none_or(|a| a.is_ipv4()) {
+        sock.set_broadcast(true)?;
+    }
+    sock.set_read_timeout(Some(Duration::from_millis(450)))?;
     let mut targets = vec![];
     if let Some(addr) = manual {
         targets.push(addr)
@@ -99,10 +113,12 @@ enum Msg {
     End(Result<()>),
     Update(Result<Option<(PathBuf, String)>>),
 }
-const DISCOVER_INTERVAL_US: u64 = 1_800_000;
+const DISCOVER_INTERVAL_US: u64 = 10_000_000;
+const SEARCH_INTERVAL_US: u64 = 1_800_000;
+const MAX_MANUAL_ADDRESS_LEN: usize = 47;
 
 fn retry_delay_us(attempt: u32) -> u64 {
-    DISCOVER_INTERVAL_US << attempt.min(3)
+    SEARCH_INTERVAL_US << attempt.min(3)
 }
 
 #[derive(Default)]
@@ -267,7 +283,12 @@ pub fn run(mut cfg: Value) -> Result<()> {
                     }
                     device = addr;
                     searching = addr.is_none() && (searching || auto);
-                    next = now + DISCOVER_INTERVAL_US;
+                    next = now
+                        + if searching || auto {
+                            SEARCH_INTERVAL_US
+                        } else {
+                            DISCOVER_INTERVAL_US
+                        };
                     if auto
                         && intent.accepts(generation)
                         && active.is_none()
@@ -405,11 +426,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                     dirty |= old != main.contains_point(hover);
                 }
                 Event::TextInput { text, .. } if editing => {
-                    for ch in text.chars() {
-                        if ip.len() < 21 && (ch.is_ascii_digit() || ".:".contains(ch)) {
-                            ip.push(ch)
-                        }
-                    }
+                    push_manual_address(&mut ip, &text);
                     dirty = true;
                 }
                 Event::KeyDown {
@@ -606,12 +623,17 @@ pub fn run(mut cfg: Value) -> Result<()> {
                     1000000
                 }
         {
-            // Keep active transitions responsive without waking an idle window 55 times/s.
-            sleep_ms(if active.is_some() || searching || busy {
-                12
-            } else {
-                50
-            });
+            // Keep connection transitions responsive, but do not poll a stable
+            // live session at the same rate as an animated progress indicator.
+            sleep_ms(
+                if searching || busy || (active.is_some() && !live && stage != Some(Stage::Quiet)) {
+                    12
+                } else if active.is_some() {
+                    30
+                } else {
+                    50
+                },
+            );
             continue;
         }
         dirty = false;
@@ -909,12 +931,25 @@ mod tests {
             "192.168.1.8:32100",
             "[::1]",
             "[::1]:32100",
+            "[2001:0db8:0000:0000:0000:0000:0000:0001]:32100",
         ] {
             assert!(manual_address_complete(valid), "rejected {valid}");
         }
         for invalid in ["192.168.", "deck.local", ":32100", "999.1.1.1", "::1"] {
             assert!(!manual_address_complete(invalid), "accepted {invalid}");
         }
+    }
+
+    #[test]
+    fn manual_address_input_accepts_ipv6_and_enforces_the_length_limit() {
+        let mut input = String::new();
+        push_manual_address(&mut input, "g[2001:0DB8::1]:32100z");
+        assert_eq!(input, "[2001:0DB8::1]:32100");
+        assert!(manual_address_complete(&input));
+
+        input.clear();
+        push_manual_address(&mut input, &"f".repeat(80));
+        assert_eq!(input.len(), MAX_MANUAL_ADDRESS_LEN);
     }
 
     #[test]
