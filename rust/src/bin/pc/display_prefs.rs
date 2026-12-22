@@ -398,8 +398,12 @@ pub(super) fn compute_restore_position(
         w: virt_w,
         h: virt_h,
     };
-    if physical.iter().any(|p| candidate.intersects(*p)) {
-        return Err("saved virtual display position overlaps an active physical monitor".into());
+    if let Some(p) = physical.iter().find(|p| candidate.intersects(**p)) {
+        return Err(format!(
+            "saved virtual display position ({},{},{}x{}) overlaps an active physical monitor ({},{},{}x{})",
+            candidate.x, candidate.y, candidate.w, candidate.h, p.x, p.y, p.w, p.h
+        )
+        .into());
     }
     Ok((x, y))
 }
@@ -1077,6 +1081,12 @@ mod tests {
         for p in &physical {
             assert!(!placed.intersects(*p));
         }
+        let err = compute_restore_position(&saved_right, PRIMARY, &physical)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("overlaps an active physical monitor"));
+        assert!(err.contains("(2560,0,1280x800)"));
+        assert!(err.contains("(2560,0,1920x1080)"));
         // Fallback must NEVER overwrite the user's saved layout on detach.
         assert!(!should_save_on_detach(
             None,

@@ -132,7 +132,7 @@ pub(crate) fn list() -> Result<()> {
     }
     Ok(())
 }
-fn selected(paths: &[PathInfo]) -> Result<PathInfo> {
+fn selected_with_identity(paths: &[PathInfo]) -> Result<(PathInfo, String)> {
     let requested = std::env::var("DECKDISPLAY_VDD_TARGET").ok();
     let ids: Vec<Option<String>> = paths
         .iter()
@@ -150,7 +150,13 @@ fn selected(paths: &[PathInfo]) -> Result<PathInfo> {
     if source(&p).0 != target(&p).0 || source(&p).1 != target(&p).1 {
         return Err("VDD discovery: multiple or ambiguous MttVDD targets".into());
     }
-    Ok(p)
+    let id = ids[idx]
+        .clone()
+        .ok_or("VDD discovery: missing verified target identity")?;
+    Ok((p, id))
+}
+fn selected(paths: &[PathInfo]) -> Result<PathInfo> {
+    Ok(selected_with_identity(paths)?.0)
 }
 pub(super) fn installed() -> bool {
     topology().and_then(|(p, _)| selected(&p)).is_ok()
@@ -233,6 +239,7 @@ fn anchor_excluding(all: &[Screen], excluded_gdi: Option<&str>) -> Option<displa
 fn active_layout_from_ccd(
     p: &PathInfo,
     modes: &[Mode],
+    verified_identity: Option<&str>,
 ) -> Result<Option<display_prefs::SavedVirtualLayout>> {
     if !active(p) {
         return Ok(None);
@@ -253,7 +260,10 @@ fn active_layout_from_ccd(
     };
     let gdi_name = source_gdi_name(p).ok();
     let anchor = anchor_excluding(&screens(), gdi_name.as_deref());
-    let target_identity = identity(p)?;
+    let target_identity = match verified_identity {
+        Some(id) => id.to_string(),
+        None => identity(p)?,
+    };
     let owner_instance = display_prefs::recorded_owner_instance();
     let layout = display_prefs::SavedVirtualLayout::from_observed(
         target_identity,
@@ -268,8 +278,8 @@ fn active_layout_from_ccd(
 }
 pub(super) fn current_active_layout() -> Result<Option<display_prefs::SavedVirtualLayout>> {
     let (paths, modes) = topology()?;
-    let p = selected(&paths)?;
-    active_layout_from_ccd(&p, &modes)
+    let (p, id) = selected_with_identity(&paths)?;
+    active_layout_from_ccd(&p, &modes, Some(&id))
 }
 struct Activation {
     owned: PathInfo,
@@ -318,8 +328,7 @@ fn apply_plan_to_topology(
 }
 fn activate() -> Result<Activation> {
     let (mut paths, modes) = topology()?;
-    let template = selected(&paths)?;
-    let target_identity = identity(&template)?;
+    let (template, target_identity) = selected_with_identity(&paths)?;
     let recorded_owner = display_prefs::recorded_owner_instance();
     paths.retain(active);
     if paths.is_empty()
@@ -427,11 +436,11 @@ fn detach(owned: &PathInfo) -> Result<()> {
 }
 fn detach_activation(act: &Activation) -> Result<()> {
     if let Ok((paths, modes)) = topology()
-        && let Ok(current) = selected(&paths)
+        && let Ok((current, id)) = selected_with_identity(&paths)
         && target(&current) == target(&act.owned)
         && source(&current) == source(&act.owned)
         && active(&current)
-        && let Ok(Some(cur_layout)) = active_layout_from_ccd(&current, &modes)
+        && let Ok(Some(cur_layout)) = active_layout_from_ccd(&current, &modes, Some(&id))
     {
         let existing = display_prefs::load_saved_layout();
         if display_prefs::should_save_on_detach(
@@ -458,11 +467,10 @@ fn detach_activation(act: &Activation) -> Result<()> {
     detach(&act.owned)
 }
 pub(crate) fn ready() -> Result<Screen> {
-    let p = selected(&topology()?.0)?;
+    let (p, id) = selected_with_identity(&topology()?.0)?;
     if !active(&p) {
         return Err("VDD activation pending".into());
     }
-    let id = identity(&p)?;
     let recorded_owner = display_prefs::recorded_owner_instance();
     let color = info!(
         DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO,
@@ -511,7 +519,13 @@ pub(super) fn worker() -> Result<()> {
     if b != [1] {
         return Ok(());
     }
-    let act = activate()?;
+    let act = match activate() {
+        Ok(act) => act,
+        Err(error) => {
+            log(&format!("VDD worker activation failed: {error}"));
+            return Err(error);
+        }
+    };
     let ack = if act.used_fallback { b"F\n" } else { b"1\n" };
     if io::stdout().write_all(ack).is_ok() {
         while input.read_exact(&mut b).is_ok() && b == [1] {}
@@ -888,6 +902,10 @@ pub(super) fn park() -> Result<()> {
     Ok(())
 }
 
+fn should_retry_when_lease_held(reason: &str) -> bool {
+    matches!(reason, "forced helper stop" | "startup")
+}
+
 /// Park an owned MttVDD output only when no live `--display-worker` holds
 /// `Local\DeckDisplay.MttVDD.Lease`. Non-saving so user layout prefs are kept.
 /// Sets `orphan_park_pending()` if parking fails (e.g. `ERROR_ACCESS_DENIED`
@@ -905,9 +923,13 @@ pub(crate) fn park_if_orphaned(reason: &str) -> Result<bool> {
     let _guard = unsafe { OwnedHandle::from_raw_handle(handle) };
     if error == ERROR_ALREADY_EXISTS {
         // A live worker owns the display lease; never touch it.
-        // If called after a forced kill, retry once the worker exits.
-        if reason == "forced helper stop" {
+        // If called after a forced kill or on startup (e.g. exiting previous
+        // instance after an upgrade), retry once the lease is released.
+        if should_retry_when_lease_held(reason) {
             ORPHAN_PARK_PENDING.store(true, Ordering::Release);
+            if reason == "startup" {
+                log("VDD cleanup on startup deferred: display lease is held; will retry");
+            }
         }
         return Ok(false);
     }
@@ -959,5 +981,14 @@ mod tests {
         path.sourceInfo.Anonymous.modeInfoIdx = packed;
         assert_eq!(source_mode_index(&path), 5);
         assert!(pack_virtual_source_mode_index(0xFFFF).is_err());
+    }
+
+    #[test]
+    fn lease_held_retry_policy_covers_forced_stop_and_startup() {
+        assert!(should_retry_when_lease_held("forced helper stop"));
+        assert!(should_retry_when_lease_held("startup"));
+        assert!(!should_retry_when_lease_held("retry"));
+        assert!(!should_retry_when_lease_held("before extend"));
+        assert!(!should_retry_when_lease_held("power resume"));
     }
 }
