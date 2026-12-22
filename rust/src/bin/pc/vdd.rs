@@ -365,6 +365,9 @@ pub(crate) fn network_recovery() -> Result<()> {
             json!({"virtual_display": true, "allow_input": false, "touch_mode": "off"}),
             host_state,
         );
+        if let Err(error) = &result {
+            log(&format!("network recovery host error: {error}"));
+        }
         let _ = done_tx.send(result);
     });
     fn accept(listener: &std::net::TcpListener) -> Result<TcpStream> {
@@ -419,13 +422,13 @@ pub(crate) fn network_recovery() -> Result<()> {
     }
 
     let mut first = accept(&listener)?;
-    greet(&mut first)?;
-    keyframe(&mut first)?;
+    greet(&mut first).map_err(|error| format!("initial network greeting: {error}"))?;
+    keyframe(&mut first).map_err(|error| format!("initial VDD keyframe: {error}"))?;
     drop(first);
     log("network link dropped after the first VDD keyframe");
     let mut resumed = accept(&listener)?;
-    greet(&mut resumed)?;
-    keyframe(&mut resumed)?;
+    greet(&mut resumed).map_err(|error| format!("resumed network greeting: {error}"))?;
+    keyframe(&mut resumed).map_err(|error| format!("resumed VDD keyframe: {error}"))?;
     stop(&mut resumed)?;
     drop(resumed);
     match done_rx.recv_timeout(Duration::from_secs(20)) {
