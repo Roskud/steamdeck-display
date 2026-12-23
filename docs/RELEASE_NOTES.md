@@ -1,63 +1,21 @@
-## DeckDisplay 3.0.8
+## DeckDisplay 3.0.9
 
-- Включает все изменения неопубликованного тега 3.0.7 и дополнительно исправляет гонку штатного завершения: после получения `BYE` от Deck параллельная видеозапись больше не превращает закрытие сокета Windows в ошибку `10053`. Настоящие обрывы связи и локальные ошибки захвата по-прежнему сохраняют свою диагностику и reconnect-семантику.
-- Rust host/receiver loopback теперь выполняется в CI трижды подряд. Реальный packaged tray smoke запускается в обязательном Windows CI: крестик скрывает окно без остановки процесса, повторный запуск восстанавливает существующий экземпляр, 25 циклов скрытия/показа проверяются на рост handles/потоков/GDI/USER, а завершение сеанса Windows корректно закрывает приложение.
-- В изолированной MttVDD-лаборатории добавлена production-проверка исходной проблемы с расположением: виртуальный экран перемещается строго под основной через Windows, сеанс завершается, новый процесс запускается повторно и подтверждается восстановление позиции «снизу» вместо позиции справа по умолчанию.
-- **Патч `windows-capture 2.0.1` (`host/native/vendor/windows-capture`):**
-  - Пул кадров WGC расширен с `1` до `2` буферов (`Create` и `Recreate`) для перекрытия захвата и readback на 60 Гц.
-  - D3D11-устройство создаётся на DXGI-адаптере целевого `HMONITOR` (с безопасным fallback на адаптер по умолчанию).
-  - Ошибки `TryGetNextFrame` / `ContentSize` / `Recreate` больше не завершают `FrameArrived` молча: ошибка логируется, сохраняется и корректно останавливает сессию через `WM_QUIT`.
-  - Порядок завершения приведён к требованиям Microsoft WGC: `stop_capture()` (снятие обработчиков, закрытие `session` и `frame_pool`) выполняется **до** `ShutdownQueueAsync()`.
-- **Оптимизация захвата и кодирования (`deckdisplay-video.exe`):**
-  - Переиспользование выходного NV12-буфера (убрано `~90 МБ/с` аллокаций на `1280x800@60`).
-  - В `mf.rs`: восстановление после `MF_E_NOTACCEPTING`, RAII-обёртка `BufferLock` для гарантированного `Unlock()`, запись 9-байтового заголовка одним `write_all`.
-  - Проверка `raw_tex.GetDesc()` перед `CopyResource` и лимит 30 последовательных ошибок конвертации.
-- **Устранение блокировок UI, ввода и завершения:**
-  - `park_if_orphaned()` и `on_display_change()` (debounce `200 мс`) вынесены с UI-потока SDL в фон под единым `InFlightGuard`; запуск «Расширить» ждёт через `deferred_connect`, пока фоновая парковка удерживает `Local\DeckDisplay.MttVDD.Lease`.
-  - Исправлен флаг автозапуска **`--minimized`**: окно создаётся скрытым сразу в трее (с гарантированным показом, если трей недоступен).
-  - В `stream.rs`: переиспользование буферов `packet_into` (0 Б/кадр аллокаций в steady-state с обнулением байт заголовка), ограниченный `InputReader::drop()` (`500 мс` через `Condvar`), stack-буфер `[0u8; 24]` для `DD_MSG_PING`.
-  - В `input.rs`: отслеживание `win::display_generation()` для сброса касаний при переносе/ресайзе экрана, лимит `ERROR_NOT_READY` на пакет (`~768 мс → ~16 мс`), сброс залипших касаний при тишине TCP через `2 с` вместо `8 с`.
-  - В диагностику `F8` добавлены `tray_hidden`, `tray_available`, `orphan_park_pending` (без адресов и секретов).
-- **Steam Deck клиент (`deckdisplay-client.rs`, `protocol.rs`, `ui.rs`):**
-  - Переиспользование `keyframe_buf` и `extra` SPS/PPS-буфера, сброс `rtt`/`decode` при переподключении, кеширование подписей экрана ожидания.
-  - Освобождение удержанных касаний/кнопок при `WindowEvent::Hidden` (скрытие окна / оверлей Steam / Gamescope).
-  - Устойчивость UDP discovery к временным ошибкам `Interrupted` / `ConnectionReset` (раньше цикл завершался навсегда).
-  - Пропуск формирования `DD_MSG_STATS` в простое и предвыделение буфера шрифта в `Font::new`.
-- **VDD и диагностика:**
-  - `selected_with_identity()`, повтор `park_if_orphaned("startup")` при занятом lease, логирование ошибок `activate()` в `worker()`, точные `(x,y,wxh)` координаты в ошибках пересечения, точная рациональная проверка частоты кадров (`u64`) и read-only `vdd::diag_info()`.
-- **Ограничение `MttVDD 26.12.3.103`:** в подписанном драйвере нет команды per-output `ATTACH`/`DETACH` (только `RELOAD_DRIVER` и запрещённый `SETDISPLAYCOUNT`), поэтому DeckDisplay безопасно паркует путь через CCD (`active=false`, без `HMONITOR`).
+- Исправлен опасный путь захвата при нехватке VRAM/RAM и перегрузке GPU: `D3D11_MAP_READ` больше не вызывается в WGC callback с нулевыми флагами и бессрочным ожиданием драйвера. Используется документированный `D3D11_MAP_FLAG_DO_NOT_WAIT`, повтор при `DXGI_ERROR_WAS_STILL_DRAWING` и жёсткий предел ожидания 200 мс.
+- При timeout readback, `E_OUTOFMEMORY`, `DXGI_ERROR_DEVICE_REMOVED`, `DEVICE_HUNG` или `DEVICE_RESET` пересоздаются только WGC/D3D11-устройство, frame pool и dispatcher. Media Foundation, TCP и уже отправленные codec-заголовки сохраняются. Повтор выполняется с backoff от 250 мс до 2 с, без дополнительного reconnect и без изменения настроек драйвера AMD.
+- При нехватке памяти старый непрочитанный кадр освобождается, а выделение полноразмерного BGRA readback-буфера использует `try_reserve_exact` вместо потенциального abort при обычном `Vec::resize`.
+- Fatal capture errors по-прежнему не зацикливаются: автоматическое восстановление разрешено только для распознанных resource-pressure/device-loss условий. Добавлены тесты повторного busy-map, ограниченного timeout, немедленной фатальной ошибки и классификации recovery через слои `windows-capture`.
+- Сохранены tray, закрытие крестиком без остановки стрима, восстановление положения виртуального монитора, MttVDD и все исправления 3.0.8.
 - **Windows 10 (2004+) / Windows 11, x64:** `DeckDisplay-Setup-x64.exe` или `DeckDisplay-Windows-x64.zip`.
 - **Steam Deck:** распакуйте `DeckDisplay-SteamDeck.tar.gz` в режиме рабочего стола и запустите `./install.sh`.
-- Hosted CI и изолированная MttVDD-лаборатория не заменяют проверку на физическом Steam Deck и ПК с RX 9070 XT. Двухчасовой стрим на этом оборудовании, 90 Гц и HDR отдельно не квалифицированы.
+- Обычный WGC, MttVDD cycles, native touch, layout restart и installer/soak проверяются в CI. Hosted-тесты не воспроизводят заполнение VRAM вашей RX 9070 XT; если зависание повторится, сохраните `deckdisplay.log` и F8-диагностику. 90 Гц и HDR отдельно не квалифицированы.
 
 ### English
 
-- Includes every change from the unpublished 3.0.7 tag and additionally fixes the graceful-shutdown race: after a decoded Deck `BYE`, a concurrent Windows video write no longer turns socket closure into error `10053`. Genuine link loss and local capture failures retain their diagnostics and reconnect semantics.
-- Rust host/receiver loopback now runs three times consecutively in CI. Mandatory packaged Windows tray acceptance verifies close-to-tray, single-instance restore, 25 hide/show cycles with handle/thread/GDI/USER accounting, and clean Windows session shutdown.
-- The isolated MttVDD lab now tests the original layout complaint through the production path: it moves the virtual output strictly below the physical primary, stops the host, starts a new process, and verifies restoration below instead of the default right-hand position.
-- **Vendored `windows-capture 2.0.1` fixes (`host/native/vendor/windows-capture`):**
-  - Double-buffered WGC frame pool (`numberOfBuffers` `1 → 2` in `Create`/`Recreate`) for 60 Hz capture/readback overlap.
-  - Selects the DXGI adapter matching the target `HMONITOR` (with clean fallback to the default adapter).
-  - Propagates `TryGetNextFrame` / `ContentSize` / `Recreate` errors instead of silently exiting `FrameArrived` and freezing at 0 frames.
-  - Reorders teardown to Microsoft WGC guidance: `stop_capture()` (unregister handlers, close `session` and `frame_pool`) **before** `ShutdownQueueAsync()`.
-- **Capture & encoder optimization (`deckdisplay-video.exe`):**
-  - Reuses the NV12 output buffer (~90 MB/s allocation churn removed at `1280x800@60`).
-  - `mf.rs`: recovers from `MF_E_NOTACCEPTING`, adds RAII `BufferLock` guard, and writes the 9-byte packet header in one `write_all`.
-  - Validates `raw_tex.GetDesc()` before `CopyResource` and caps consecutive `convert()` errors at 30.
-- **UI, input & shutdown stall fixes:**
-  - Moves `park_if_orphaned()` and `200 ms`-debounced `on_display_change()` off the SDL UI thread under `InFlightGuard`; defers Extend launch via `deferred_connect` while background parking holds `Local\DeckDisplay.MttVDD.Lease`.
-  - Fixes **`--minimized`** startup: starts hidden in the tray with guaranteed visible fallback when no tray is available.
-  - `stream.rs`: recycles packet buffers via `packet_into`, bounds `InputReader::drop()` to 500 ms (`Condvar`), and uses a stack `[0u8; 24]` buffer for `DD_MSG_PING`.
-  - `input.rs`: tracks `win::display_generation()` to refresh bounds and cancel active touches on move/resize, caps per-batch `ERROR_NOT_READY` sleeps (~768 ms → ~16 ms), and cancels held contacts after 2 s of TCP silence instead of 8 s.
-  - Extends `F8` diagnostics with `tray_hidden`, `tray_available`, and `orphan_park_pending` (no addresses or secrets).
-- **Steam Deck client (`deckdisplay-client.rs`, `protocol.rs`, `ui.rs`):**
-  - Reuses `keyframe_buf` and SPS/PPS `extra` buffers, resets `rtt`/`decode` on reconnect, and caches idle labels.
-  - Releases held inputs on `WindowEvent::Hidden` (Steam overlay / Gamescope hide).
-  - Keeps UDP discovery running across transient `Interrupted` / `ConnectionReset` errors.
-  - Skips idle `DD_MSG_STATS` formatting and preallocates the font atlas in `Font::new`.
-- **VDD & diagnostics:**
-  - Adds `selected_with_identity()`, startup lease-held retry, `activate()` error logging in `worker()`, overlap `(x,y,wxh)` diagnostics, exact `u64` rational refresh bounds, and read-only `vdd::diag_info()`.
-- **Note on `MttVDD 26.12.3.103`:** the signed driver exposes no per-output `ATTACH`/`DETACH` command (only `RELOAD_DRIVER` and forbidden `SETDISPLAYCOUNT`), so DeckDisplay safely parks the output in CCD (`active=false`, no `HMONITOR`).
-- **Windows 10 (2004+) / Windows 11, x64:** run `DeckDisplay-Setup-x64.exe` or extract `DeckDisplay-Windows-x64.zip`.
-- **Steam Deck:** extract `DeckDisplay-SteamDeck.tar.gz` in Desktop Mode and run `./install.sh`.
-- Hosted CI and the isolated MttVDD laboratory do not replace testing on a physical Steam Deck and an RX 9070 XT PC. A two-hour stream on that hardware, 90 Hz, and HDR remain separately unqualified.
+- Fixed a hazardous capture path under VRAM/RAM pressure and GPU overload: WGC no longer calls `D3D11_MAP_READ` with zero flags and an unbounded driver wait inside its callback. It now uses `D3D11_MAP_FLAG_DO_NOT_WAIT`, retries `DXGI_ERROR_WAS_STILL_DRAWING`, and enforces a 200 ms deadline.
+- On readback timeout, `E_OUTOFMEMORY`, `DXGI_ERROR_DEVICE_REMOVED`, `DEVICE_HUNG`, or `DEVICE_RESET`, only the WGC/D3D11 device, frame pool, and dispatcher are recreated. Media Foundation, TCP, and emitted codec headers remain alive. Retry backoff ranges from 250 ms to 2 s, without another reconnect or AMD driver changes.
+- Stale unread frames are released before recovery, and full-size BGRA readback allocation uses `try_reserve_exact` rather than risking an allocator abort in `Vec::resize`.
+- Fatal capture errors are not blindly retried: automatic recovery is restricted to recognized resource-pressure/device-loss conditions. Tests cover busy-map retry, bounded timeout, immediate fatal errors, and recovery classification through the `windows-capture` layers.
+- Tray behavior, close-to-tray without stopping the stream, virtual-monitor layout persistence, MttVDD, and all 3.0.8 fixes are preserved.
+- On **Windows 10 (2004+) / Windows 11, x64**, run `DeckDisplay-Setup-x64.exe` or extract `DeckDisplay-Windows-x64.zip`.
+- On **Steam Deck**, extract `DeckDisplay-SteamDeck.tar.gz` in Desktop Mode and run `./install.sh`.
+- CI covers ordinary WGC, MttVDD cycles, native touch, layout restart, and installer/soak. Hosted tests cannot reproduce a full RX 9070 XT VRAM condition; if the freeze recurs, preserve `deckdisplay.log` and F8 diagnostics. 90 Hz and HDR remain separately unqualified.
