@@ -106,6 +106,8 @@ jobs:
               exit $code
             }
           }
+          python -u tests/rust_pair.py rust/target/release --encoder-stall
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Smoke-test the packaged program (diagnostics, streaming, window)
         shell: pwsh
         run: |

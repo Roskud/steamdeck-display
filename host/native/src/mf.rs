@@ -28,7 +28,7 @@ fn packet_header(kind: u8, pts: u32, len: usize) -> [u8; 9] {
     header
 }
 
-fn packet(kind: u8, pts: u32, data: &[u8]) -> Result<()> {
+pub(crate) fn packet(kind: u8, pts: u32, data: &[u8]) -> Result<()> {
     let header = packet_header(kind, pts, data.len());
     let mut out = io::stdout().lock();
     out.write_all(&header)?;
@@ -37,20 +37,34 @@ fn packet(kind: u8, pts: u32, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub fn run(cfg: Config, rx: impl IntoIterator<Item = (i64, Vec<u8>)>) -> Result<()> {
+pub fn run(
+    cfg: Config,
+    rx: impl IntoIterator<Item = (i64, Vec<u8>)>,
+    health: std::sync::Arc<crate::Health>,
+) -> Result<()> {
     let mut iter = rx.into_iter();
-    run_with(cfg, |frame| {
-        let (ticks, pixels) = iter.next()?;
-        *frame = pixels;
-        Some(ticks)
-    })
+    run_with(
+        cfg,
+        |frame| {
+            let (ticks, pixels) = iter.next()?;
+            *frame = pixels;
+            Some(ticks)
+        },
+        health,
+        true,
+    )
 }
 
-pub fn run_with(cfg: Config, next_frame: impl FnMut(&mut Vec<u8>) -> Option<i64>) -> Result<()> {
+pub fn run_with(
+    cfg: Config,
+    next_frame: impl FnMut(&mut Vec<u8>) -> Option<i64>,
+    health: std::sync::Arc<crate::Health>,
+    allow_test_stall: bool,
+) -> Result<()> {
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         MFStartup(MF_VERSION, MFSTARTUP_FULL)?;
-        let result = encode(cfg, next_frame);
+        let result = encode(cfg, next_frame, health, allow_test_stall);
         MFShutdown()?;
         CoUninitialize();
         result
@@ -116,10 +130,16 @@ fn submit_input_with_retry<E: std::error::Error + Send + Sync + 'static>(
     Ok(())
 }
 
-unsafe fn drain_output(enc: &IMFTransform, sample: &IMFSample, dst: &IMFMediaBuffer) -> Result<()> {
+unsafe fn drain_output(
+    enc: &IMFTransform,
+    sample: &IMFSample,
+    dst: &IMFMediaBuffer,
+    health: &crate::Health,
+) -> Result<()> {
     let mut addr = ptr::null_mut();
     unsafe {
         loop {
+            health.stage(crate::Health::OUTPUT);
             dst.SetCurrentLength(0)?;
             let mut out = MFT_OUTPUT_DATA_BUFFER {
                 pSample: ManuallyDrop::new(Some(sample.clone())),
@@ -147,13 +167,22 @@ unsafe fn drain_output(enc: &IMFTransform, sample: &IMFSample, dst: &IMFMediaBuf
             let idr = bytes
                 .windows(4)
                 .any(|p| p[..3] == [0, 0, 1] && p[3] & 31 == 5);
+            health.stage(crate::Health::PIPE);
             packet(if idr { 2 } else { 1 }, ts, bytes)?;
+            health
+                .encoded
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         }
     }
     Ok(())
 }
 
-fn encode(cfg: Config, mut next_frame: impl FnMut(&mut Vec<u8>) -> Option<i64>) -> Result<()> {
+fn encode(
+    cfg: Config,
+    mut next_frame: impl FnMut(&mut Vec<u8>) -> Option<i64>,
+    health: std::sync::Arc<crate::Health>,
+    allow_test_stall: bool,
+) -> Result<()> {
     // Fallback uses a fresh transform. Do not retry after emitting a codec
     // header, because a peer must not see the stream's profile change silently.
     let (enc, extra) = match configure_encoder(&cfg, true) {
@@ -172,7 +201,23 @@ fn encode(cfg: Config, mut next_frame: impl FnMut(&mut Vec<u8>) -> Option<i64>) 
         let dst = MFCreateMemoryBuffer(cap)?;
         sample.AddBuffer(&dst)?;
         let mut frame = Vec::new();
+        let mut frame_index = 0u64;
+        // Deterministic fault injection is accepted only by the synthetic
+        // pattern/test modes in main, never by monitor or window capture.
+        let stall_after = if allow_test_stall {
+            std::env::var("DECKDISPLAY_TEST_STALL_AFTER")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+        } else {
+            None
+        };
+        let stall_ms = std::env::var("DECKDISPLAY_TEST_STALL_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0)
+            .min(30_000);
         while let Some(ticks) = next_frame(&mut frame) {
+            frame_index += 1;
             let input = MFCreateSample()?;
             let src = MFCreateMemoryBuffer(frame.len() as u32)?;
             {
@@ -185,12 +230,21 @@ fn encode(cfg: Config, mut next_frame: impl FnMut(&mut Vec<u8>) -> Option<i64>) 
             input.AddBuffer(&src)?;
             input.SetSampleTime(ticks)?;
             input.SetSampleDuration(10_000_000 / cfg.fps as i64)?;
+            health.stage(crate::Health::INPUT);
+            if stall_after == Some(frame_index) {
+                eprintln!("test-only Media Foundation input stall at frame {frame_index}");
+                std::thread::sleep(std::time::Duration::from_millis(stall_ms));
+            }
             submit_input_with_retry(
-                || enc.ProcessInput(0, &input, 0),
-                || drain_output(&enc, &sample, &dst),
+                || {
+                    health.stage(crate::Health::INPUT);
+                    enc.ProcessInput(0, &input, 0)
+                },
+                || drain_output(&enc, &sample, &dst, &health),
                 |err| err.code() == MF_E_NOTACCEPTING,
             )?;
-            drain_output(&enc, &sample, &dst)?;
+            drain_output(&enc, &sample, &dst, &health)?;
+            health.stage(crate::Health::IDLE);
         }
         Ok(())
     }

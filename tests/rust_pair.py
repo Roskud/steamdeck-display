@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from PIL import Image
 
-def main(folder):
+def main(folder, encoder_stall=False):
     with tempfile.TemporaryDirectory() as work, socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = str(sock.getsockname()[1])
@@ -21,17 +21,25 @@ def main(folder):
                    DECKDISPLAY_CONFIG_DIR=work, DECKDISPLAY_RESOURCE_INTERVAL="2")
         client = subprocess.Popen([folder / "deckdisplay-client.exe", "--local-test", "--no-discovery",
                                    "--port", port, "--windowed", "--screenshot", shot,
-                                   "--screenshot-after", "360", "--test-timeout", "18"], env=env,
+                                   "--screenshot-after", "360", "--test-timeout", "24"], env=env,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             time.sleep(.6)
-            host = subprocess.run([folder / "DeckDisplay.exe", "--test-pattern", "--headless", "--duration", "14",
-                                   "--connect", "127.0.0.1:" + port], env=env, timeout=20)
+            host_args = [folder / "DeckDisplay.exe", "--test-pattern", "--headless", "--duration", "14",
+                         "--connect", "127.0.0.1:" + port]
+            if encoder_stall:
+                host_args.append("--test-encoder-stall")
+            host = subprocess.run(host_args, env=env, timeout=20)
             out, log = client.communicate(timeout=20)
             host_log = Path(work, "deckdisplay.log").read_text(encoding="utf-8")
             print(host_log, out, log)
             assert host.returncode == client.returncode == 0
             assert "Streaming 1280x800 at 60 fps" in host_log
+            if encoder_stall:
+                assert "test-only Media Foundation input stall at frame 90" in host_log
+                assert "Media Foundation ProcessInput blocked" in host_log
+                assert host_log.count("Streaming 1280x800 at 60 fps") == 1
+                assert host_log.count("Capture helper recovery 1/3") == 1
             assert "rendered=360" in out and "queue=0" in out
             with Image.open(shot) as im:
                 assert im.size == (1280,800)
@@ -43,4 +51,4 @@ def main(folder):
                 client.wait()
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve())
+    main(Path(sys.argv[1]).resolve(), "--encoder-stall" in sys.argv[2:])

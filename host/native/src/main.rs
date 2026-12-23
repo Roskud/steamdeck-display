@@ -8,6 +8,7 @@ use std::{
     collections::TryReserveError,
     sync::{
         Arc, Mutex,
+        atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering},
         mpsc::{SyncSender, sync_channel},
     },
     thread,
@@ -56,6 +57,56 @@ struct Config {
 type RawFrame = (i64, u32, Vec<u8>);
 type LatestRaw = Arc<Mutex<Option<RawFrame>>>;
 type RawRecycle = Arc<Mutex<Vec<u8>>>;
+
+// Media Foundation and stdout are synchronous Windows APIs. A live process
+// therefore does not prove that encoded video is still making progress.
+#[derive(Default)]
+struct Health {
+    capture: AtomicU64,
+    converted: AtomicU64,
+    encoded: AtomicU64,
+    stage: AtomicU8,
+    stage_ms: AtomicU32,
+}
+impl Health {
+    const IDLE: u8 = 0;
+    const INPUT: u8 = 1;
+    const OUTPUT: u8 = 2;
+    const PIPE: u8 = 3;
+
+    fn stage(&self, stage: u8) {
+        self.stage_ms.store(0, Ordering::Release);
+        self.stage.store(stage, Ordering::Release);
+    }
+
+    fn snapshot(&self) -> [u8; 32] {
+        let mut out = [0; 32];
+        out[..8].copy_from_slice(&self.capture.load(Ordering::Acquire).to_le_bytes());
+        out[8..16].copy_from_slice(&self.converted.load(Ordering::Acquire).to_le_bytes());
+        out[16..24].copy_from_slice(&self.encoded.load(Ordering::Acquire).to_le_bytes());
+        out[24] = self.stage.load(Ordering::Acquire);
+        let elapsed = self
+            .stage_ms
+            .fetch_add(250, Ordering::AcqRel)
+            .saturating_add(250);
+        out[28..32].copy_from_slice(&elapsed.to_le_bytes());
+        out
+    }
+}
+
+fn start_health(health: Arc<Health>) {
+    thread::spawn(move || {
+        loop {
+            // The packet lock serializes this with video output. If the pipe itself
+            // blocks, heartbeats stop too; a blocked WGC callback is never needed.
+            if mf::packet(3, 0, &health.snapshot()).is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+    });
+}
+
 // Older Windows releases cannot set a target WGC callback interval. Skip
 // excess callbacks before touching the staging texture or converting pixels.
 struct SoftwarePacer {
@@ -151,9 +202,17 @@ struct Capture {
     staging: StagingTexture,
     pacer: Option<SoftwarePacer>,
     start: Instant,
+    health: Arc<Health>,
 }
 impl GraphicsCaptureApiHandler for Capture {
-    type Flags = (Config, SyncSender<()>, LatestRaw, RawRecycle, bool);
+    type Flags = (
+        Config,
+        SyncSender<()>,
+        LatestRaw,
+        RawRecycle,
+        bool,
+        Arc<Health>,
+    );
     type Error = Box<dyn std::error::Error + Send + Sync>;
     fn new(ctx: Context<Self::Flags>) -> Result<Self> {
         Ok(Self {
@@ -169,6 +228,7 @@ impl GraphicsCaptureApiHandler for Capture {
             )?,
             pacer: ctx.flags.4.then(|| SoftwarePacer::new(ctx.flags.0.fps)),
             start: Instant::now(),
+            health: ctx.flags.5,
         })
     }
     fn on_frame_arrived(&mut self, frame: &mut Frame, _: InternalCaptureControl) -> Result<()> {
@@ -256,6 +316,7 @@ impl GraphicsCaptureApiHandler for Capture {
         if let Some((_, _, old)) = self.latest.lock().unwrap().replace((ticks, pitch, raw)) {
             *self.recycle.lock().unwrap() = old;
         }
+        self.health.capture.fetch_add(1, Ordering::AcqRel);
         if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = self.tx.try_send(()) {
             return Err("encoder stopped".into());
         }
@@ -444,6 +505,10 @@ fn main() -> Result<()> {
         return Err("invalid size/fps".into());
     }
     let handle = args[1].parse::<usize>()? as *mut std::ffi::c_void;
+    let health = Arc::new(Health::default());
+    if matches!(args[0].as_str(), "pattern" | "monitor" | "window") {
+        start_health(health.clone());
+    }
     let (tx, rx) = sync_channel(1);
     if args[0] == "test" || args[0] == "pattern" {
         let pace = args[0] == "pattern";
@@ -473,7 +538,7 @@ fn main() -> Result<()> {
                 }
             }
         });
-        return mf::run(cfg, rx);
+        return mf::run(cfg, rx, health);
     }
     if args[0] == "raw" {
         let (recycle_tx, recycle_rx) = sync_channel::<Vec<u8>>(1);
@@ -492,14 +557,19 @@ fn main() -> Result<()> {
             }
         });
         let mut iter = rx.into_iter();
-        mf::run_with(cfg, |out| {
-            let (ticks, pixels) = iter.next()?;
-            let prev = std::mem::replace(out, pixels);
-            if !prev.is_empty() {
-                let _ = recycle_tx.try_send(prev);
-            }
-            Some(ticks)
-        })?;
+        mf::run_with(
+            cfg,
+            |out| {
+                let (ticks, pixels) = iter.next()?;
+                let prev = std::mem::replace(out, pixels);
+                if !prev.is_empty() {
+                    let _ = recycle_tx.try_send(prev);
+                }
+                Some(ticks)
+            },
+            health,
+            false,
+        )?;
         return reader.join().map_err(|_| "reader panicked")?;
     }
     if handle.is_null() {
@@ -511,6 +581,7 @@ fn main() -> Result<()> {
     let pending = latest.clone();
     let return_buf = recycle.clone();
     let (tx, rx) = sync_channel(1);
+    let encoder_health = health.clone();
     std::thread::spawn(move || {
         const MAX_CONSECUTIVE_CONVERT_ERRORS: u32 = 30;
         let mut converter = Converter::new(cfg);
@@ -525,6 +596,7 @@ fn main() -> Result<()> {
                 *return_buf.lock().unwrap() = raw;
                 match converted {
                     Ok(()) => {
+                        encoder_health.converted.fetch_add(1, Ordering::AcqRel);
                         consecutive_errors = 0;
                         return Some(ticks);
                     }
@@ -541,7 +613,7 @@ fn main() -> Result<()> {
                 }
             }
         };
-        if let Err(err) = mf::run_with(cfg, next_frame) {
+        if let Err(err) = mf::run_with(cfg, next_frame, encoder_health.clone(), false) {
             eprintln!("H264: {err:?}");
             std::process::exit(1);
         }
@@ -595,6 +667,7 @@ fn main() -> Result<()> {
                 latest.clone(),
                 recycle.clone(),
                 !native_pacing,
+                health.clone(),
             ),
         );
         match Capture::start(settings) {

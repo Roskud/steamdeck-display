@@ -17,6 +17,9 @@ impl Drop for Awake {
 }
 const ENCODER_STOP_BUDGET: Duration = Duration::from_millis(1500);
 const ENCODER_STOP_POLL: Duration = Duration::from_millis(25);
+const ENCODER_HEALTH_TIMEOUT: Duration = Duration::from_secs(4);
+const ENCODER_STAGE_TIMEOUT_MS: u32 = 4000;
+const ENCODER_MAX_RECOVERY: u32 = 3;
 const ENCODER_STILL_RUNNING: &str = "The previous capture worker is still stopping. Wait and reconnect manually; if it stays stuck, restart Windows.";
 // Held by the stream supervisor before attaching a virtual display until it
 // is detached. An unconfirmed worker remains here across session attempts.
@@ -90,11 +93,11 @@ pub(super) fn packet_into(input: &mut impl Read, data: &mut Vec<u8>) -> io::Resu
     let mut h = [0; 9];
     input.read_exact(&mut h)?;
     let n = le32(&h[5..]) as usize;
-    if n > 8388592 || n == 0 || h[0] > 2 {
+    if n > 8388592 || n == 0 || h[0] > 3 || h[0] == 3 && n != 32 {
         return Err(io::Error::other("invalid encoder packet"));
     }
     // Reserve room for both protocol headers. Send each video frame in one write.
-    let prefix = if h[0] == 0 { 0 } else { 24 };
+    let prefix = if matches!(h[0], 1 | 2) { 24 } else { 0 };
     data.resize(n + prefix, 0);
     input.read_exact(&mut data[prefix..])?;
     Ok((h[0], le32(&h[1..])))
@@ -148,6 +151,40 @@ impl FirstFrame {
     fn expired(&self, now: Instant) -> bool {
         !self.sent && now >= self.deadline
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct EncoderHealth {
+    captured: u64,
+    converted: u64,
+    encoded: u64,
+    stage: u8,
+    stage_ms: u32,
+}
+fn encoder_health(data: &[u8]) -> Option<EncoderHealth> {
+    let word = |at| u64::from_le_bytes(data.get(at..at + 8)?.try_into().ok()?);
+    (data.len() == 32).then(|| EncoderHealth {
+        captured: word(0).unwrap_or(0),
+        converted: word(8).unwrap_or(0),
+        encoded: word(16).unwrap_or(0),
+        stage: data[24],
+        stage_ms: u32::from_le_bytes(data[28..32].try_into().unwrap()),
+    })
+}
+
+fn recover_helper(state: &Signals, count: &mut u32, reason: &str) -> Result<()> {
+    *count += 1;
+    state.retryable.store(true, Ordering::Release);
+    log(&format!(
+        "Capture helper recovery {}/{}: {}",
+        *count, ENCODER_MAX_RECOVERY, reason
+    ));
+    if *count > ENCODER_MAX_RECOVERY {
+        state.no_retry.store(true, Ordering::Release);
+        return Err("Capture helper repeatedly stopped; automatic recovery disabled".into());
+    }
+    thread::sleep(Duration::from_millis(250));
+    Ok(())
 }
 
 pub(super) fn retry_bye(reason: &str) -> bool {
@@ -699,6 +736,8 @@ fn run_link(
     let mut ping = 0;
     let mut index = 0u32;
     let mut restarted = 0;
+    let mut helper_recoveries = 0u32;
+    let mut test_fault_pending = pattern && flag("--test-encoder-stall");
     log(&format!(
         "Streaming {}x{} at {fps} fps from {:?} via {}",
         w,
@@ -726,29 +765,32 @@ fn run_link(
             return Err("VDD identity or mode changed before WGC".into());
         }
         owner.progress.lock().unwrap().capturing(w, h, us());
+        let mut command = hidden(helper());
+        command
+            .args([
+                if pattern { "pattern" } else { "monitor" },
+                &d.id.to_string(),
+                &w.to_string(),
+                &h.to_string(),
+                &fps.to_string(),
+                &bitrate.to_string(),
+                cursor,
+                &d.w.to_string(),
+                &d.h.to_string(),
+            ])
+            .stdout(Stdio::piped())
+            .stderr(
+                fs::OpenOptions::new()
+                    .append(true)
+                    .create(true)
+                    .open(logfile())?,
+            );
+        if std::mem::take(&mut test_fault_pending) {
+            command.env("DECKDISPLAY_TEST_STALL_AFTER", "90");
+            command.env("DECKDISPLAY_TEST_STALL_MS", "30000");
+        }
         let mut worker = Encoder {
-            child: Some(
-                hidden(helper())
-                    .args([
-                        if pattern { "pattern" } else { "monitor" },
-                        &d.id.to_string(),
-                        &w.to_string(),
-                        &h.to_string(),
-                        &fps.to_string(),
-                        &bitrate.to_string(),
-                        cursor,
-                        &d.w.to_string(),
-                        &d.h.to_string(),
-                    ])
-                    .stdout(Stdio::piped())
-                    .stderr(
-                        fs::OpenOptions::new()
-                            .append(true)
-                            .create(true)
-                            .open(logfile())?,
-                    )
-                    .spawn()?,
-            ),
+            child: Some(command.spawn()?),
             quarantine: encoder_slot,
             state,
         };
@@ -761,6 +803,15 @@ fn run_link(
         // releasing a reader blocked in send. Do not join a reader in pipe I/O.
         let (tx, rx) = sync_channel(1);
         let (reuse_tx, reuse_rx) = sync_channel::<Vec<u8>>(2);
+        let worker_started = Instant::now();
+        let mut health_at = worker_started;
+        let mut health = EncoderHealth {
+            captured: 0,
+            converted: 0,
+            encoded: 0,
+            stage: 0,
+            stage_ms: 0,
+        };
         thread::spawn(move || {
             loop {
                 let mut buf = reuse_rx.try_recv().unwrap_or_default();
@@ -781,6 +832,13 @@ fn run_link(
             {
                 break 'restart;
             }
+            if worker_started.elapsed() >= Duration::from_secs(30) {
+                helper_recoveries = 0;
+            }
+            if health_at.elapsed() >= ENCODER_HEALTH_TIMEOUT {
+                recover_helper(state, &mut helper_recoveries, "encoder heartbeat timed out")?;
+                continue 'restart;
+            }
             if !first_frame.sent
                 && let Some(deadline) = resume_before
             {
@@ -792,12 +850,12 @@ fn run_link(
                 s.set_write_timeout(Some(left.min(Duration::from_secs(2))))?;
             }
             if first_frame.expired(Instant::now()) {
-                state.no_retry.store(true, Ordering::Release);
-                log("Stopping capture: no first video frame from WGC within 8 s");
-                return Err(
-                    "capture did not send its first video frame; automatic reconnect stopped"
-                        .into(),
-                );
+                recover_helper(
+                    state,
+                    &mut helper_recoveries,
+                    "no first video frame within 8 seconds",
+                )?;
+                continue 'restart;
             }
             if let Some(driver) = display.as_mut()
                 && let Err(error) = driver.progress()
@@ -833,10 +891,36 @@ fn run_link(
                 Ok(p) => p,
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(_) => {
-                    state.no_retry.store(true, Ordering::Release);
-                    return Err("WGC encoder stopped".into());
+                    recover_helper(
+                        state,
+                        &mut helper_recoveries,
+                        "encoder process or stdout channel stopped",
+                    )?;
+                    continue 'restart;
                 }
             };
+            if kind == 3 {
+                health_at = Instant::now();
+                health = encoder_health(&p)
+                    .ok_or_else(|| io::Error::other("invalid encoder health packet"))?;
+                if (1..=3).contains(&health.stage) && health.stage_ms >= ENCODER_STAGE_TIMEOUT_MS {
+                    let name = match health.stage {
+                        1 => "Media Foundation ProcessInput",
+                        2 => "Media Foundation ProcessOutput",
+                        _ => "encoder stdout write",
+                    };
+                    recover_helper(
+                        state,
+                        &mut helper_recoveries,
+                        &format!(
+                            "{name} blocked for {} ms (captured={}, converted={}, encoded={})",
+                            health.stage_ms, health.captured, health.converted, health.encoded
+                        ),
+                    )?;
+                    continue 'restart;
+                }
+                continue;
+            }
             if kind == 0 {
                 let name = b"Windows H.264";
                 let mut cfg = Vec::with_capacity(14 + p.len() + name.len());
@@ -1247,5 +1331,48 @@ mod tests {
         assert_eq!(&buf[24..], &[1, 2, 3, 4]);
         assert_eq!(buf.capacity(), cap);
         assert_eq!(buf.as_ptr(), ptr);
+    }
+
+    #[test]
+    fn health_packets_are_internal_and_report_the_blocked_stage() {
+        let mut raw = vec![3];
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw.extend_from_slice(&32u32.to_le_bytes());
+        let mut status = [0u8; 32];
+        status[..8].copy_from_slice(&7u64.to_le_bytes());
+        status[8..16].copy_from_slice(&6u64.to_le_bytes());
+        status[16..24].copy_from_slice(&5u64.to_le_bytes());
+        status[24] = 1;
+        status[28..32].copy_from_slice(&4000u32.to_le_bytes());
+        raw.extend_from_slice(&status);
+        let mut data = Vec::new();
+        assert_eq!(
+            packet_into(&mut io::Cursor::new(raw), &mut data).unwrap(),
+            (3, 0)
+        );
+        assert_eq!(data, status);
+        assert_eq!(
+            encoder_health(&data),
+            Some(EncoderHealth {
+                captured: 7,
+                converted: 6,
+                encoded: 5,
+                stage: 1,
+                stage_ms: 4000,
+            })
+        );
+    }
+
+    #[test]
+    fn helper_recovery_is_bounded_and_marks_transport_retryable() {
+        let state = Signals::default();
+        let mut count = 0;
+        for _ in 0..ENCODER_MAX_RECOVERY {
+            recover_helper(&state, &mut count, "test").unwrap();
+            assert!(!state.no_retry.load(Ordering::Acquire));
+        }
+        assert!(recover_helper(&state, &mut count, "test").is_err());
+        assert!(state.retryable.load(Ordering::Acquire));
+        assert!(state.no_retry.load(Ordering::Acquire));
     }
 }
