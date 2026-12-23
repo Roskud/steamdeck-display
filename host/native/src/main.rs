@@ -5,16 +5,27 @@ use fast_image_resize::{
 };
 use std::io::{self, Read};
 use std::{
+    collections::TryReserveError,
     sync::{
         Arc, Mutex,
         mpsc::{SyncSender, sync_channel},
     },
-    time::Instant,
+    thread,
+    time::{Duration, Instant},
 };
-use windows::Win32::Graphics::{Direct3D11::*, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM};
+use windows::Win32::{
+    Foundation::E_OUTOFMEMORY,
+    Graphics::{
+        Direct3D11::*,
+        Dxgi::{
+            Common::DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED,
+            DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_WAS_STILL_DRAWING,
+        },
+    },
+};
 use windows_capture::d3d11::StagingTexture;
 use windows_capture::{
-    capture::{Context, GraphicsCaptureApiHandler},
+    capture::{Context, GraphicsCaptureApiError, GraphicsCaptureApiHandler},
     frame::Frame,
     graphics_capture_api::InternalCaptureControl,
     monitor::Monitor,
@@ -73,6 +84,65 @@ impl SoftwarePacer {
         true
     }
 }
+const READBACK_TIMEOUT: Duration = Duration::from_millis(200);
+const READBACK_POLL: Duration = Duration::from_millis(1);
+
+#[derive(Debug)]
+enum ReadbackError {
+    Timeout,
+    Map {
+        error: windows::core::Error,
+        removed: Option<windows::core::HRESULT>,
+    },
+    Allocation(TryReserveError),
+}
+impl std::fmt::Display for ReadbackError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Timeout => write!(f, "WGC staging Map remained busy for {READBACK_TIMEOUT:?}"),
+            Self::Map { error, removed } => {
+                write!(f, "WGC staging Map failed: {error:?} (removed={removed:?})")
+            }
+            Self::Allocation(error) => write!(f, "WGC readback allocation failed: {error}"),
+        }
+    }
+}
+impl std::error::Error for ReadbackError {}
+
+// Returns Ok(None) on a bounded busy timeout. Other failures are returned
+// immediately, and a successful map never waits for the deadline.
+fn map_with_timeout<T, E>(
+    timeout: Duration,
+    mut map: impl FnMut() -> std::result::Result<T, E>,
+    is_busy: impl Fn(&E) -> bool,
+    mut now: impl FnMut() -> Instant,
+    mut pause: impl FnMut(Duration),
+) -> std::result::Result<Option<T>, E> {
+    let started = now();
+    loop {
+        match map() {
+            Ok(mapped) => return Ok(Some(mapped)),
+            Err(error) if !is_busy(&error) => return Err(error),
+            Err(_) => {}
+        }
+        let elapsed = now().saturating_duration_since(started);
+        if elapsed >= timeout {
+            return Ok(None);
+        }
+        pause(READBACK_POLL.min(timeout - elapsed));
+    }
+}
+
+fn resize_readback(buffer: &mut Vec<u8>, len: usize) -> Result<()> {
+    if len > buffer.len() {
+        buffer
+            .try_reserve_exact(len - buffer.len())
+            .map_err(ReadbackError::Allocation)?;
+    }
+    buffer.resize(len, 0);
+    Ok(())
+}
+
 struct Capture {
     cfg: Config,
     tx: SyncSender<()>,
@@ -140,12 +210,36 @@ impl GraphicsCaptureApiHandler for Capture {
                 .into());
             }
             context.CopyResource(target, raw_tex);
-            if let Err(err) = context.Map(target, 0, D3D11_MAP_READ, 0, Some(&mut mapped)) {
-                let reason = context
-                    .GetDevice()
-                    .map(|dev| dev.GetDeviceRemovedReason())
-                    .ok();
-                return Err(format!("WGC staging Map failed: {err:?} (removed={reason:?})").into());
+            // A blocking Map with flags=0 can leave the WGC callback forever in
+            // driver I/O under GPU/memory pressure. Poll only the documented
+            // nonblocking form and fail this capture session after a hard bound.
+            let mapped_result = map_with_timeout(
+                READBACK_TIMEOUT,
+                || {
+                    context.Map(
+                        target,
+                        0,
+                        D3D11_MAP_READ,
+                        D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32,
+                        Some(&mut mapped),
+                    )
+                },
+                |error| error.code() == DXGI_ERROR_WAS_STILL_DRAWING,
+                Instant::now,
+                thread::sleep,
+            );
+            match mapped_result {
+                Ok(Some(())) => {}
+                Ok(None) => return Err(ReadbackError::Timeout.into()),
+                Err(error) => {
+                    let removed = context.GetDevice().ok().and_then(|device| {
+                        device
+                            .GetDeviceRemovedReason()
+                            .err()
+                            .map(|reason| reason.code())
+                    });
+                    return Err(ReadbackError::Map { error, removed }.into());
+                }
             }
             let _guard = Readback(context, target);
             if mapped.pData.is_null() || mapped.RowPitch < fw * 4 {
@@ -153,7 +247,7 @@ impl GraphicsCaptureApiHandler for Capture {
             }
             let len = mapped.RowPitch as usize * fh as usize;
             if raw.len() != len {
-                raw.resize(len, 0);
+                resize_readback(&mut raw, len)?;
             }
             let source = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), len);
             raw.copy_from_slice(source);
@@ -272,6 +366,51 @@ fn read_raw_frame(mut input: impl Read, mut frame: &mut [u8]) -> io::Result<bool
         }
     }
     Ok(true)
+}
+
+fn recoverable_hresult(code: windows::core::HRESULT) -> bool {
+    matches!(
+        code,
+        E_OUTOFMEMORY
+            | DXGI_ERROR_DEVICE_REMOVED
+            | DXGI_ERROR_DEVICE_HUNG
+            | DXGI_ERROR_DEVICE_RESET
+            | DXGI_ERROR_WAS_STILL_DRAWING
+    )
+}
+
+fn recoverable_readback(error: &ReadbackError) -> bool {
+    match error {
+        ReadbackError::Timeout | ReadbackError::Allocation(_) => true,
+        ReadbackError::Map { error, .. } => recoverable_hresult(error.code()),
+    }
+}
+
+fn recoverable_capture_error(
+    error: &GraphicsCaptureApiError<Box<dyn std::error::Error + Send + Sync>>,
+) -> bool {
+    use windows_capture::{d3d11, graphics_capture_api};
+    match error {
+        GraphicsCaptureApiError::FrameHandlerError(error) => error
+            .downcast_ref::<ReadbackError>()
+            .is_some_and(recoverable_readback),
+        GraphicsCaptureApiError::NewHandlerError(error) => error
+            .downcast_ref::<d3d11::Error>()
+            .is_some_and(|error| match error {
+                d3d11::Error::WindowsError(error) => recoverable_hresult(error.code()),
+                _ => false,
+            }),
+        GraphicsCaptureApiError::DirectXError(d3d11::Error::WindowsError(error)) => {
+            recoverable_hresult(error.code())
+        }
+        GraphicsCaptureApiError::GraphicsCaptureApiError(
+            graphics_capture_api::Error::WindowsError(error),
+        ) => recoverable_hresult(error.code()),
+        GraphicsCaptureApiError::GraphicsCaptureApiError(
+            graphics_capture_api::Error::DirectXError(d3d11::Error::WindowsError(error)),
+        ) => recoverable_hresult(error.code()),
+        _ => false,
+    }
 }
 
 fn main() -> Result<()> {
@@ -412,11 +551,9 @@ fn main() -> Result<()> {
     } else {
         CursorCaptureSettings::WithoutCursor
     };
-    let item: GraphicsCaptureItemType = match args[0].as_str() {
-        "monitor" => Monitor::from_raw_hmonitor(handle).try_into()?,
-        "window" => Window::from_raw_hwnd(handle).try_into()?,
-        _ => return Err("unknown source".into()),
-    };
+    if !matches!(args[0].as_str(), "monitor" | "window") {
+        return Err("unknown source".into());
+    }
     let native_pacing = windows_capture::graphics_capture_api::GraphicsCaptureApi::is_minimum_update_interval_supported()
         .unwrap_or(false);
     let interval = if native_pacing {
@@ -435,18 +572,46 @@ fn main() -> Result<()> {
         } else {
             DrawBorderSettings::Default
         };
-    let settings = Settings::new(
-        item,
-        cursor,
-        border,
-        SecondaryWindowSettings::Default,
-        interval,
-        DirtyRegionSettings::Default,
-        ColorFormat::Bgra8,
-        (cfg, tx, latest, recycle, !native_pacing),
-    );
-    Capture::start(settings).map_err(|e| format!("{e:?}"))?;
-    Ok(())
+    let mut retry_delay = Duration::from_millis(250);
+    loop {
+        // Rebuild the item, D3D11 device, frame pool and dispatcher together.
+        // Media Foundation and its already-emitted codec header stay alive.
+        let item: GraphicsCaptureItemType = match args[0].as_str() {
+            "monitor" => Monitor::from_raw_hmonitor(handle).try_into()?,
+            "window" => Window::from_raw_hwnd(handle).try_into()?,
+            _ => unreachable!(),
+        };
+        let settings = Settings::new(
+            item,
+            cursor,
+            border,
+            SecondaryWindowSettings::Default,
+            interval,
+            DirtyRegionSettings::Default,
+            ColorFormat::Bgra8,
+            (
+                cfg,
+                tx.clone(),
+                latest.clone(),
+                recycle.clone(),
+                !native_pacing,
+            ),
+        );
+        match Capture::start(settings) {
+            Ok(()) => return Ok(()),
+            Err(error) if recoverable_capture_error(&error) => {
+                eprintln!(
+                    "WGC/D3D11 capture interrupted by resource pressure; restarting capture only: {error:?}"
+                );
+                // Do not encode a stale pre-failure image after recovery or keep
+                // an extra full-frame allocation alive while memory is scarce.
+                latest.lock().unwrap().take();
+                thread::sleep(retry_delay);
+                retry_delay = (retry_delay * 2).min(Duration::from_secs(2));
+            }
+            Err(error) => return Err(format!("{error:?}").into()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -554,6 +719,80 @@ mod tests {
         assert!(pacer.accept(0));
         assert!(pacer.accept(10_000_000));
         assert!(!pacer.accept(10_000_001));
+    }
+
+    #[test]
+    fn nonblocking_readback_retries_busy_gpu_and_then_succeeds() {
+        use std::cell::Cell;
+        let now = Cell::new(Instant::now());
+        let started = now.get();
+        let mut attempts = 0;
+        let mapped = map_with_timeout(
+            Duration::from_millis(20),
+            || {
+                attempts += 1;
+                if attempts <= 2 { Err("busy") } else { Ok(42) }
+            },
+            |error| *error == "busy",
+            || now.get(),
+            |pause| now.set(now.get() + pause),
+        );
+        assert_eq!(mapped.unwrap(), Some(42));
+        assert_eq!(attempts, 3);
+        assert_eq!(now.get() - started, Duration::from_millis(2));
+    }
+
+    #[test]
+    fn readback_busy_timeout_and_fatal_errors_never_wait_forever() {
+        use std::cell::Cell;
+        let now = Cell::new(Instant::now());
+        let started = now.get();
+        let timed_out = map_with_timeout(
+            Duration::from_millis(10),
+            || Err::<(), _>("busy"),
+            |_| true,
+            || now.get(),
+            |pause| now.set(now.get() + pause),
+        );
+        assert_eq!(timed_out.unwrap(), None);
+        assert_eq!(now.get() - started, Duration::from_millis(10));
+
+        let mut attempts = 0;
+        let fatal = map_with_timeout(
+            Duration::from_secs(5),
+            || {
+                attempts += 1;
+                Err::<(), _>("fatal")
+            },
+            |_| false,
+            Instant::now,
+            |_| panic!("fatal map must not sleep"),
+        );
+        assert_eq!(fatal.unwrap_err(), "fatal");
+        assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn only_resource_pressure_and_device_loss_trigger_capture_recovery() {
+        assert!(recoverable_hresult(E_OUTOFMEMORY));
+        assert!(recoverable_hresult(DXGI_ERROR_DEVICE_REMOVED));
+        assert!(recoverable_hresult(DXGI_ERROR_DEVICE_HUNG));
+        assert!(recoverable_hresult(DXGI_ERROR_DEVICE_RESET));
+        assert!(!recoverable_hresult(windows::core::HRESULT(0)));
+        assert!(recoverable_readback(&ReadbackError::Timeout));
+        assert!(!recoverable_readback(&ReadbackError::Map {
+            error: windows::core::Error::from_hresult(windows::core::HRESULT(0x80070057u32 as i32)),
+            removed: None,
+        }));
+
+        let timeout: Box<dyn std::error::Error + Send + Sync> = Box::new(ReadbackError::Timeout);
+        assert!(recoverable_capture_error(
+            &GraphicsCaptureApiError::FrameHandlerError(timeout)
+        ));
+        let fatal: Box<dyn std::error::Error + Send + Sync> = From::from("size changed");
+        assert!(!recoverable_capture_error(
+            &GraphicsCaptureApiError::FrameHandlerError(fatal)
+        ));
     }
 
     #[test]
