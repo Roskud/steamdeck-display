@@ -162,7 +162,8 @@ struct EncoderHealth {
     stage_ms: u32,
 }
 fn encoder_health(data: &[u8]) -> Option<EncoderHealth> {
-    let word = |at| u64::from_le_bytes(data.get(at..at + 8)?.try_into().ok()?);
+    let word =
+        |at| -> Option<u64> { Some(u64::from_le_bytes(data.get(at..at + 8)?.try_into().ok()?)) };
     (data.len() == 32).then(|| EncoderHealth {
         captured: word(0).unwrap_or(0),
         converted: word(8).unwrap_or(0),
