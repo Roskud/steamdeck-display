@@ -567,10 +567,17 @@ fn probe(d: &Screen) -> Result<()> {
     let mut out = child.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     thread::spawn(move || {
-        if matches!(stream::packet(&mut out), Ok((0, _, _)))
-            && matches!(stream::packet(&mut out), Ok((2, _, _)))
-        {
-            let _ = tx.send(());
+        let mut configured = false;
+        for _ in 0..16 {
+            match stream::packet(&mut out) {
+                Ok((0, _, _)) => configured = true,
+                Ok((2, _, _)) if configured => {
+                    let _ = tx.send(());
+                    break;
+                }
+                Ok((3, _, _)) => {}
+                _ => break,
+            }
         }
     });
     let result = rx.recv_timeout(Duration::from_secs(8));
