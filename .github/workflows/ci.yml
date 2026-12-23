@@ -88,7 +88,8 @@ jobs:
           $env:CMAKE_POLICY_VERSION_MINIMUM = "3.5"
           $output = @(cargo test --manifest-path rust/Cargo.toml --release --locked --lib --bin DeckDisplay 2>&1 | ForEach-Object { Write-Host $_; $_ } | Out-String)
           if ($LASTEXITCODE -ne 0) {
-            "## Windows host test failure`n`n``````text`n$output`n``````" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            $message = ($output.Trim() -replace '%', '%25' -replace "`r?`n", ' | ')
+            Write-Host "::error title=Windows host tests::$message"
             exit $LASTEXITCODE
           }
       - name: Build DeckDisplay.exe and the installer
