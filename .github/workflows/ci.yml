@@ -115,6 +115,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -u tests/rust_pair.py rust/target/release --supply-stall
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -u tests/rust_pair.py rust/target/release --oom-recovery
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Smoke-test the packaged program (diagnostics, streaming, window)
         shell: pwsh
         run: |

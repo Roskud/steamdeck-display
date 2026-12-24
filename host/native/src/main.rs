@@ -533,7 +533,27 @@ fn recoverable_capture_error(
     }
 }
 
-fn main() -> Result<()> {
+const RESOURCE_EXIT_CODE: i32 = 41;
+
+fn is_out_of_memory(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
+    error
+        .downcast_ref::<windows::core::Error>()
+        .is_some_and(|error| error.code() == E_OUTOFMEMORY)
+}
+
+fn main() {
+    if let Err(error) = run_main() {
+        eprintln!("deckdisplay-video: {error:?}");
+        let code = if is_out_of_memory(&*error) {
+            RESOURCE_EXIT_CODE
+        } else {
+            1
+        };
+        std::process::exit(code);
+    }
+}
+
+fn run_main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.len() != 9 {
         return Err(
@@ -674,7 +694,12 @@ fn main() -> Result<()> {
         };
         if let Err(err) = mf::run_with(cfg, next_frame, encoder_health.clone(), false) {
             eprintln!("H264: {err:?}");
-            std::process::exit(1);
+            let code = if is_out_of_memory(&*err) {
+                RESOURCE_EXIT_CODE
+            } else {
+                1
+            };
+            std::process::exit(code);
         }
     });
     let cursor = if args[6] == "1" {
@@ -903,6 +928,17 @@ mod tests {
         );
         assert_eq!(fatal.unwrap_err(), "fatal");
         assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn oom_exit_classification_is_specific_to_out_of_memory() {
+        let oom: Box<dyn std::error::Error + Send + Sync> =
+            Box::new(windows::core::Error::from_hresult(E_OUTOFMEMORY));
+        let fatal: Box<dyn std::error::Error + Send + Sync> = Box::new(
+            windows::core::Error::from_hresult(windows::core::HRESULT(0x80070057u32 as i32)),
+        );
+        assert!(is_out_of_memory(&*oom));
+        assert!(!is_out_of_memory(&*fatal));
     }
 
     #[test]

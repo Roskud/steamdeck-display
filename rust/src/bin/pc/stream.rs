@@ -22,6 +22,7 @@ const ENCODER_STAGE_TIMEOUT_MS: u32 = 4000;
 const WGC_STAGE_TIMEOUT_MS: u16 = 5000;
 const WGC_RECOVERY_TIMEOUT_MS: u16 = 10000;
 const ENCODER_MAX_RECOVERY: u32 = 3;
+const RESOURCE_EXIT_CODE: i32 = 41;
 const ENCODER_STILL_RUNNING: &str = "The previous capture worker is still stopping. Wait and reconnect manually; if it stays stuck, restart Windows.";
 // Held by the stream supervisor before attaching a virtual display until it
 // is detached. An unconfirmed worker remains here across session attempts.
@@ -213,6 +214,33 @@ fn recover_helper(state: &Signals, count: &mut u32, reason: &str) -> Result<()> 
     }
     thread::sleep(Duration::from_millis(250));
     Ok(())
+}
+
+fn resource_backoff_ms(count: u32) -> u64 {
+    let shift = count.saturating_sub(1).min(4);
+    (250u64 << shift).min(4000)
+}
+
+fn recover_resource_helper(state: &Signals, count: &mut u32, reason: &str) {
+    *count += 1;
+    let delay = resource_backoff_ms(*count);
+    state.retryable.store(true, Ordering::Release);
+    log(&format!(
+        "Capture resource recovery {}: {reason}; retrying in {delay} ms",
+        *count
+    ));
+    thread::sleep(Duration::from_millis(delay));
+}
+
+fn is_resource_exit(child: &mut Child) -> bool {
+    for _ in 0..10 {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.code() == Some(RESOURCE_EXIT_CODE),
+            Ok(None) => thread::sleep(Duration::from_millis(10)),
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 pub(super) fn retry_bye(reason: &str) -> bool {
@@ -765,8 +793,14 @@ fn run_link(
     let mut index = 0u32;
     let mut restarted = 0;
     let mut helper_recoveries = 0u32;
+    let mut resource_recoveries = 0u32;
     let mut test_fault_pending = pattern && flag("--test-encoder-stall");
     let mut test_supply_fault_pending = pattern && flag("--test-supply-stall");
+    let mut test_oom_remaining = if pattern && flag("--test-oom-recovery") {
+        4
+    } else {
+        0
+    };
     log(&format!(
         "Streaming {}x{} at {fps} fps from {:?} via {}",
         w,
@@ -822,6 +856,10 @@ fn run_link(
             command.env("DECKDISPLAY_TEST_SUPPLY_STALL_AFTER", "90");
             command.env("DECKDISPLAY_TEST_SUPPLY_STALL_MS", "30000");
         }
+        if test_oom_remaining > 0 {
+            test_oom_remaining -= 1;
+            command.env("DECKDISPLAY_TEST_OOM_AFTER", "60");
+        }
         let mut worker = Encoder {
             child: Some(command.spawn()?),
             quarantine: encoder_slot,
@@ -869,6 +907,7 @@ fn run_link(
             }
             if worker_started.elapsed() >= Duration::from_secs(30) {
                 helper_recoveries = 0;
+                resource_recoveries = 0;
             }
             if health_at.elapsed() >= ENCODER_HEALTH_TIMEOUT {
                 recover_helper(state, &mut helper_recoveries, "encoder heartbeat timed out")?;
@@ -926,11 +965,19 @@ fn run_link(
                 Ok(p) => p,
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(_) => {
-                    recover_helper(
-                        state,
-                        &mut helper_recoveries,
-                        "encoder process or stdout channel stopped",
-                    )?;
+                    if is_resource_exit(child) {
+                        recover_resource_helper(
+                            state,
+                            &mut resource_recoveries,
+                            "Media Foundation reported E_OUTOFMEMORY",
+                        );
+                    } else {
+                        recover_helper(
+                            state,
+                            &mut helper_recoveries,
+                            "encoder process or stdout channel stopped",
+                        )?;
+                    }
                     continue 'restart;
                 }
             };
@@ -1438,6 +1485,17 @@ mod tests {
                 .unwrap()
                 .contains("produced no new frame")
         );
+    }
+
+    #[test]
+    fn resource_pressure_backoff_is_bounded_without_terminal_no_retry() {
+        assert_eq!(resource_backoff_ms(1), 250);
+        assert_eq!(resource_backoff_ms(2), 500);
+        assert_eq!(resource_backoff_ms(3), 1000);
+        assert_eq!(resource_backoff_ms(4), 2000);
+        assert_eq!(resource_backoff_ms(5), 4000);
+        assert_eq!(resource_backoff_ms(100), 4000);
+        assert_eq!(resource_backoff_ms(12), 4000);
     }
 
     #[test]

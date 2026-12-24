@@ -230,6 +230,20 @@ fn encode(
             .min(30_000);
         while let Some(ticks) = next_frame(&mut frame) {
             frame_index += 1;
+            let oom_after = if allow_test_stall {
+                std::env::var("DECKDISPLAY_TEST_OOM_AFTER")
+                    .ok()
+                    .and_then(|v| v.parse::<u64>().ok())
+            } else {
+                None
+            };
+            if oom_after == Some(frame_index) {
+                eprintln!("test-only Media Foundation out-of-memory at frame {frame_index}");
+                return Err(windows::core::Error::from_hresult(
+                    windows::Win32::Foundation::E_OUTOFMEMORY,
+                )
+                .into());
+            }
             if supply_stall_after == Some(frame_index) {
                 // Model WGC recovery still waiting for its first new frame. MF and
                 // the heartbeat thread stay idle, exactly as in teardown stalls.
