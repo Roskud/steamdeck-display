@@ -341,6 +341,15 @@ fn mode_icon(c: &mut sdl2::render::WindowCanvas, x: i32, y: i32, extend: bool, c
     }
 }
 
+fn advance_blend(current: f32, target: f32, dt: f32) -> f32 {
+    let next = current + (target - current) * (dt.max(0.0) * 14.0).min(1.0);
+    if (target - next).abs() < 0.002 {
+        target
+    } else {
+        next
+    }
+}
+
 fn settings_row_rect(index: usize) -> Rect {
     Rect::new(32, 100 + index as i32 * 73, 696, 73)
 }
@@ -460,12 +469,12 @@ pub fn run(mut cfg: Value) -> Result<()> {
     }
     let mut hover = (0, 0);
     let main = Rect::new(532, 140, 168, 56);
-    let copy = Rect::new(36, 294, 334, 80);
-    let mode = Rect::new(390, 294, 334, 80);
+    let copy = Rect::new(36, 294, 334, 76);
+    let mode = Rect::new(390, 294, 334, 76);
     let settings = Rect::new(612, 28, 116, 38);
     let check = Rect::new(528, 486, 200, 40);
-    let edit = Rect::new(32, 396, 434, 54);
-    let toggle = Rect::new(482, 396, 246, 54);
+    let edit = Rect::new(32, 400, 434, 54);
+    let toggle = Rect::new(482, 400, 246, 54);
     let rows = [
         "draw_cursor",
         "touch_mode",
@@ -481,10 +490,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
         previous_tick = now;
         let target_blend = if extend { 1.0f32 } else { 0.0f32 };
         if (target_blend - mode_blend).abs() > 0.001 {
-            mode_blend += (target_blend - mode_blend) * (dt * 14.0).min(1.0);
-            if (target_blend - mode_blend).abs() < 0.002 {
-                mode_blend = target_blend;
-            }
+            mode_blend = advance_blend(mode_blend, target_blend, dt);
             dirty = true;
         } else {
             mode_blend = target_blend;
@@ -1444,14 +1450,14 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 f.draw(&mut c, sub, r.x + 60, r.y + 42, 12, C_MUTED, false);
             }
             let indicator_x = 36 + (mode_blend * 354.0).round() as i32;
-            panel(&mut c, Rect::new(indicator_x, 373, 334, 3), 2, C_ACCENT);
+            panel(&mut c, Rect::new(indicator_x, 369, 334, 3), 2, C_ACCENT);
 
             // Manual address and auto-connect: compact utility row.
             f.draw(
                 &mut c,
                 tr("DIRECT CONNECTION", "ПРЯМОЕ ПОДКЛЮЧЕНИЕ"),
                 32,
-                377,
+                382,
                 11,
                 C_MUTED,
                 false,
@@ -1475,7 +1481,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 &mut c,
                 &field_text,
                 48,
-                416,
+                420,
                 if field_text.len() > 30 { 13 } else { 16 },
                 if editing && !manual_address_complete(&ip) {
                     C_WARN
@@ -1487,7 +1493,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 false,
             );
             if editing && (now / 500_000) % 2 == 0 {
-                panel(&mut c, Rect::new(50, 432, 2, 12), 1, C_ACCENT);
+                panel(&mut c, Rect::new(50, 436, 2, 12), 1, C_ACCENT);
             }
 
             outline_panel(
@@ -1505,24 +1511,12 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 &mut c,
                 tr("Auto-connect", "Автоподключение"),
                 498,
-                405,
+                419,
                 15,
                 C_TEXT,
                 false,
             );
-            f.draw(
-                &mut c,
-                tr(
-                    "Start automatically when found",
-                    "Подключаться при обнаружении",
-                ),
-                498,
-                429,
-                11,
-                C_MUTED,
-                false,
-            );
-            switch_track(&mut c, 668, 410, auto);
+            switch_track(&mut c, 668, 414, auto);
         }
 
         // Quiet footer with version, report shortcut and update action.
@@ -1802,6 +1796,14 @@ mod capture_guard_tests {
         assert_eq!(mix_color(0x000000, 0xffffff, 0.0), 0x000000);
         assert_eq!(mix_color(0x000000, 0xffffff, 1.0), 0xffffff);
         assert_eq!(mix_color(0xff0000, 0x00ff00, 0.5), 0x808000);
+        let mut blend = 0.0f32;
+        let first = advance_blend(blend, 1.0, 0.016);
+        assert!(first > 0.0 && first < 1.0);
+        for _ in 0..200 {
+            blend = advance_blend(blend, 1.0, 0.016);
+        }
+        assert_eq!(blend, 1.0);
+        assert_eq!(advance_blend(0.4, 1.0, 0.0), 0.4);
         for index in 0..5 {
             let r = settings_row_rect(index);
             assert_eq!(r.x, 32);

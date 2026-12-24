@@ -2,7 +2,7 @@ name: Temporary UI visual review
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/ui-review.yml']
+    paths: ['.github/workflows/ui-review.yml', 'rust/src/bin/pc/gui.rs']
 permissions:
   contents: write
 jobs:
