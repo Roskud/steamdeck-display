@@ -45,14 +45,22 @@ fn local_timestamp() -> String {
         t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
     )
 }
-fn log(msg: &str) {
+fn append_log_line(line: &str) {
     if let Ok(mut f) = fs::OpenOptions::new()
         .append(true)
         .create(true)
         .open(logfile())
     {
-        let _ = writeln!(f, "{} {msg}", local_timestamp());
+        let _ = writeln!(f, "{line}");
     }
+}
+/// Human-readable diagnostic log line with local PC timestamp for Event Viewer correlation.
+fn log(msg: &str) {
+    append_log_line(&format!("{} {msg}", local_timestamp()));
+}
+/// Machine-readable record written to --log-file without any prefix (contract parsed by tools/tests).
+fn log_raw(msg: &str) {
+    append_log_line(msg);
 }
 #[path = "pc/input.rs"]
 mod input;
@@ -128,7 +136,7 @@ fn run() -> Result<()> {
     fs::create_dir_all(config())?;
     if flag("--install-virtual-display") || flag("--remove-virtual-display") {
         let status = win::setup(flag("--install-virtual-display"))?;
-        log(&format!("RESULT {status}"));
+        log_raw(&format!("RESULT {status}"));
         return Ok(());
     }
     if flag("--park-fresh-lab-vdd") {
@@ -154,7 +162,7 @@ fn run() -> Result<()> {
     }
     if flag("--list-displays") {
         for (i, d) in win::screens().iter().enumerate() {
-            log(&format!(
+            log_raw(&format!(
                 "{i}: {} {}x{} @ {},{}",
                 d.name, d.w, d.h, d.x, d.y
             ))

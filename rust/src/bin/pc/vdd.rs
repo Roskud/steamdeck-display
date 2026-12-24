@@ -124,7 +124,7 @@ fn identity(p: &PathInfo) -> Result<String> {
 pub(crate) fn list() -> Result<()> {
     for p in topology()?.0 {
         if let Ok(id) = identity(&p) {
-            log(&format!(
+            log_raw(&format!(
                 "DECKDISPLAY_VDD_TARGET={id} active={}",
                 active(&p)
             ))
