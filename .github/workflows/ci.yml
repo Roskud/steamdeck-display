@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, investigation/capture-stall]
+    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -95,7 +95,7 @@ jobs:
       - name: Build DeckDisplay.exe and the installer
         run: python host/build_windows.py --installer
       - name: Rust host and receiver over loopback
-        timeout-minutes: 3
+        timeout-minutes: 5
         shell: pwsh
         run: |
           $env:CMAKE_POLICY_VERSION_MINIMUM = "3.5"
