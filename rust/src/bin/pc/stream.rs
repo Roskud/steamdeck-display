@@ -1098,6 +1098,7 @@ fn run_link(
                 first_frame.sent = true;
                 state.live.store(true, Ordering::Release);
                 owner.live.store(true, Ordering::Release);
+                owner.first_live_at.get_or_init(Instant::now);
             }
         }
     }

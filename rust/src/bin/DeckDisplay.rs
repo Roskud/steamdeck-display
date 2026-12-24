@@ -63,6 +63,7 @@ struct Signals {
     virtual_failure: AtomicBool,
     allow_resume: AtomicBool,
     lost_at: std::sync::OnceLock<std::time::Instant>,
+    first_live_at: std::sync::OnceLock<std::time::Instant>,
     idr: AtomicBool,
     rtt: std::sync::atomic::AtomicU32,
 }

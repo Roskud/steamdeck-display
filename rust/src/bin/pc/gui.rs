@@ -232,12 +232,12 @@ impl Intent {
     fn accepts(&self, discovery: u64) -> bool {
         !self.blocked && self.generation == discovery
     }
-    fn end(&mut self, retryable: bool, no_retry: bool, had_frames: bool) -> u64 {
+    fn end(&mut self, retryable: bool, no_retry: bool, stable_session: bool) -> u64 {
         if self.blocked || no_retry || !retryable {
             self.stop();
             return 0;
         }
-        if had_frames {
+        if stable_session {
             self.retries = 0;
         }
         let delay = retry_delay_us(self.retries);
@@ -512,7 +512,9 @@ pub fn run(mut cfg: Value) -> Result<()> {
                         + intent.end(
                             state.retryable.load(Ordering::Acquire),
                             state.no_retry.load(Ordering::Acquire),
-                            state.live.load(Ordering::Acquire),
+                            state.first_live_at.get().is_some_and(|at| {
+                                at.elapsed() >= Duration::from_secs(30)
+                            }),
                         );
                 }
                 Msg::Update(result) => match result {
@@ -1327,6 +1329,8 @@ mod tests {
             assert_eq!(intent.end(true, false, false), retry_delay_us(attempt));
             assert!(intent.accepts(intent.generation));
         }
+        // A session that only briefly produced frames must not reset the CCD retry storm.
+        assert_eq!(intent.end(true, false, false), retry_delay_us(3));
         assert_eq!(intent.end(true, false, true), retry_delay_us(0));
     }
 
