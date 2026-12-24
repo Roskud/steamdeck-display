@@ -69,7 +69,7 @@ def main(exe):
             with FakeClient(refresh=original[2]) as peer:
                 proc = subprocess.Popen([
                     str(exe), "--mirror", "--headless", "--connect",
-                    f"127.0.0.1:{peer.port}", "--fps", "30", "--duration", "26",
+                    f"127.0.0.1:{peer.port}", "--fps", "30", "--duration", "60",
                     "--log-file", str(log),
                 ], env=env)
                 try:
@@ -88,7 +88,7 @@ def main(exe):
                         lambda: len(peer.configs) >= 2 and len(peer.frames) >= before + 30,
                         16, proc, lambda: time.sleep(.05)
                     )
-                    assert resumed, "stream did not resume with a fresh config after mode change"
+                    assert resumed, f"stream did not resume; host poll={proc.poll()}"
                     cfg = peer.configs[-1]
                     scale = min(1280 / target[0], 800 / target[1])
                     expected_size = (round(target[0] * scale) & ~1, round(target[1] * scale) & ~1)
