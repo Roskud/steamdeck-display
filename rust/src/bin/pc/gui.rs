@@ -2007,11 +2007,18 @@ mod capture_guard_tests {
             let r = settings_row_rect(index);
             assert_eq!(r.x, 32);
             assert_eq!(r.width(), 696);
+            assert_eq!(r.height(), 68);
             if index > 0 {
-                assert_eq!(r.y, settings_row_rect(index - 1).y + 73);
+                let prev = settings_row_rect(index - 1);
+                assert_eq!(
+                    prev.y + prev.height() as i32,
+                    r.y,
+                    "rows must not overlap or leave dead gaps"
+                );
             }
         }
-        assert!(settings_row_rect(4).y + settings_row_rect(4).height() as i32 <= 465);
+        // Bottom of the last hitbox stays inside the settings card (bottom edge y=448).
+        assert!(settings_row_rect(4).y + settings_row_rect(4).height() as i32 <= 448);
     }
 
     #[test]
