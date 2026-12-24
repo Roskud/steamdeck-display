@@ -222,7 +222,7 @@ fn settle_after_virtual_detach() {
             log(&format!(
                 "VDD layout: waiting {delay} ms after recent virtual display detach before re-attaching"
             ));
-            sleep_ms(delay as u32);
+            sleep_ms(delay);
         }
     }
 }
