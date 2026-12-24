@@ -1718,7 +1718,10 @@ pub fn run(mut cfg: Value) -> Result<()> {
             );
         })
         .map_err(|e| e.to_string())?;
+        // Clear the whole window backbuffer (ignoring letterbox viewport) so side/top bars
+        // on non-760:550 aspect ratios are painted C_BG instead of leaving stale black pixels.
         c.set_draw_color(rgb(C_BG));
+        c.clear();
         c.copy(frame_tex.as_ref().unwrap(), None, None)
             .map_err(|e| e.to_string())?;
 
