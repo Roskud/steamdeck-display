@@ -24,7 +24,13 @@ def main(exe, output):
         frames = {}
         for language, settings, (cx, cy) in cases:
             bmp = Path(work, f"{language}-{int(settings)}.bmp")
-            env = dict(os.environ, DECKDISPLAY_CONFIG_DIR=str(Path(work, f"cfg-{language}-{int(settings)}")))
+            config_dir = Path(work, f"cfg-{language}-{int(settings)}")
+            config_dir.mkdir(parents=True, exist_ok=True)
+            (config_dir / "settings.json").write_text(
+                '{"virtual_display": false, "auto_connect": false}',
+                encoding="utf-8",
+            )
+            env = dict(os.environ, DECKDISPLAY_CONFIG_DIR=str(config_dir))
             args = [str(exe), f"--screenshot", str(bmp), "--lang", language]
             if settings:
                 args.append("--settings")

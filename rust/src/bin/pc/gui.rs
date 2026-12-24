@@ -268,8 +268,8 @@ const C_DANGER: u32 = 0xef7d6e;
 fn mix_color(a: u32, b: u32, t: f32) -> u32 {
     let t = t.clamp(0.0, 1.0);
     let mix = |shift| {
-        let av = ((a >> shift) & 0xff) as f32;
-        let bv = ((b >> shift) & 0xff) as f32;
+        let av = ((a >> shift) & 0xffu32) as f32;
+        let bv = ((b >> shift) & 0xffu32) as f32;
         (av + (bv - av) * t).round() as u32
     };
     (mix(16) << 16) | (mix(8) << 8) | mix(0)
