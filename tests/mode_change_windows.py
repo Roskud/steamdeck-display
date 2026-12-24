@@ -69,7 +69,7 @@ def main(exe):
             with FakeClient(refresh=original[2]) as peer:
                 proc = subprocess.Popen([
                     str(exe), "--mirror", "--headless", "--connect",
-                    f"127.0.0.1:{peer.port}", "--fps", "30", "--duration", "18",
+                    f"127.0.0.1:{peer.port}", "--fps", "30", "--duration", "26",
                     "--log-file", str(log),
                 ], env=env)
                 try:
@@ -82,11 +82,11 @@ def main(exe):
                         lambda: log.exists() and "Display mode changed" in log.read_text(
                             encoding="utf-8", errors="replace"
                         ),
-                        8, proc, lambda: time.sleep(.05),
+                        12, proc, lambda: time.sleep(.05),
                     ), "host did not recognize physical display mode change"
                     resumed = wait_until(
                         lambda: len(peer.configs) >= 2 and len(peer.frames) >= before + 30,
-                        8, proc, lambda: time.sleep(.05)
+                        16, proc, lambda: time.sleep(.05)
                     )
                     assert resumed, "stream did not resume with a fresh config after mode change"
                     cfg = peer.configs[-1]

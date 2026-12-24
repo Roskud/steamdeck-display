@@ -845,6 +845,10 @@ fn run_link(
             return Err("VDD identity or mode changed before WGC".into());
         }
         active_size = video_dimensions(&capture_screen);
+        log(&format!(
+            "Starting capture helper: source {}x{} handle {} video {}x{}",
+            capture_screen.w, capture_screen.h, capture_screen.id, active_size.0, active_size.1
+        ));
         owner
             .progress
             .lock()
