@@ -23,6 +23,7 @@ const WGC_STAGE_TIMEOUT_MS: u16 = 5000;
 const WGC_RECOVERY_TIMEOUT_MS: u16 = 10000;
 const ENCODER_MAX_RECOVERY: u32 = 3;
 const RESOURCE_EXIT_CODE: i32 = 41;
+const MODE_EXIT_CODE: i32 = 42;
 const ENCODER_STILL_RUNNING: &str = "The previous capture worker is still stopping. Wait and reconnect manually; if it stays stuck, restart Windows.";
 // Held by the stream supervisor before attaching a virtual display until it
 // is detached. An unconfirmed worker remains here across session attempts.
@@ -232,15 +233,31 @@ fn recover_resource_helper(state: &Signals, count: &mut u32, reason: &str) {
     thread::sleep(Duration::from_millis(delay));
 }
 
-fn is_resource_exit(child: &mut Child) -> bool {
+fn child_exit_code(child: &mut Child) -> Option<i32> {
     for _ in 0..10 {
         match child.try_wait() {
-            Ok(Some(status)) => return status.code() == Some(RESOURCE_EXIT_CODE),
+            Ok(Some(status)) => return status.code(),
             Ok(None) => thread::sleep(Duration::from_millis(10)),
-            Err(_) => return false,
+            Err(_) => return None,
         }
     }
-    false
+    None
+}
+
+fn video_dimensions(screen: &win::Screen) -> (u16, u16) {
+    let scale = (1280. / screen.w as f64).min(800. / screen.h as f64);
+    (
+        (screen.w as f64 * scale).round() as u16 & !1,
+        (screen.h as f64 * scale).round() as u16 & !1,
+    )
+}
+
+fn updated_mirror_screen(current: &win::Screen, screens: &[win::Screen]) -> Option<win::Screen> {
+    screens
+        .iter()
+        .find(|screen| screen.name == current.name && !screen.virtual_deck)
+        .filter(|screen| screen.w > 0 && screen.h > 0)
+        .cloned()
 }
 
 pub(super) fn retry_bye(reason: &str) -> bool {
@@ -749,9 +766,7 @@ fn run_link(
     } else {
         "1"
     };
-    let scale = (1280. / d.w as f64).min(800. / d.h as f64);
-    let w = (d.w as f64 * scale).round() as u16 & !1;
-    let h = (d.h as f64 * scale).round() as u16 & !1;
+    let (w, h) = video_dimensions(d);
     let mut settings = settings.clone();
     if pattern {
         settings["touch_mode"] = "off".into();
@@ -808,6 +823,8 @@ fn run_link(
         d,
         if pattern { "test pattern" } else { "WGC" }
     ));
+    let mut capture_screen = d.clone();
+    let mut active_size = (w, h);
     'restart: loop {
         if encoder_slot.is_some() {
             return Err(ENCODER_STILL_RUNNING.into());
@@ -827,19 +844,24 @@ fn run_link(
             owner.no_retry.store(true, Ordering::Release);
             return Err("VDD identity or mode changed before WGC".into());
         }
-        owner.progress.lock().unwrap().capturing(w, h, us());
+        active_size = video_dimensions(&capture_screen);
+        owner
+            .progress
+            .lock()
+            .unwrap()
+            .capturing(active_size.0, active_size.1, us());
         let mut command = hidden(helper());
         command
             .args([
                 if pattern { "pattern" } else { "monitor" },
-                &d.id.to_string(),
-                &w.to_string(),
-                &h.to_string(),
+                &capture_screen.id.to_string(),
+                &active_size.0.to_string(),
+                &active_size.1.to_string(),
                 &fps.to_string(),
                 &bitrate.to_string(),
                 cursor,
-                &d.w.to_string(),
-                &d.h.to_string(),
+                &capture_screen.w.to_string(),
+                &capture_screen.h.to_string(),
             ])
             .stdout(Stdio::piped())
             .stderr(
@@ -965,12 +987,28 @@ fn run_link(
                 Ok(p) => p,
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(_) => {
-                    if is_resource_exit(child) {
+                    let exit_code = child_exit_code(child);
+                    if exit_code == Some(RESOURCE_EXIT_CODE) {
                         recover_resource_helper(
                             state,
                             &mut resource_recoveries,
                             "Media Foundation reported E_OUTOFMEMORY",
                         );
+                    } else if exit_code == Some(MODE_EXIT_CODE) && display.is_none() && !pattern {
+                        if let Some(next) = updated_mirror_screen(&capture_screen, &win::screens())
+                        {
+                            log(&format!(
+                                "Display mode changed from {}x{} to {}x{}; restarting capture with current geometry",
+                                capture_screen.w, capture_screen.h, next.w, next.h
+                            ));
+                            capture_screen = next;
+                            continue 'restart;
+                        }
+                        recover_helper(
+                            state,
+                            &mut helper_recoveries,
+                            "capture size changed and current display geometry was not found",
+                        )?;
                     } else {
                         recover_helper(
                             state,
@@ -1011,8 +1049,8 @@ fn run_link(
                 let name = b"Windows H.264";
                 let mut cfg = Vec::with_capacity(14 + p.len() + name.len());
                 cfg.extend_from_slice(&[1, 0]);
-                cfg.extend_from_slice(&w.to_le_bytes());
-                cfg.extend_from_slice(&h.to_le_bytes());
+                cfg.extend_from_slice(&active_size.0.to_le_bytes());
+                cfg.extend_from_slice(&active_size.1.to_le_bytes());
                 cfg.extend_from_slice(&(fps as u16).to_le_bytes());
                 cfg.extend_from_slice(&((bitrate / 1000) as u32).to_le_bytes());
                 cfg.extend_from_slice(&u16::try_from(p.len())?.to_le_bytes());
@@ -1485,6 +1523,30 @@ mod tests {
                 .unwrap()
                 .contains("produced no new frame")
         );
+    }
+
+    #[test]
+    fn mirror_mode_change_uses_updated_physical_geometry_only() {
+        let current = win::Screen {
+            name: "Display1".into(),
+            w: 1920,
+            h: 1080,
+            ..Default::default()
+        };
+        let changed = win::Screen {
+            w: 1600,
+            h: 900,
+            ..current.clone()
+        };
+        let wrong_virtual = win::Screen {
+            name: current.name.clone(),
+            virtual_deck: true,
+            ..changed.clone()
+        };
+        assert_eq!(updated_mirror_screen(&current, &[wrong_virtual]), None);
+        let found = updated_mirror_screen(&current, &[changed]).unwrap();
+        assert_eq!((found.w, found.h), (1600, 900));
+        assert_eq!(video_dimensions(&found), (1280, 720));
     }
 
     #[test]

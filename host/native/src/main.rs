@@ -183,6 +183,18 @@ impl std::fmt::Display for ReadbackError {
 }
 impl std::error::Error for ReadbackError {}
 
+#[derive(Debug)]
+struct SizeChanged {
+    width: u32,
+    height: u32,
+}
+impl std::fmt::Display for SizeChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "size changed {}x{}", self.width, self.height)
+    }
+}
+impl std::error::Error for SizeChanged {}
+
 // Returns Ok(None) on a bounded busy timeout. Other failures are returned
 // immediately, and a successful map never waits for the deadline.
 fn map_with_timeout<T, E>(
@@ -282,7 +294,11 @@ impl GraphicsCaptureApiHandler for Capture {
     fn on_frame_arrived(&mut self, frame: &mut Frame, _: InternalCaptureControl) -> Result<()> {
         let (fw, fh) = (frame.width(), frame.height());
         if (fw, fh) != (self.cfg.sw, self.cfg.sh) {
-            return Err(format!("size changed {fw}x{fh}").into());
+            return Err(SizeChanged {
+                width: fw,
+                height: fh,
+            }
+            .into());
         }
         let ticks = (self.start.elapsed().as_nanos() / 100) as i64;
         if self
@@ -534,6 +550,19 @@ fn recoverable_capture_error(
 }
 
 const RESOURCE_EXIT_CODE: i32 = 41;
+const MODE_EXIT_CODE: i32 = 42;
+
+fn is_mode_change(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
+    let Some(error) =
+        error.downcast_ref::<windows_capture::capture::GraphicsCaptureApiError<
+            Box<dyn std::error::Error + Send + Sync>,
+        >>()
+    else {
+        return false;
+    };
+    matches!(error, windows_capture::capture::GraphicsCaptureApiError::FrameHandlerError(e)
+        if e.downcast_ref::<SizeChanged>().is_some())
+}
 
 fn is_out_of_memory(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
     error
@@ -546,6 +575,8 @@ fn main() {
         eprintln!("deckdisplay-video: {error:?}");
         let code = if is_out_of_memory(&*error) {
             RESOURCE_EXIT_CODE
+        } else if is_mode_change(&*error) {
+            MODE_EXIT_CODE
         } else {
             1
         };
@@ -767,7 +798,7 @@ fn run_main() -> Result<()> {
                 thread::sleep(retry_delay);
                 retry_delay = (retry_delay * 2).min(Duration::from_secs(2));
             }
-            Err(error) => return Err(format!("{error:?}").into()),
+            Err(error) => return Err(error.into()),
         }
     }
 }
@@ -939,6 +970,15 @@ mod tests {
         );
         assert!(is_out_of_memory(&*oom));
         assert!(!is_out_of_memory(&*fatal));
+
+        let inner: Box<dyn std::error::Error + Send + Sync> = Box::new(SizeChanged {
+            width: 1600,
+            height: 900,
+        });
+        let wrapped: Box<dyn std::error::Error + Send + Sync> =
+            Box::new(GraphicsCaptureApiError::FrameHandlerError(inner));
+        assert!(is_mode_change(&*wrapped));
+        assert!(!is_out_of_memory(&*wrapped));
     }
 
     #[test]
