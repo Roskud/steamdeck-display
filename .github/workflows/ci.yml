@@ -361,8 +361,13 @@ jobs:
             exit 1
           fi
           ls -lR artifacts
+          awk -v ver="$version" '
+            /^## DeckDisplay / { n++; if (n == 2) exit }
+            n == 1 { print; if ($0 == "## DeckDisplay " ver) ok = 1 }
+            END { if (!ok) exit 1 }
+          ' docs/RELEASE_NOTES.md > current-release-notes.md
           gh release create "$tag" --target "$GITHUB_SHA" --title "DeckDisplay ${tag#v}" \
-            "${release_options[@]}" --notes-file docs/RELEASE_NOTES.md \
+            "${release_options[@]}" --notes-file current-release-notes.md \
             artifacts/DeckDisplay-Windows-x64/DeckDisplay-Setup-x64.exe \
             artifacts/DeckDisplay-Windows-x64/DeckDisplay-Windows-x64.zip \
             artifacts/DeckDisplay-SteamDeck/DeckDisplay-SteamDeck.tar.gz \
