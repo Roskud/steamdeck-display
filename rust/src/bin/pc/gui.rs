@@ -18,9 +18,9 @@ fn hidden_poll_sleep_ms(active: bool, searching: bool, busy: bool) -> u64 {
     if searching || busy {
         25
     } else if active {
-        30
+        100
     } else {
-        80
+        150
     }
 }
 
@@ -1376,7 +1376,10 @@ mod tests {
             tray::TrayState::Streaming
         );
         // Idle sleep when hidden avoids busy polling CPU burn.
-        assert!(hidden_poll_sleep_ms(false, false, false) >= 50);
+        assert!(hidden_poll_sleep_ms(false, false, false) >= 100);
+        assert_eq!(hidden_poll_sleep_ms(true, false, false), 100);
+        assert!(hidden_poll_sleep_ms(false, true, false) < 100);
+        assert!(hidden_poll_sleep_ms(false, false, true) < 100);
     }
 
     #[test]
