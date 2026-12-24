@@ -37,13 +37,21 @@ fn logfile() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| config().join("deckdisplay.log"))
 }
+fn local_timestamp() -> String {
+    let mut t = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03}",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds
+    )
+}
 fn log(msg: &str) {
     if let Ok(mut f) = fs::OpenOptions::new()
         .append(true)
         .create(true)
         .open(logfile())
     {
-        let _ = writeln!(f, "{msg}");
+        let _ = writeln!(f, "{} {msg}", local_timestamp());
     }
 }
 #[path = "pc/input.rs"]
