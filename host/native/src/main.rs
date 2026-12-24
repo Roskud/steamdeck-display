@@ -1049,29 +1049,29 @@ mod tests {
         let from_pool: Box<dyn std::error::Error + Send + Sync> = Box::new(pool_err);
         assert!(is_out_of_memory(&*from_pool));
 
-        let from_map: Box<dyn std::error::Error + Send + Sync> = Box::new(
+        type CaptureError = windows_capture::capture::GraphicsCaptureApiError<
+            Box<dyn std::error::Error + Send + Sync>,
+        >;
+        let from_map: CaptureError =
             GraphicsCaptureApiError::FrameHandlerError(Box::new(ReadbackError::Map {
                 error: win_oom(),
                 removed: None,
-            })),
-        );
-        assert!(is_out_of_memory(&*from_map));
+            }));
+        assert!(is_out_of_memory(&from_map));
 
-        let from_device: Box<dyn std::error::Error + Send + Sync> =
-            Box::new(GraphicsCaptureApiError::NewHandlerError(Box::new(
-                d3d11::Error::WindowsError(win_oom()),
-            )));
-        assert!(is_out_of_memory(&*from_device));
+        let from_device: CaptureError = GraphicsCaptureApiError::NewHandlerError(Box::new(
+            d3d11::Error::WindowsError(win_oom()),
+        ));
+        assert!(is_out_of_memory(&from_device));
 
-        let fatal_map: Box<dyn std::error::Error + Send + Sync> = Box::new(
+        let fatal_map: CaptureError =
             GraphicsCaptureApiError::FrameHandlerError(Box::new(ReadbackError::Map {
                 error: windows::core::Error::from_hresult(windows::core::HRESULT(
                     0x80070057u32 as i32,
                 )),
                 removed: None,
-            })),
-        );
-        assert!(!is_out_of_memory(&*fatal_map));
+            }));
+        assert!(!is_out_of_memory(&fatal_map));
     }
 
     #[test]
