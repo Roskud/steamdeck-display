@@ -97,7 +97,9 @@ jobs:
           $env:CMAKE_POLICY_VERSION_MINIMUM = "3.5"
           $output = @(cargo test --manifest-path rust/Cargo.toml --release --locked --lib --bin DeckDisplay 2>&1 | ForEach-Object { Write-Host $_; $_ } | Out-String)
           if ($LASTEXITCODE -ne 0) {
-            $message = ($output.Trim() -replace '%', '%25' -replace "`r?`n", ' | ')
+            $trimmed = $output.Trim()
+            $tail = if ($trimmed.Length -gt 3700) { $trimmed.Substring($trimmed.Length - 3700) } else { $trimmed }
+            $message = ($tail -replace '%', '%25' -replace "`r?`n", ' | ')
             Write-Host "::error title=Windows host tests::$message"
             exit $LASTEXITCODE
           }
@@ -115,7 +117,9 @@ jobs:
             $output = @(python -u tests/rust_pair.py rust/target/release 2>&1 | ForEach-Object { Write-Host $_; $_ } | Out-String)
             $code = $LASTEXITCODE
             if ($code -ne 0) {
-              $message = ($output.Trim() -replace '%', '%25' -replace "`r?`n", ' | ')
+              $trimmed = $output.Trim()
+            $tail = if ($trimmed.Length -gt 3700) { $trimmed.Substring($trimmed.Length - 3700) } else { $trimmed }
+            $message = ($tail -replace '%', '%25' -replace "`r?`n", ' | ')
               Write-Host "::error title=Rust host and receiver loopback (attempt $attempt)::$message"
               exit $code
             }
@@ -134,7 +138,9 @@ jobs:
           $output = @(python tests/exe_smoke.py host/dist/DeckDisplay/DeckDisplay.exe host/dist/window.png 2>&1 | ForEach-Object { Write-Host $_; $_ } | Out-String)
           $code = $LASTEXITCODE
           if ($code -ne 0) {
-            $message = ($output.Trim() -replace '%', '%25' -replace "`r?`n", ' | ')
+            $trimmed = $output.Trim()
+            $tail = if ($trimmed.Length -gt 3700) { $trimmed.Substring($trimmed.Length - 3700) } else { $trimmed }
+            $message = ($tail -replace '%', '%25' -replace "`r?`n", ' | ')
             Write-Host "::error title=Packaged Windows smoke::$message"
             exit $code
           }
@@ -146,7 +152,9 @@ jobs:
         run: |
           $output = @(python -u tests/mode_change_windows.py host/dist/DeckDisplay/DeckDisplay.exe 2>&1 | ForEach-Object { Write-Host $_; $_ } | Out-String)
           if ($LASTEXITCODE -ne 0) {
-            $message = ($output.Trim() -replace '%', '%25' -replace "`r?`n", ' | ')
+            $trimmed = $output.Trim()
+            $tail = if ($trimmed.Length -gt 3700) { $trimmed.Substring($trimmed.Length - 3700) } else { $trimmed }
+            $message = ($tail -replace '%', '%25' -replace "`r?`n", ' | ')
             Write-Host "::error title=Mirror mode-change acceptance::$message"
             exit $LASTEXITCODE
           }
@@ -156,7 +164,9 @@ jobs:
           $output = @(python -u tests/tray_lifecycle_smoke.py host/dist/DeckDisplay/DeckDisplay.exe 2>&1 | ForEach-Object { Write-Host $_; $_ } | Out-String)
           $code = $LASTEXITCODE
           if ($code -ne 0) {
-            $message = ($output.Trim() -replace '%', '%25' -replace "`r?`n", ' | ')
+            $trimmed = $output.Trim()
+            $tail = if ($trimmed.Length -gt 3700) { $trimmed.Substring($trimmed.Length - 3700) } else { $trimmed }
+            $message = ($tail -replace '%', '%25' -replace "`r?`n", ' | ')
             Write-Host "::error title=Windows tray lifecycle::$message"
             exit $code
           }
