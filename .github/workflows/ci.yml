@@ -157,7 +157,9 @@ jobs:
           $output = @(python -u tests/installer_smoke.py host/dist/DeckDisplay-Setup-x64.exe 2>&1 | ForEach-Object { Write-Host $_; $_ } | Out-String)
           $code = $LASTEXITCODE
           if ($code -ne 0) {
-            $message = ($output.Trim() -replace '%', '%25' -replace "`r?`n", ' | ')
+            $trimmed = $output.Trim()
+            $tail = if ($trimmed.Length -gt 3700) { $trimmed.Substring($trimmed.Length - 3700) } else { $trimmed }
+            $message = ($tail -replace '%', '%25' -replace "`r?`n", ' | ')
             Write-Host "::error title=MttVDD installer acceptance::$message"
             exit $code
           }

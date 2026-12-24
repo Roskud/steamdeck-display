@@ -38,7 +38,15 @@ SILENT = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"]
 PREVIOUS = "https://github.com/Roskud/steamdeck-display/releases/download/v3.0.0/DeckDisplay-Setup-x64.exe"
 
 
+_LAST_CHECK = ""
+_ACTIVE_LOG = ""
+# Center of the main-screen Auto-connect switch: gui.rs `toggle` rect (482, 400, 246, 54).
+AUTO_CONNECT_TOGGLE_CENTER = (482 + 246 // 2, 400 + 54 // 2)
+
+
 def check(condition, message):
+    global _LAST_CHECK
+    _LAST_CHECK = ("ok: " if condition else "FAIL: ") + message
     print(("ok    " if condition else "FAIL  ") + message, flush=True)
     if not condition:
         sys.exit(1)
@@ -263,6 +271,8 @@ def soak(exe, work):
     config = os.path.join(work, "soak")
     os.makedirs(config)
     log = os.path.join(config, "deckdisplay.log")
+    global _ACTIVE_LOG
+    _ACTIVE_LOG = log
     env = dict(os.environ, DECKDISPLAY_CONFIG_DIR=config, DECKDISPLAY_RESOURCE_INTERVAL="10")
 
     # The program is started first: the virtual screen exists only once it has found the client.
@@ -490,6 +500,9 @@ def reconnect_virtual_display(exe, work, case):
     profile = os.path.join(work, "reconnect-" + case)
     os.makedirs(profile)
     log = os.path.join(profile, "deckdisplay.log")
+    global _ACTIVE_LOG
+    _ACTIVE_LOG = log
+    print(f"--- starting reconnect case: {case} ---", flush=True)
     with FakeClient(width=1280, height=800, refresh=60) as client:
         with open(os.path.join(profile, "settings.json"), "w", encoding="utf-8") as fh:
             json.dump({
@@ -617,7 +630,7 @@ def reconnect_virtual_display(exe, work, case):
             elif case == "auto-off":
                 # Disable auto-connect by the same SDL mouse event used by the GUI.
                 only_encoder = next(iter(children))
-                click_deckdisplay_button(proc.pid, 552, 397)
+                click_deckdisplay_button(proc.pid, *AUTO_CONNECT_TOGGLE_CENTER)
                 settings_file = os.path.join(profile, "settings.json")
                 def auto_connect_off():
                     try:
@@ -645,7 +658,7 @@ def reconnect_virtual_display(exe, work, case):
             check(client.connections == banned_connections and len(client.configs) == saved_configs,
                   f"{case}: no unauthorized connection or video configuration")
         except (Exception, SystemExit):
-            print(read(log)[-12000:], flush=True)
+            print(read(log)[-3000:], flush=True)
             raise
         finally:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
@@ -836,4 +849,18 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BaseException as exc:
+        import traceback
+        print("\n=== INSTALLER SMOKE FAILURE SUMMARY ===", flush=True)
+        print(_LAST_CHECK, flush=True)
+        for line in traceback.format_exception_only(type(exc), exc):
+            print(line.strip()[-600:], flush=True)
+        if _ACTIVE_LOG:
+            lines = read(_ACTIVE_LOG).splitlines()
+            print(f"--- last log lines ({os.path.basename(os.path.dirname(_ACTIVE_LOG))}, total {len(lines)}) ---", flush=True)
+            for line in lines[-18:]:
+                print(line[-200:], flush=True)
+        print("=== END FAILURE SUMMARY ===", flush=True)
+        raise
