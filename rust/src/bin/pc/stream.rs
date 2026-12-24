@@ -644,8 +644,8 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
             .ok_or("no display")?
             .clone()
     };
-    // One supervisor owns the original monitor and encoder quarantine across
-    // both links. The inner attempt always drops its encoder/input before return.
+    // One supervisor owns the original monitor and any still-unconfirmed quarantine
+    // across both links. Quarantined leases close only after confirmed worker exit.
     let mut resumed_at_deadline = None;
     loop {
         let attempt = Arc::new(Signals::default());
@@ -670,8 +670,9 @@ pub fn start(address: SocketAddr, settings: Value, state: Arc<Signals>) -> Resul
             || encoder_slot.is_some();
         if encoder_slot.is_some() {
             // Never detach MttVDD via SetDisplayConfig under a live unconfirmed WGC worker.
-            if let Some(driver) = display.as_mut() {
-                driver.keep_active_for_quarantine();
+            // Keep its lease owner alive, then close the lease and park in a supervised thread.
+            if let (Some(driver), Some(encoder)) = (display.take(), encoder_slot.take()) {
+                driver.quarantine_until_exit(encoder);
             }
             state.virtual_failure.store(true, Ordering::Release);
             state.no_retry.store(true, Ordering::Release);

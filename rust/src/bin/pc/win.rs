@@ -158,16 +158,52 @@ fn keep_display_alive(
     drop(pipe);
 }
 
+fn supervise_quarantine(
+    mut exited: impl FnMut() -> Option<bool>,
+    mut pause: impl FnMut(),
+    cleanup: impl FnOnce(),
+) {
+    loop {
+        match exited() {
+            Some(true) => break,
+            Some(false) | None => pause(),
+        }
+    }
+    cleanup();
+}
+
 pub(super) struct Display {
     activated: Arc<AtomicBool>,
     child: Child,
     lease: Arc<Mutex<Lease>>,
     state: Arc<Signals>,
-    quarantined: bool,
 }
 impl Display {
-    pub(super) fn keep_active_for_quarantine(&mut self) {
-        self.quarantined = true;
+    pub(super) fn quarantine_until_exit(self, mut encoder: Child) {
+        log("Keeping virtual display and lease alive until quarantined capture exits");
+        thread::spawn(move || {
+            supervise_quarantine(
+                || match encoder.try_wait() {
+                    Ok(Some(_)) => Some(true),
+                    Ok(None) => Some(false),
+                    Err(error) => {
+                        log(&format!(
+                            "Cannot poll quarantined capture ({error}); keeping virtual display and lease alive"
+                        ));
+                        None
+                    }
+                },
+                || thread::sleep(Duration::from_secs(1)),
+                || {
+                    drop(self);
+                    if let Err(error) = vdd::park_if_orphaned("quarantined worker exit") {
+                        log(&format!(
+                            "VDD cleanup after quarantined capture exited failed: {error}"
+                        ));
+                    }
+                },
+            );
+        });
     }
 
     pub(super) fn start(state: Arc<Signals>) -> Result<Self> {
@@ -203,7 +239,6 @@ impl Display {
             child,
             lease,
             state,
-            quarantined: false,
         })
     }
 
@@ -224,16 +259,6 @@ impl Display {
 }
 impl Drop for Display {
     fn drop(&mut self) {
-        if self.quarantined {
-            // Do not pull the MttVDD target out via SetDisplayConfig while a
-            // quarantined capture worker still holds a live WGC session on it.
-            // Leaving the lease worker alive prevents a driver/DWM teardown stall;
-            // once the quarantined worker exits, park_if_orphaned will clean up.
-            mark_virtual_failure(&self.state);
-            log("Leaving virtual display attached while quarantined capture worker exits");
-            display_prefs::end_activation_guard();
-            return;
-        }
         {
             let mut lease = self.lease.lock().unwrap();
             lease.alive(Instant::now());
@@ -388,5 +413,28 @@ mod tests {
         assert_eq!(writes.get(), 5);
         assert!(closed.get());
         assert!(state.no_retry.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn quarantine_cleanup_runs_only_after_confirmed_encoder_exit() {
+        use std::cell::Cell;
+        let probes = Cell::new(0);
+        let pauses = Cell::new(0);
+        let cleanups = Cell::new(0);
+        supervise_quarantine(
+            || {
+                probes.set(probes.get() + 1);
+                match probes.get() {
+                    1 | 2 => Some(false),
+                    3 => None,
+                    _ => Some(true),
+                }
+            },
+            || pauses.set(pauses.get() + 1),
+            || cleanups.set(cleanups.get() + 1),
+        );
+        assert_eq!(probes.get(), 4);
+        assert_eq!(pauses.get(), 3);
+        assert_eq!(cleanups.get(), 1);
     }
 }

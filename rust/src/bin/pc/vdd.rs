@@ -925,8 +925,18 @@ pub(super) fn park() -> Result<()> {
     Ok(())
 }
 
+fn should_retry_park_selection(reason: &str) -> bool {
+    matches!(
+        reason,
+        "helper loss" | "forced helper stop" | "quarantined worker exit" | "retry"
+    )
+}
+
 fn should_retry_when_lease_held(reason: &str) -> bool {
-    matches!(reason, "forced helper stop" | "startup")
+    matches!(
+        reason,
+        "forced helper stop" | "startup" | "helper loss" | "quarantined worker exit"
+    )
 }
 
 /// Park an owned MttVDD output only when no live `--display-worker` holds
@@ -956,11 +966,24 @@ pub(crate) fn park_if_orphaned(reason: &str) -> Result<bool> {
         }
         return Ok(false);
     }
-    let p = match selected(&topology()?.0) {
+    let paths = match topology() {
+        Ok((paths, _)) => paths,
+        Err(error) => {
+            ORPHAN_PARK_PENDING.store(
+                should_retry_park_selection(reason),
+                Ordering::Release,
+            );
+            return Err(error);
+        }
+    };
+    let p = match selected(&paths) {
         Ok(p) => p,
-        Err(e) => {
-            ORPHAN_PARK_PENDING.store(false, Ordering::Release);
-            return Err(e);
+        Err(error) => {
+            ORPHAN_PARK_PENDING.store(
+                should_retry_park_selection(reason),
+                Ordering::Release,
+            );
+            return Err(error);
         }
     };
     if !active(&p) {
@@ -1073,9 +1096,17 @@ mod tests {
     fn lease_held_retry_policy_covers_forced_stop_and_startup() {
         assert!(should_retry_when_lease_held("forced helper stop"));
         assert!(should_retry_when_lease_held("startup"));
+        assert!(should_retry_when_lease_held("helper loss"));
+        assert!(should_retry_when_lease_held("quarantined worker exit"));
         assert!(!should_retry_when_lease_held("retry"));
         assert!(!should_retry_when_lease_held("before extend"));
         assert!(!should_retry_when_lease_held("power resume"));
+        assert!(should_retry_park_selection("helper loss"));
+        assert!(should_retry_park_selection("quarantined worker exit"));
+        assert!(should_retry_park_selection("retry"));
+        assert!(!should_retry_park_selection("startup"));
+        assert!(!should_retry_park_selection("before extend"));
+        assert!(!should_retry_park_selection("power resume"));
     }
 
     #[test]
