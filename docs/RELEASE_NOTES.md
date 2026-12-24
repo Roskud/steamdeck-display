@@ -1,3 +1,29 @@
+## DeckDisplay 3.0.13
+
+- Полностью обновлён интерфейс Windows-приложения. Вместо похожих синих карточек и обычных кнопок — спокойный графитовый интерфейс в духе нативной утилиты: один лаймовый акцент, бирюзовый для спокойных состояний и янтарный для предупреждений, без декоративных градиентов и «нейросетевого» шаблона.
+- На главном экране теперь один главный блок со статусом и понятной причиной ошибки, отдельной строкой реальных метрик `разрешение / FPS / RTT` и одной главной кнопкой действия. Подключённые кадры, неподвижный экран, поиск Deck, ожидание первого кадра и повреждённая последовательность описаны короткими человеческими формулировками.
+- Режимы `Дублировать` и `Расширить` показаны двумя большими опциями с собственными линейными иконками и подсказками, что каждый режим делает. Переключение сопровождается плавной интерполяцией поверхности, рамки и скользящего акцентного индикатора. Подключение показывает мягкую пульсацию индикатора и короткую полосу активности — только пока соединение действительно запускается.
+- Экран настроек переделан из пяти отдельных плавающих карточек в одну цельную панель с разделителями, поясняющими подписями и нормальными переключателями. Для режима касаний и языка используются компактные значения вместо длинных одинаковых кнопок.
+- Поле ручного IP и переключатель автоподключения размещены в одной компактной строке без наезжающего текста. Подписи режимов и нижней секции разведены по сетке; все прежние зоны кликов, клавиши `1`/`2`, Enter/Space, Esc и F8 сохранены.
+- Иконка в системном трее приведена к новому знаку программы: графитовая подложка, лаймовый монитор и бирюзовый второй экран; цветовые индикаторы состояния работы сохранены.
+- В стабильном состоянии и в трее нет постоянного 60-Гц рендера ради декоративной анимации. Анимация 30 FPS запускается только во время запуска соединения; длительная интерполяция режима занимает доли секунды, после чего интерфейс возвращается к ограниченной частоте обновления.
+- В CI добавлена генерация четырёх реальных кадров самим приложением: EN/RU, основной экран и настройки. Эти кадры были отдельно проверены визуально в два прохода; в частности исправлены слишком близкая подпись прямого подключения и наезжание подписи автоподключения на переключатель. Отдельный unit-тест проверяет монотонное завершение интерполяции режима и размеры/шаг зон настроек.
+- **Windows 10 (2004+) / Windows 11, x64:** `DeckDisplay-Setup-x64.exe` или `DeckDisplay-Windows-x64.zip`.
+- **Steam Deck:** распакуйте `DeckDisplay-SteamDeck.tar.gz` в режиме рабочего стола и запустите `./install.sh`.
+- Это обновление меняет интерфейс и иконку tray на Windows; видеоконвейер, сохранение позиции виртуального монитора и установка pinned MttVDD не менялись. 90 Гц и HDR отдельно не квалифицированы.
+
+### English
+
+- Completely redesigned the Windows interface: a quiet graphite palette with one lime accent, teal for calm states and amber for warnings, replacing similar blue cards and generic buttons with a native-utility layout.
+- One main connection surface now combines status, a clear failure explanation, real resolution/FPS/RTT metrics and one primary action. Two large Mirror/Extend options include line icons and plain descriptions of what each mode does.
+- Mode switching uses interpolated surface/border colors and a sliding accent indicator. Connection startup gets a gentle indicator pulse and activity bar; idle/tray screens do not run a permanent 60 FPS render loop.
+- Settings now form one coherent surface with dividers, helpful subtitles and real toggle switches. Manual IP and Auto-connect share a clean non-overlapping row. Existing hitboxes, `1`/`2`, Enter/Space, Escape and F8 behavior are preserved.
+- Updated the tray icon to match the new graphite/lime/teal brand mark.
+- CI now captures four real EN/RU application frames (main and settings), which were inspected in two visual passes. A unit test also covers mode interpolation and settings hitbox spacing.
+- On **Windows 10 (2004+) / Windows 11, x64**, run `DeckDisplay-Setup-x64.exe` or extract `DeckDisplay-Windows-x64.zip`.
+- On **Steam Deck**, extract `DeckDisplay-SteamDeck.tar.gz` in Desktop Mode and run `./install.sh`.
+- This release changes the Windows interface and tray icon only. Video capture, saved MttVDD placement and pinned driver provisioning are unchanged. 90 Hz and HDR remain separately unqualified.
+
 ## DeckDisplay 3.0.12
 
 - Исправлена реальная ошибка владения quarantine, которая могла оставлять виртуальный монитор MttVDD навсегда активным. Раньше `Display` оставлял display-worker и его lease/heartbeat работать «до выхода quarantined encoder», но потока, который после этого выхода закрывал бы lease, в коде не было. Дополнительно `park_if_orphaned` при живом lease не ставил `orphan_park_pending` для reason `helper loss`.
