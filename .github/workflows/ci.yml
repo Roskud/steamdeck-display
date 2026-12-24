@@ -127,6 +127,9 @@ jobs:
             Write-Host "::error title=Packaged Windows smoke::$message"
             exit $code
           }
+      - name: Recover mirror capture across a physical display mode change
+        shell: pwsh
+        run: python -u tests/mode_change_windows.py host/dist/DeckDisplay/DeckDisplay.exe
       - name: Smoke-test tray hide, restore and clean shutdown
         shell: pwsh
         run: |
