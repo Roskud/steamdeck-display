@@ -1,10 +1,10 @@
 ﻿; Installer for DeckDisplay (Inno Setup 6). Built by build_windows.py, which passes
 ; AppVersion, SourceDir (the folder PyInstaller produced) and OutputDir.
 ;
-; Besides the program it can set up the virtual display - the driver that makes Windows
-; treat the Steam Deck as a separate second screen. The program does that itself
-; ("DeckDisplay.exe --install-virtual-display"); the installer only runs it, with the
-; administrator rights it already has.
+; Besides the program, the installer can optionally install MttVDD (for Extend mode only;
+; Mirror needs no driver). The task is opt-in (unchecked by default, asked again on update).
+; When selected, it runs "DeckDisplay.exe --install-virtual-display" with the administrator
+; rights setup already has. Uninstall removes only the MttVDD device owned by DeckDisplay.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"

@@ -5,7 +5,8 @@
 
 Result: dist/DeckDisplay/ (run DeckDisplay.exe from there), dist/DeckDisplay-Windows-x64.zip
 (the same folder, to unpack anywhere) and - when Inno Setup is installed -
-dist/DeckDisplay-Setup-x64.exe, the installer, which also sets up the virtual display.
+dist/DeckDisplay-Setup-x64.exe, the installer, which can also install the MttVDD driver
+for Extend when the user opts in on the tasks page.
 """
 import glob
 import hashlib
@@ -61,11 +62,16 @@ DeckDisplay {version} - Steam Deck as a second monitor
 =====================================================
 
 1. On the Steam Deck: install and start DeckDisplay (see the project page).
-2. Launch DeckDisplay.exe and choose Mirror (1) or Extend (2).
-   Use Connect or Stop to control discovery. F8 writes diagnostics.json.
-3. The installer sets up signed MttVDD 26.12.3 by default. Extend then uses
-   its single dedicated monitor without environment variables or extra tools.
-   Windows may ask once to approve the SignPath Foundation publisher.
+2. On Windows choose Mirror (1) or Extend (2). Mirror needs no driver.
+   Extend needs the bundled signed MttVDD 26.12.3 driver: tick \"Install the
+   MttVDD driver for Extend mode\" in setup, or run elevated:
+       DeckDisplay.exe --install-virtual-display
+   Extend uses its dedicated monitor without VDC or environment variables.
+   Windows may ask once to approve the SignPath Foundation publisher. No
+   trusted certificates, Secure Boot or test mode settings are changed.
+3. Press Connect (or enable Auto-connect). Stop ends the session and parks
+   the virtual monitor; closing the window hides it to the notification area.
+   Use the tray icon menu to connect, stop or quit. F8 writes diagnostics.json.
 
 Keep DeckDisplay.exe and deckdisplay-video.exe together.
 
@@ -78,12 +84,19 @@ DeckDisplay {version} - Steam Deck как второй монитор
 ====================================================
 
 1. На Steam Deck: установите и запустите DeckDisplay (см. страницу проекта).
-2. Откройте DeckDisplay.exe, выберите «Дублировать» (1) или «Расширить» (2).
-   Кнопка «Стоп» отменяет подключение. F8 сохраняет diagnostics.json.
-3. Установщик по умолчанию устанавливает подписанный MttVDD 26.12.3.
-   После этого «Расширить» использует его выделенный монитор без переменных
-   окружения и дополнительных утилит. Windows может один раз запросить
-   подтверждение издателя SignPath Foundation.
+2. На ПК выберите «Дублировать» (1) или «Расширить» (2). Для дублирования драйвер
+   не нужен. Для «Расширить» нужен встроенный подписанный MttVDD 26.12.3:
+   отметьте галочку «Установить драйвер MttVDD для режима „Расширить“» в
+   установщике или запустите от имени администратора:
+       DeckDisplay.exe --install-virtual-display
+   Режим «Расширить» использует выделенный монитор без VDC и переменных
+   окружения. Windows может один раз запросить подтверждение издателя
+   SignPath Foundation. Доверенные сертификаты, Secure Boot и тестовый режим
+   не изменяются.
+3. Нажмите «Подключить» (или включите «Автоподключение»). «Стоп» завершает
+   сеанс и паркует виртуальный монитор, а крестик скрывает окно в область
+   уведомлений. Подключить, остановить или выйти можно через меню значка в трее.
+   F8 сохраняет diagnostics.json.
 
 Держите DeckDisplay.exe и deckdisplay-video.exe в одной папке.
 
@@ -131,6 +144,13 @@ The MIT License, under which MttVDD is provided:
   HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
   CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE
   OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Noto Sans (embedded in DeckDisplay.exe as the cross-platform UI fallback font)
+------------------------------------------------------------------------------
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic)
+Licensed under the SIL Open Font License, Version 1.1; full text in NotoSans-OFL.txt.
+On Windows the UI prefers the system Segoe UI font, which is not redistributed.
+UI text rasterization uses the fontdue Rust crate (MIT OR Apache-2.0 OR Zlib).
 
 """
 
@@ -210,7 +230,7 @@ def main() -> int:
     run(["cargo", "build", "--release", "--locked", "--bin", "DeckDisplay"], cwd=rust)
     target = os.environ.get("CARGO_TARGET_DIR", os.path.join(rust, "target"))
     shutil.copy2(os.path.join(target, "release", "DeckDisplay.exe"), APP_DIR)
-    shutil.copy2(os.path.join(ROOT, "client", "third_party", "Inter-LICENSE.txt"), APP_DIR)
+    shutil.copy2(os.path.join(ROOT, "rust", "fonts", "OFL.txt"), os.path.join(APP_DIR, "NotoSans-OFL.txt"))
 
     native = os.path.join(HERE, "native")
     run(["cargo", "build", "--release", "--locked"], cwd=native)
