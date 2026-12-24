@@ -1,3 +1,26 @@
+## DeckDisplay 3.0.12
+
+- Исправлена реальная ошибка владения quarantine, которая могла оставлять виртуальный монитор MttVDD навсегда активным. Раньше `Display` оставлял display-worker и его lease/heartbeat работать «до выхода quarantined encoder», но потока, который после этого выхода закрывал бы lease, в коде не было. Дополнительно `park_if_orphaned` при живом lease не ставил `orphan_park_pending` для reason `helper loss`.
+- Теперь отдельный фоновый supervisor владеет как display object, так и quarantined encoder child. Он проверяет encoder раз в секунду и не закрывает lease и не выполняет `SetDisplayConfig` до подтверждённого выхода capture. После выхода lease штатно закрывается через обычный `Display::drop`, затем выполняется проверка orphan parking.
+- Ошибки topology/target discovery в `helper loss`, `forced helper stop`, `quarantined worker exit` и `retry` больше не очищают `orphan_park_pending` в `false`: повторная очистка сохраняется до успеха. Для `startup`, `before extend` и `power resume` отсутствие VDD по-прежнему не запускает бесконечные попытки.
+- Исправлен CCD-retry storm в GUI. Раньше любой сеанс, в котором прошёл хотя бы один кадр, сбрасывал backoff до 1.8 с, поэтому повторяющиеся обрывы могли бесконечно повторять reconnect с частотой примерно один раз в 1.8 с. Теперь backoff сбрасывается только после 30 секунд непрерывной работы с видео. При повторных коротких сессиях задержки растут `1.8 → 3.6 → 7.2 → 14.4 с` с максимумом 14.4 с, уменьшая нагрузку на WGC, драйвер и `SetDisplayConfig`.
+- Добавлены unit-проверки порядка quarantine cleanup (несколько `running` и даже ошибки `try_wait` не вызывают очистку; cleanup выполняется только после `exited`), политики `orphan_park_pending` и сохранения нарастающего backoff.
+- Изменения проверены полным CI и отдельным MttVDD lab: crash recovery, network recovery, 30 WGC cycles, native touch, сохранение позиции виртуального монитора, tray lifecycle и installer/soak.
+- **Windows 10 (2004+) / Windows 11, x64:** `DeckDisplay-Setup-x64.exe` или `DeckDisplay-Windows-x64.zip`.
+- **Steam Deck:** распакуйте `DeckDisplay-SteamDeck.tar.gz` в режиме рабочего стола и запустите `./install.sh`.
+- Это устраняет конкретные программные пути к бесконечному виртуальному lease и частым CCD-переподключениям, но не является заявлением, что все аппаратные зависимости AMD исправлены без проверки на вашем ПК. При повторении сохраните `deckdisplay.log` и F8-диагностику. 90 Гц и HDR отдельно не квалифицированы.
+
+### English
+
+- Fixed a real quarantine ownership bug that could leave MttVDD attached forever. The old code kept the display worker, lease, and heartbeat alive “until the quarantined encoder exits”, but no thread existed to close the lease afterwards. In addition, `park_if_orphaned` returned `Ok(false)` for a live lease without setting retry-pending state for `helper loss`.
+- A background supervisor now owns both the display object and quarantined encoder child. It never closes the lease or performs `SetDisplayConfig` before confirmed encoder exit. Afterwards the normal `Display::drop` closes the lease and an orphan-park check runs as a fallback.
+- Topology/target selection errors in post-capture cleanup and retry paths now preserve `orphan_park_pending` instead of clearing it. Startup/pre-extend/power-resume paths still avoid endless attempts when VDD is absent.
+- Fixed GUI CCD retry storms: backoff resets only after 30 seconds of continuous video, not after any single frame. Repeated short sessions back off `1.8 → 3.6 → 7.2 → 14.4 s` (14.4 s cap), reducing WGC, driver, and `SetDisplayConfig` churn.
+- Full CI and isolated MttVDD qualification passed, including crash recovery, network recovery, 30 WGC cycles, native touch, saved layout, tray lifecycle, and installer/soak.
+- On **Windows 10 (2004+) / Windows 11, x64**, run `DeckDisplay-Setup-x64.exe` or extract `DeckDisplay-Windows-x64.zip`.
+- On **Steam Deck**, extract `DeckDisplay-SteamDeck.tar.gz` in Desktop Mode and run `./install.sh`.
+- These are proven software lifecycle fixes, not a claim that AMD hardware/driver behavior is qualified on your machine without testing. Preserve `deckdisplay.log` and F8 diagnostics if a freeze recurs. 90 Hz and HDR remain separately unqualified.
+
 ## DeckDisplay 3.0.11
 
 - Найдена и закрыта отдельная причина «helper и heartbeat живы, но картинка мёртва»: вызов `TryGetNextFrame()` и пересоздание frame pool внутри WGC выполняются **до** `on_frame_arrived`. Если они зависают или перестают выдавать кадры, 200-мс `Map` timeout и старый MF watchdog не видят проблему. Добавлен отдельный stage telemetry для WGC acquisition, `CopyResource`/readback и внутреннего WGC recovery.
