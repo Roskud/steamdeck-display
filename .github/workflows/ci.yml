@@ -129,7 +129,13 @@ jobs:
           }
       - name: Recover mirror capture across a physical display mode change
         shell: pwsh
-        run: python -u tests/mode_change_windows.py host/dist/DeckDisplay/DeckDisplay.exe
+        run: |
+          $output = @(python -u tests/mode_change_windows.py host/dist/DeckDisplay/DeckDisplay.exe 2>&1 | ForEach-Object { Write-Host $_; $_ } | Out-String)
+          if ($LASTEXITCODE -ne 0) {
+            $message = ($output.Trim() -replace '%', '%25' -replace "`r?`n", ' | ')
+            Write-Host "::error title=Mirror mode-change acceptance::$message"
+            exit $LASTEXITCODE
+          }
       - name: Smoke-test tray hide, restore and clean shutdown
         shell: pwsh
         run: |

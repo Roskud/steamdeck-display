@@ -100,6 +100,10 @@ def main(exe):
                         apply_mode(device, *original)
                         changed = False
                     assert winapi.current_mode(device) == original, "original display mode was not restored"
+        except Exception:
+            if log.exists():
+                print("MODE-CHANGE HOST LOG:\n" + log.read_text(encoding="utf-8", errors="replace")[-10000:])
+            raise
         finally:
             if changed:
                 apply_mode(device, *original)
