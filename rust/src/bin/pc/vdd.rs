@@ -1235,7 +1235,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn virtual_detach_settle_gap_handles_normal_and_clock_jump_cases() {
         assert_eq!(settle_delay_ms(0, 10_000, 2000), 0);
         assert_eq!(settle_delay_ms(1000, 1000, 2000), 2000);
@@ -1246,6 +1245,7 @@ mod tests {
         assert_eq!(settle_delay_ms(5000, 1000, 2000), 0);
     }
 
+    #[test]
     fn detach_paths_preserves_physical_virtual_mode_flags_and_mode_index() {
         let mut phys = PathInfo::default();
         phys.flags = DISPLAYCONFIG_PATH_ACTIVE | DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE;
