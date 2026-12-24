@@ -79,6 +79,7 @@ impl Health {
     pub(crate) const WGC_ACQUIRE: u8 = 1;
     pub(crate) const WGC_COPY: u8 = 2;
     pub(crate) const WGC_RECOVERY: u8 = 3;
+    pub(crate) const WGC_TEARDOWN: u8 = 4;
 
     fn stage(&self, stage: u8) {
         self.stage_ms.store(0, Ordering::Release);
@@ -274,6 +275,10 @@ impl GraphicsCaptureApiHandler for Capture {
         self.health.wgc_stage(Health::WGC_IDLE);
     }
 
+    fn on_capture_teardown_started(&mut self) {
+        self.health.wgc_stage(Health::WGC_TEARDOWN);
+    }
+
     fn new(ctx: Context<Self::Flags>) -> Result<Self> {
         Ok(Self {
             cfg: ctx.flags.0,
@@ -320,18 +325,17 @@ impl GraphicsCaptureApiHandler for Capture {
         let pitch = unsafe {
             let mut src_desc = D3D11_TEXTURE2D_DESC::default();
             raw_tex.GetDesc(&mut src_desc);
-            if src_desc.Width != self.cfg.sw
-                || src_desc.Height != self.cfg.sh
-                || src_desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM
-            {
+            if src_desc.Width != self.cfg.sw || src_desc.Height != self.cfg.sh {
+                return Err(SizeChanged {
+                    width: src_desc.Width,
+                    height: src_desc.Height,
+                }
+                .into());
+            }
+            if src_desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
                 return Err(format!(
-                    "WGC texture mismatch: {}x{} format={} (expected {}x{} format={})",
-                    src_desc.Width,
-                    src_desc.Height,
-                    src_desc.Format.0,
-                    self.cfg.sw,
-                    self.cfg.sh,
-                    DXGI_FORMAT_B8G8R8A8_UNORM.0
+                    "WGC texture format mismatch: {} (expected format={})",
+                    src_desc.Format.0, DXGI_FORMAT_B8G8R8A8_UNORM.0
                 )
                 .into());
             }
@@ -565,9 +569,61 @@ fn is_mode_change(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bo
 }
 
 fn is_out_of_memory(error: &(dyn std::error::Error + Send + Sync + 'static)) -> bool {
-    error
-        .downcast_ref::<windows::core::Error>()
-        .is_some_and(|error| error.code() == E_OUTOFMEMORY)
+    use windows_capture::{capture::GraphicsCaptureApiError, d3d11, graphics_capture_api};
+    type DynError = dyn std::error::Error + 'static;
+    fn visit(error: &DynError, depth: u8) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        if let Some(win) = error.downcast_ref::<windows::core::Error>()
+            && win.code() == E_OUTOFMEMORY
+        {
+            return true;
+        }
+        if let Some(rb) = error.downcast_ref::<ReadbackError>()
+            && let ReadbackError::Map { error, .. } = rb
+        {
+            return visit(error, depth + 1);
+        }
+        if let Some(capture) = error
+            .downcast_ref::<GraphicsCaptureApiError<Box<dyn std::error::Error + Send + Sync>>>()
+        {
+            match capture {
+                GraphicsCaptureApiError::DirectXError(inner) => {
+                    return visit(inner, depth + 1);
+                }
+                GraphicsCaptureApiError::GraphicsCaptureApiError(inner) => {
+                    return visit(inner, depth + 1);
+                }
+                GraphicsCaptureApiError::NewHandlerError(inner)
+                | GraphicsCaptureApiError::FrameHandlerError(inner) => {
+                    return visit(&**inner, depth + 1);
+                }
+                _ => {}
+            }
+        }
+        if let Some(api) = error.downcast_ref::<graphics_capture_api::Error>() {
+            match api {
+                graphics_capture_api::Error::DirectXError(inner) => {
+                    return visit(inner, depth + 1);
+                }
+                graphics_capture_api::Error::WindowsError(inner) => {
+                    return visit(inner, depth + 1);
+                }
+                _ => {}
+            }
+        }
+        if let Some(d3d) = error.downcast_ref::<d3d11::Error>()
+            && let d3d11::Error::WindowsError(inner) = d3d
+        {
+            return visit(inner, depth + 1);
+        }
+        match error.source() {
+            Some(next) => visit(next, depth + 1),
+            None => false,
+        }
+    }
+    visit(error, 0)
 }
 
 fn main() {
@@ -979,6 +1035,58 @@ mod tests {
             Box::new(GraphicsCaptureApiError::FrameHandlerError(inner));
         assert!(is_mode_change(&*wrapped));
         assert!(!is_out_of_memory(&*wrapped));
+    }
+
+    #[test]
+    fn oom_exit_classification_unwraps_nested_capture_errors() {
+        use windows_capture::{d3d11, graphics_capture_api};
+        let win_oom = || windows::core::Error::from_hresult(E_OUTOFMEMORY);
+
+        let pool_err: GraphicsCaptureApiError<Box<dyn std::error::Error + Send + Sync>> =
+            windows_capture::capture::GraphicsCaptureApiError::GraphicsCaptureApiError(
+                graphics_capture_api::Error::WindowsError(win_oom()),
+            );
+        let from_pool: Box<dyn std::error::Error + Send + Sync> = Box::new(pool_err);
+        assert!(is_out_of_memory(&*from_pool));
+
+        let from_map: Box<dyn std::error::Error + Send + Sync> = Box::new(
+            GraphicsCaptureApiError::FrameHandlerError(Box::new(ReadbackError::Map {
+                error: win_oom(),
+                removed: None,
+            })),
+        );
+        assert!(is_out_of_memory(&*from_map));
+
+        let from_device: Box<dyn std::error::Error + Send + Sync> =
+            Box::new(GraphicsCaptureApiError::NewHandlerError(Box::new(
+                d3d11::Error::WindowsError(win_oom()),
+            )));
+        assert!(is_out_of_memory(&*from_device));
+
+        let fatal_map: Box<dyn std::error::Error + Send + Sync> = Box::new(
+            GraphicsCaptureApiError::FrameHandlerError(Box::new(ReadbackError::Map {
+                error: windows::core::Error::from_hresult(windows::core::HRESULT(
+                    0x80070057u32 as i32,
+                )),
+                removed: None,
+            })),
+        );
+        assert!(!is_out_of_memory(&*fatal_map));
+    }
+
+    #[test]
+    fn wgc_teardown_stage_is_reported_and_resets_on_idle() {
+        let health = Health::default();
+        health.wgc_stage(Health::WGC_TEARDOWN);
+        let first = health.snapshot();
+        assert_eq!(first[25], Health::WGC_TEARDOWN);
+        assert_eq!(u16::from_le_bytes([first[26], first[27]]), 250);
+        let second = health.snapshot();
+        assert_eq!(u16::from_le_bytes([second[26], second[27]]), 500);
+        health.wgc_stage(Health::WGC_IDLE);
+        let idle = health.snapshot();
+        assert_eq!(idle[25], Health::WGC_IDLE);
+        assert_eq!(u16::from_le_bytes([idle[26], idle[27]]), 0);
     }
 
     #[test]
