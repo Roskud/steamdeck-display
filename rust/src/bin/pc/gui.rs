@@ -454,7 +454,7 @@ fn advance_blend(current: f32, target: f32, dt: f32) -> f32 {
 }
 
 fn settings_row_rect(index: usize) -> Rect {
-    Rect::new(32, 100 + index as i32 * 73, 696, 73)
+    Rect::new(32, 102 + index as i32 * 68, 696, 68)
 }
 
 fn draw_value(c: &mut sdl2::render::WindowCanvas, f: &mut Font, y: i32, text: &str, active: bool) {
@@ -1295,7 +1295,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
             );
 
             if advanced {
-                outline_panel(&mut c, Rect::new(32, 100, 696, 365), 16, C_CARD, C_BORDER);
+                outline_panel(&mut c, Rect::new(32, 100, 696, 348), 16, C_CARD, C_BORDER);
                 for (i, label) in [
                     tr("Show cursor", "Показывать курсор"),
                     tr("Touchscreen", "Сенсорные касания"),
@@ -1563,7 +1563,11 @@ pub fn run(mut cfg: Value) -> Result<()> {
                         r.x + 60,
                         text_y_center(r.y + 25, 19),
                         19,
-                        mix_color(C_MUTED, C_TEXT, weight),
+                        if is_extend && !has_driver {
+                            C_MUTED
+                        } else {
+                            mix_color(0xd5dde5, C_TEXT, weight)
+                        },
                         false,
                     );
                     f.draw(
@@ -1682,7 +1686,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                         "Не удалось сохранить отчёт",
                     )
                     .to_string(),
-                    None => format!("{}  ·  F8 {}", VERSION, tr("Diagnostics", "Диагностика")),
+                    None => format!("{}  ·  {}: F8", VERSION, tr("Diagnostics", "Диагностика")),
                 },
                 32,
                 text_y_center(check.center().y, 12),
