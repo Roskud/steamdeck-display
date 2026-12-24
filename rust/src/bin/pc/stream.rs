@@ -1543,7 +1543,7 @@ mod tests {
             virtual_deck: true,
             ..changed.clone()
         };
-        assert_eq!(updated_mirror_screen(&current, &[wrong_virtual]), None);
+        assert!(updated_mirror_screen(&current, &[wrong_virtual]).is_none());
         let found = updated_mirror_screen(&current, &[changed]).unwrap();
         assert_eq!((found.w, found.h), (1600, 900));
         assert_eq!(video_dimensions(&found), (1280, 720));
