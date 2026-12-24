@@ -133,7 +133,7 @@ pub fn selftest() -> Result<()> {
     if win::screens().is_empty() {
         return Err("no screen".into());
     }
-    log("RESULT PASS");
+    log_raw("RESULT PASS");
     Ok(())
 }
 const CANCEL_POLL: Duration = Duration::from_millis(200);

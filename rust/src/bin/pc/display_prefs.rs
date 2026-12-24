@@ -419,6 +419,48 @@ pub(super) fn default_right_position(physical: &[RectI32]) -> Result<(i32, i32)>
     Ok((right, 0))
 }
 
+/// Final safety gate before any plan reaches SetDisplayConfig: never place the virtual
+/// monitor on top of any active physical monitor rectangle and never out of CCD bounds.
+pub(super) fn resolve_restore_plan(
+    saved: Option<&SavedVirtualLayout>,
+    current_identity: &str,
+    recorded_owner: Option<&str>,
+    anchor: RectI32,
+    physical: &[RectI32],
+) -> Result<RestorePlan> {
+    let plan = restore_plan_for_layout(saved, current_identity, recorded_owner, anchor, physical)?;
+    enforce_non_overlapping_plan(plan, physical)
+}
+
+fn enforce_non_overlapping_plan(
+    mut plan: RestorePlan,
+    physical: &[RectI32],
+) -> Result<RestorePlan> {
+    let candidate = RectI32 {
+        x: plan.position.0,
+        y: plan.position.1,
+        w: plan.width as i32,
+        h: plan.height as i32,
+    };
+    let in_bounds = (MIN_COORD..=MAX_COORD).contains(&candidate.x)
+        && (MIN_COORD..=MAX_COORD).contains(&candidate.y);
+    let overlaps = physical.iter().any(|p| candidate.intersects(*p));
+    if !in_bounds || overlaps {
+        log(&format!(
+            "VDD layout: candidate ({},{},{}x{}) is out of bounds or overlaps a physical monitor; using collision-free right-of-all position",
+            candidate.x, candidate.y, candidate.w, candidate.h
+        ));
+        plan.position = default_right_position(physical)?;
+        plan.width = 1280;
+        plan.height = 800;
+        plan.rotation_deg = 0;
+        plan.refresh_num = 60;
+        plan.refresh_den = 1;
+        plan.used_fallback = true;
+    }
+    Ok(plan)
+}
+
 pub(super) fn rotation_deg_to_ccd(deg: u32) -> Result<u32> {
     match deg {
         0 => Ok(1),   // DISPLAYCONFIG_ROTATION_IDENTITY
@@ -439,7 +481,7 @@ pub(super) fn ccd_to_rotation_deg(rot: u32) -> Option<u32> {
     }
 }
 
-pub(super) fn resolve_restore_plan(
+fn restore_plan_for_layout(
     saved: Option<&SavedVirtualLayout>,
     current_identity: &str,
     recorded_owner: Option<&str>,
@@ -1344,5 +1386,77 @@ mod tests {
         .unwrap();
         assert!(mismatched.used_fallback);
         assert_eq!(mismatched.position, (2560, 0));
+    }
+
+    #[test]
+    fn final_restore_plan_never_overlaps_side_and_bottom_physical_monitors() {
+        // Layout matching the 19:01 hard-freeze user log: primary 2560x1440 at (0,0),
+        // second physical 1920x1080 at (2560,0), plus a monitor on the left with negative x.
+        let second = RectI32 {
+            x: 2560,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
+        let left_negative = RectI32 {
+            x: -1920,
+            y: -200,
+            w: 1920,
+            h: 1080,
+        };
+        let physical = [PRIMARY, second, left_negative];
+        for placement in [
+            RectI32 {
+                x: 2560,
+                y: 0,
+                w: 1280,
+                h: 800,
+            },
+            RectI32 {
+                x: -1920,
+                y: -200,
+                w: 1280,
+                h: 800,
+            },
+        ] {
+            let saved = sample_layout(placement, 0);
+            let plan = resolve_restore_plan(
+                Some(&saved),
+                SAMPLE_ID,
+                Some(SAMPLE_OWNER),
+                PRIMARY,
+                &physical,
+            )
+            .unwrap();
+            let candidate = RectI32 {
+                x: plan.position.0,
+                y: plan.position.1,
+                w: plan.width as i32,
+                h: plan.height as i32,
+            };
+            for p in &physical {
+                assert!(
+                    !candidate.intersects(*p),
+                    "candidate {candidate:?} overlaps {p:?}"
+                );
+            }
+            assert!(plan.used_fallback);
+        }
+        // Even an out-of-bounds plan is pushed clear of every physical monitor.
+        let guard = enforce_non_overlapping_plan(
+            RestorePlan {
+                position: (MIN_COORD - 100, 0),
+                width: 1280,
+                height: 800,
+                rotation_deg: 0,
+                refresh_num: 60,
+                refresh_den: 1,
+                used_fallback: false,
+            },
+            &physical,
+        )
+        .unwrap();
+        assert!(guard.used_fallback);
+        assert!(guard.position.0 >= second.right());
     }
 }

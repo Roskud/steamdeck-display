@@ -136,7 +136,8 @@ type TouchResult = std::result::Result<(), u32>;
 fn contact(id: u8, (x, y): (i32, i32), flags: u32) -> POINTER_TOUCH_INFO {
     let mut c = POINTER_TOUCH_INFO::default();
     c.pointerInfo.pointerType = PT_TOUCH;
-    c.pointerInfo.pointerId = u32::from(id) + 1;
+    // InitializeTouchInjection(MAX_TOUCHES) accepts pointer IDs 0..MAX_TOUCHES-1.
+    c.pointerInfo.pointerId = u32::from(id);
     c.pointerInfo.pointerFlags = flags;
     c.pointerInfo.ptPixelLocation = POINT { x, y };
     c.touchMask = TOUCH_MASK_CONTACTAREA | TOUCH_MASK_ORIENTATION | TOUCH_MASK_PRESSURE;
@@ -559,6 +560,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn all_ten_touch_slots_produce_valid_distinct_windows_pointer_ids() {
+        let mut contacts = Contacts::new();
+        for id in 0..MAX_TOUCHES {
+            assert_eq!(
+                apply_touch(&mut contacts, 1, id, (100 + i32::from(id), 200), |frame| {
+                    let mut seen = std::collections::BTreeSet::new();
+                    for c in frame {
+                        let pid = c.pointerInfo.pointerId;
+                        assert!(pid < u32::from(MAX_TOUCHES), "pointerId {pid} out of range");
+                        assert!(seen.insert(pid), "duplicate pointerId {pid} in one frame");
+                    }
+                    Ok(())
+                }),
+                Ok(true)
+            );
+        }
+        assert_eq!(contacts.len(), usize::from(MAX_TOUCHES));
+        for id in (0..MAX_TOUCHES).rev() {
+            assert_eq!(
+                apply_touch(&mut contacts, 3, id, (0, 0), |frame| {
+                    for c in frame {
+                        assert!(c.pointerInfo.pointerId < u32::from(MAX_TOUCHES));
+                    }
+                    Ok(())
+                }),
+                Ok(true)
+            );
+        }
+        assert!(contacts.is_empty());
+    }
+
+    #[test]
     fn native_touch_tracks_accepted_motion_and_keeps_other_fingers_in_frame() {
         let mut contacts = Contacts::new();
         assert_eq!(
@@ -572,7 +605,7 @@ mod tests {
         );
         assert_eq!(
             apply_touch(&mut contacts, 1, 0, (8, 9), |frame| {
-                assert_eq!(frame[0].pointerInfo.pointerId, 1);
+                assert_eq!(frame[0].pointerInfo.pointerId, 0);
                 assert_eq!(
                     frame[0].pointerInfo.pointerFlags,
                     PRESSED | POINTER_FLAG_DOWN
@@ -585,7 +618,8 @@ mod tests {
         assert_eq!(
             apply_touch(&mut contacts, 1, 1, (20, 21), |frame| {
                 assert_eq!(frame.len(), 2);
-                assert_eq!(frame[0].pointerInfo.pointerId, 2);
+                assert_eq!(frame[0].pointerInfo.pointerId, 1);
+                assert_eq!(frame[1].pointerInfo.pointerId, 0);
                 assert_eq!(
                     frame[1].pointerInfo.pointerFlags,
                     PRESSED | POINTER_FLAG_UPDATE

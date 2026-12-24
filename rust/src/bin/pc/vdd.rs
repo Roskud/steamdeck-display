@@ -124,7 +124,7 @@ fn identity(p: &PathInfo) -> Result<String> {
 pub(crate) fn list() -> Result<()> {
     for p in topology()?.0 {
         if let Ok(id) = identity(&p) {
-            log(&format!(
+            log_raw(&format!(
                 "DECKDISPLAY_VDD_TARGET={id} active={}",
                 active(&p)
             ))
@@ -186,24 +186,65 @@ pub(super) fn any_device() -> Result<bool> {
     }
     Ok(false)
 }
+const DETACH_SETTLE_MS: u64 = 2000;
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn settle_delay_ms(last_detach_ms: u64, now_ms: u64, min_gap_ms: u64) -> u64 {
+    if last_detach_ms == 0 || now_ms < last_detach_ms || now_ms - last_detach_ms >= min_gap_ms {
+        0
+    } else {
+        min_gap_ms - (now_ms - last_detach_ms)
+    }
+}
+
+fn note_virtual_detach_time() {
+    if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey(r"SOFTWARE\DeckDisplay")
+        .map(|(k, _)| k)
+    {
+        let _ = key.set_value("LastVddDetachUnixMs", &unix_ms());
+    }
+}
+
+fn settle_after_virtual_detach() {
+    let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"SOFTWARE\DeckDisplay") else {
+        return;
+    };
+    if let Ok(last) = key.get_value::<u64, _>("LastVddDetachUnixMs") {
+        let delay = settle_delay_ms(last, unix_ms(), DETACH_SETTLE_MS);
+        if delay > 0 {
+            log(&format!(
+                "VDD layout: waiting {delay} ms after recent virtual display detach before re-attaching"
+            ));
+            sleep_ms(delay);
+        }
+    }
+}
+
 fn apply(paths: &[PathInfo], modes: &[Mode], stage: &str) -> Result<()> {
     if paths.is_empty() {
         return Err("VDD: refusing to remove last screen".into());
     }
-    for action in [SDC_VALIDATE, SDC_APPLY] {
-        check(
-            unsafe {
-                SetDisplayConfig(
-                    paths.len() as _,
-                    paths.as_ptr(),
-                    modes.len() as _,
-                    modes.as_ptr(),
-                    SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_VIRTUAL_MODE_AWARE | action,
-                )
-            },
-            stage,
-        )?;
-    }
+    // SDC_APPLY already validates and applies atomically. Running a separate SDC_VALIDATE
+    // pass first doubles kernel-mode topology work on the GPU and IddCx drivers.
+    check(
+        unsafe {
+            SetDisplayConfig(
+                paths.len() as _,
+                paths.as_ptr(),
+                modes.len() as _,
+                modes.as_ptr(),
+                SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_VIRTUAL_MODE_AWARE | SDC_APPLY,
+            )
+        },
+        stage,
+    )?;
     Ok(())
 }
 fn source_gdi_name(p: &PathInfo) -> Result<String> {
@@ -335,10 +376,63 @@ fn apply_plan_to_topology(
     apply(&paths, &modes, stage)?;
     Ok(p)
 }
+fn ccd_active_physical_rects(
+    paths: &[PathInfo],
+    modes: &[Mode],
+    template: &PathInfo,
+) -> Vec<display_prefs::RectI32> {
+    paths
+        .iter()
+        .filter(|p| {
+            active(p)
+                && source(p) != source(template)
+                && target(p) != target(template)
+                // Exclude MttVDD paths by verified hardware identity, never by a mutable
+                // GDI DISPLAYn string name that Windows can reuse for a physical monitor.
+                && identity(p).is_err()
+        })
+        .filter_map(|p| {
+            let mode = modes.get(source_mode_index(p))?;
+            if mode.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
+                return None;
+            }
+            let src = unsafe { mode.Anonymous.sourceMode };
+            let w = i32::try_from(src.width).ok()?;
+            let h = i32::try_from(src.height).ok()?;
+            if w <= 0 || h <= 0 {
+                return None;
+            }
+            Some(display_prefs::RectI32 {
+                x: src.position.x,
+                y: src.position.y,
+                w,
+                h,
+            })
+        })
+        .collect()
+}
 fn activate() -> Result<Activation> {
+    // Never re-attach the virtual monitor immediately on top of a recent detach (including
+    // orphan parking by another process). Give CCD/dxgkrnl a short settle window.
+    settle_after_virtual_detach();
     let (mut paths, modes) = topology()?;
     let (template, target_identity) = selected_with_identity(&paths)?;
     let recorded_owner = display_prefs::recorded_owner_instance();
+    // Collect physical monitor rects from CCD source modes before touching topology.
+    // GDI DISPLAYn names of inactive sources can collide with active physical displays.
+    let physical_from_ccd = ccd_active_physical_rects(&paths, &modes, &template);
+    let all_screens = screens();
+    let physical_rects = if physical_from_ccd.is_empty() {
+        all_screens.iter().map(screen_rect).collect::<Vec<_>>()
+    } else {
+        physical_from_ccd
+    };
+    let anchor = physical_rects
+        .iter()
+        .copied()
+        .find(|r| r.x == 0 && r.y == 0)
+        .or_else(|| all_screens.iter().find(|s| s.primary).map(screen_rect))
+        .ok_or("VDD: no desktop")?;
     paths.retain(active);
     if paths.is_empty()
         || paths
@@ -347,14 +441,6 @@ fn activate() -> Result<Activation> {
     {
         return Err("VDD activation: target already in use or no primary".into());
     }
-    let all_screens = screens();
-    let owned_gdi = source_gdi_name(&template).ok();
-    let physical_rects: Vec<display_prefs::RectI32> = all_screens
-        .iter()
-        .filter(|s| owned_gdi.as_deref().is_none_or(|name| s.name != name))
-        .map(screen_rect)
-        .collect();
-    let anchor = anchor_excluding(&all_screens, owned_gdi.as_deref()).ok_or("VDD: no desktop")?;
     let saved = display_prefs::load_saved_layout();
     let plan = display_prefs::resolve_restore_plan(
         saved.as_ref(),
@@ -445,6 +531,7 @@ fn detach(owned: &PathInfo) -> Result<()> {
     screen(&current)?;
     let kept = detach_paths(&paths, target(owned));
     apply(&kept, &modes, "cleanup")?;
+    note_virtual_detach_time();
     if active(&selected(&topology()?.0)?) {
         return Err("VDD cleanup: still active".into());
     }
@@ -1145,6 +1232,17 @@ mod tests {
             assert_eq!((src.width, src.height), (w, h));
             assert_eq!((src.position.x, src.position.y), pos);
         }
+    }
+
+    #[test]
+    fn virtual_detach_settle_gap_handles_normal_and_clock_jump_cases() {
+        assert_eq!(settle_delay_ms(0, 10_000, 2000), 0);
+        assert_eq!(settle_delay_ms(1000, 1000, 2000), 2000);
+        assert_eq!(settle_delay_ms(1000, 1999, 2000), 1001);
+        assert_eq!(settle_delay_ms(1000, 3000, 2000), 0);
+        assert_eq!(settle_delay_ms(1000, 3500, 2000), 0);
+        // Wall clock jumped backwards (NTP correction) must never produce a long sleep.
+        assert_eq!(settle_delay_ms(5000, 1000, 2000), 0);
     }
 
     #[test]
