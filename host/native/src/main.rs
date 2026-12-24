@@ -1,4 +1,5 @@
 mod mf;
+mod screen_probe;
 use fast_image_resize::{
     FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
     images::{Image, ImageRef},
@@ -80,6 +81,7 @@ impl Health {
     pub(crate) const WGC_COPY: u8 = 2;
     pub(crate) const WGC_RECOVERY: u8 = 3;
     pub(crate) const WGC_TEARDOWN: u8 = 4;
+    pub(crate) const WGC_STARVED: u8 = 5;
 
     fn stage(&self, stage: u8) {
         self.stage_ms.store(0, Ordering::Release);
@@ -674,6 +676,9 @@ fn run_main() -> Result<()> {
     let health = Arc::new(Health::default());
     if matches!(args[0].as_str(), "pattern" | "monitor" | "window") {
         start_health(health.clone());
+    }
+    if args[0] == "monitor" {
+        screen_probe::start_monitor_probe(health.clone(), handle as usize);
     }
     let (tx, rx) = sync_channel(1);
     if args[0] == "test" || args[0] == "pattern" {

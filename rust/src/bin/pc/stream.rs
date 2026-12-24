@@ -22,6 +22,7 @@ const ENCODER_STAGE_TIMEOUT_MS: u32 = 4000;
 const WGC_STAGE_TIMEOUT_MS: u16 = 5000;
 const WGC_RECOVERY_TIMEOUT_MS: u16 = 10000;
 const WGC_TEARDOWN_TIMEOUT_MS: u16 = 5000;
+const WGC_STARVED_TIMEOUT_MS: u16 = 1000;
 const ENCODER_MAX_RECOVERY: u32 = 3;
 const RESOURCE_EXIT_CODE: i32 = 41;
 const MODE_EXIT_CODE: i32 = 42;
@@ -194,6 +195,10 @@ fn wgc_stall_reason(health: EncoderHealth) -> Option<String> {
             WGC_RECOVERY_TIMEOUT_MS,
         ),
         4 => ("WGC capture teardown", WGC_TEARDOWN_TIMEOUT_MS),
+        5 => (
+            "WGC starved frames while desktop pixels changed",
+            WGC_STARVED_TIMEOUT_MS,
+        ),
         _ => return None,
     };
     (health.wgc_stage_ms >= limit).then(|| {
@@ -1561,6 +1566,12 @@ mod tests {
         assert_eq!(wgc_stall_reason(teardown), None);
         teardown.wgc_stage_ms = WGC_TEARDOWN_TIMEOUT_MS;
         assert!(wgc_stall_reason(teardown).unwrap().contains("teardown"));
+        let starved = EncoderHealth {
+            wgc_stage: 5,
+            wgc_stage_ms: WGC_STARVED_TIMEOUT_MS,
+            ..base
+        };
+        assert!(wgc_stall_reason(starved).unwrap().contains("starved"));
     }
 
     #[test]
