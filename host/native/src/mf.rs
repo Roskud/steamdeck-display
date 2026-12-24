@@ -231,7 +231,9 @@ fn encode(
         while let Some(ticks) = next_frame(&mut frame) {
             frame_index += 1;
             if supply_stall_after == Some(frame_index) {
-                // Frame supply stops while MF and the heartbeat thread remain idle.
+                // Model WGC recovery still waiting for its first new frame. MF and
+                // the heartbeat thread stay idle, exactly as in teardown stalls.
+                health.wgc_stage(crate::Health::WGC_RECOVERY);
                 eprintln!("test-only frame supply stall at frame {frame_index}");
                 std::thread::sleep(std::time::Duration::from_millis(supply_stall_ms));
             }

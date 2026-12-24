@@ -19,6 +19,8 @@ const ENCODER_STOP_BUDGET: Duration = Duration::from_millis(1500);
 const ENCODER_STOP_POLL: Duration = Duration::from_millis(25);
 const ENCODER_HEALTH_TIMEOUT: Duration = Duration::from_secs(4);
 const ENCODER_STAGE_TIMEOUT_MS: u32 = 4000;
+const WGC_STAGE_TIMEOUT_MS: u16 = 5000;
+const WGC_RECOVERY_TIMEOUT_MS: u16 = 10000;
 const ENCODER_MAX_RECOVERY: u32 = 3;
 const ENCODER_STILL_RUNNING: &str = "The previous capture worker is still stopping. Wait and reconnect manually; if it stays stuck, restart Windows.";
 // Held by the stream supervisor before attaching a virtual display until it
@@ -160,6 +162,8 @@ struct EncoderHealth {
     encoded: u64,
     stage: u8,
     stage_ms: u32,
+    wgc_stage: u8,
+    wgc_stage_ms: u16,
 }
 fn encoder_health(data: &[u8]) -> Option<EncoderHealth> {
     let word =
@@ -170,6 +174,29 @@ fn encoder_health(data: &[u8]) -> Option<EncoderHealth> {
         encoded: word(16).unwrap_or(0),
         stage: data[24],
         stage_ms: u32::from_le_bytes(data[28..32].try_into().unwrap()),
+        wgc_stage: data[25],
+        wgc_stage_ms: u16::from_le_bytes(data[26..28].try_into().unwrap()),
+    })
+}
+
+fn wgc_stall_reason(health: EncoderHealth) -> Option<String> {
+    let (name, limit) = match health.wgc_stage {
+        1 => (
+            "WGC frame acquisition or frame-pool recreation",
+            WGC_STAGE_TIMEOUT_MS,
+        ),
+        2 => ("WGC CopyResource/readback stage", WGC_STAGE_TIMEOUT_MS),
+        3 => (
+            "WGC/D3D11 recovery produced no new frame",
+            WGC_RECOVERY_TIMEOUT_MS,
+        ),
+        _ => return None,
+    };
+    (health.wgc_stage_ms >= limit).then(|| {
+        format!(
+            "{name} exceeded {limit} ms (captured={}, converted={}, encoded={})",
+            health.captured, health.converted, health.encoded
+        )
     })
 }
 
@@ -817,6 +844,8 @@ fn run_link(
             encoded: 0,
             stage: 0,
             stage_ms: 0,
+            wgc_stage: 0,
+            wgc_stage_ms: 0,
         };
         thread::spawn(move || {
             loop {
@@ -909,6 +938,10 @@ fn run_link(
                 health_at = Instant::now();
                 health = encoder_health(&p)
                     .ok_or_else(|| io::Error::other("invalid encoder health packet"))?;
+                if let Some(reason) = wgc_stall_reason(health) {
+                    recover_helper(state, &mut helper_recoveries, &reason)?;
+                    continue 'restart;
+                }
                 if (1..=3).contains(&health.stage) && health.stage_ms >= ENCODER_STAGE_TIMEOUT_MS {
                     let name = match health.stage {
                         1 => "Media Foundation ProcessInput",
@@ -1365,7 +1398,45 @@ mod tests {
                 encoded: 5,
                 stage: 1,
                 stage_ms: 4000,
+                wgc_stage: 0,
+                wgc_stage_ms: 0,
             })
+        );
+    }
+
+    #[test]
+    fn wgc_stage_watchdog_distinguishes_idle_desktop_and_blocked_capture() {
+        let base = EncoderHealth {
+            captured: 20,
+            converted: 20,
+            encoded: 20,
+            stage: 0,
+            stage_ms: 0,
+            wgc_stage: 0,
+            wgc_stage_ms: 0,
+        };
+        assert_eq!(wgc_stall_reason(base), None);
+        let mut acquire = EncoderHealth {
+            wgc_stage: 1,
+            ..base
+        };
+        acquire.wgc_stage_ms = WGC_STAGE_TIMEOUT_MS - 1;
+        assert_eq!(wgc_stall_reason(acquire), None);
+        acquire.wgc_stage_ms = WGC_STAGE_TIMEOUT_MS;
+        assert!(
+            wgc_stall_reason(acquire)
+                .unwrap()
+                .contains("frame acquisition")
+        );
+        let recovery = EncoderHealth {
+            wgc_stage: 3,
+            wgc_stage_ms: WGC_RECOVERY_TIMEOUT_MS,
+            ..base
+        };
+        assert!(
+            wgc_stall_reason(recovery)
+                .unwrap()
+                .contains("produced no new frame")
         );
     }
 

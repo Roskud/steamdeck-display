@@ -9,6 +9,7 @@ from pathlib import Path
 from PIL import Image
 
 def main(folder, encoder_stall=False, supply_stall=False):
+    duration = "20" if supply_stall else "14"
     with tempfile.TemporaryDirectory() as work, socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = str(sock.getsockname()[1])
@@ -25,13 +26,13 @@ def main(folder, encoder_stall=False, supply_stall=False):
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             time.sleep(.6)
-            host_args = [folder / "DeckDisplay.exe", "--test-pattern", "--headless", "--duration", "14",
+            host_args = [folder / "DeckDisplay.exe", "--test-pattern", "--headless", "--duration", duration,
                          "--connect", "127.0.0.1:" + port]
             if encoder_stall:
                 host_args.append("--test-encoder-stall")
             if supply_stall:
                 host_args.append("--test-supply-stall")
-            host = subprocess.run(host_args, env=env, timeout=20)
+            host = subprocess.run(host_args, env=env, timeout=28)
             out, log = client.communicate(timeout=20)
             host_log = Path(work, "deckdisplay.log").read_text(encoding="utf-8")
             print(host_log, out, log)
@@ -44,7 +45,8 @@ def main(folder, encoder_stall=False, supply_stall=False):
                 assert host_log.count("Capture helper recovery 1/3") == 1
             if supply_stall:
                 assert "test-only frame supply stall at frame 90" in host_log
-                assert "frame supply stalled with idle Media Foundation" in host_log
+                assert "WGC/D3D11 recovery produced no new frame" in host_log
+                assert host_log.count("Capture helper recovery 1/3") == 1
             assert "rendered=360" in out and "queue=0" in out
             with Image.open(shot) as im:
                 assert im.size == (1280,800)

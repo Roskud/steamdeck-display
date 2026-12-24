@@ -67,16 +67,27 @@ struct Health {
     encoded: AtomicU64,
     stage: AtomicU8,
     stage_ms: AtomicU32,
+    wgc_stage: AtomicU8,
+    wgc_stage_ms: AtomicU32,
 }
 impl Health {
     const IDLE: u8 = 0;
     const INPUT: u8 = 1;
     const OUTPUT: u8 = 2;
     const PIPE: u8 = 3;
+    pub(crate) const WGC_IDLE: u8 = 0;
+    pub(crate) const WGC_ACQUIRE: u8 = 1;
+    pub(crate) const WGC_COPY: u8 = 2;
+    pub(crate) const WGC_RECOVERY: u8 = 3;
 
     fn stage(&self, stage: u8) {
         self.stage_ms.store(0, Ordering::Release);
         self.stage.store(stage, Ordering::Release);
+    }
+
+    pub(crate) fn wgc_stage(&self, stage: u8) {
+        self.wgc_stage_ms.store(0, Ordering::Release);
+        self.wgc_stage.store(stage, Ordering::Release);
     }
 
     fn snapshot(&self) -> [u8; 32] {
@@ -85,6 +96,18 @@ impl Health {
         out[8..16].copy_from_slice(&self.converted.load(Ordering::Acquire).to_le_bytes());
         out[16..24].copy_from_slice(&self.encoded.load(Ordering::Acquire).to_le_bytes());
         out[24] = self.stage.load(Ordering::Acquire);
+        let wgc_stage = self.wgc_stage.load(Ordering::Acquire);
+        out[25] = wgc_stage;
+        let wgc_elapsed = if wgc_stage == Self::WGC_IDLE {
+            self.wgc_stage_ms.store(0, Ordering::Release);
+            0
+        } else {
+            self.wgc_stage_ms
+                .fetch_add(250, Ordering::AcqRel)
+                .saturating_add(250)
+        };
+        let wgc_ms = u16::try_from(wgc_elapsed).unwrap_or(u16::MAX);
+        out[26..28].copy_from_slice(&wgc_ms.to_le_bytes());
         let elapsed = self
             .stage_ms
             .fetch_add(250, Ordering::AcqRel)
@@ -194,6 +217,15 @@ fn resize_readback(buffer: &mut Vec<u8>, len: usize) -> Result<()> {
     Ok(())
 }
 
+struct WgcCopyGuard<'a>(&'a Health);
+impl Drop for WgcCopyGuard<'_> {
+    fn drop(&mut self) {
+        if self.0.wgc_stage.load(Ordering::Acquire) != Health::WGC_RECOVERY {
+            self.0.wgc_stage(Health::WGC_IDLE);
+        }
+    }
+}
+
 struct Capture {
     cfg: Config,
     tx: SyncSender<()>,
@@ -214,6 +246,22 @@ impl GraphicsCaptureApiHandler for Capture {
         Arc<Health>,
     );
     type Error = Box<dyn std::error::Error + Send + Sync>;
+    fn on_frame_acquisition_started(&mut self) {
+        self.health.wgc_stage(Health::WGC_ACQUIRE);
+    }
+
+    fn on_frame_acquisition_finished(&mut self, failed: bool) {
+        self.health.wgc_stage(if failed {
+            Health::WGC_RECOVERY
+        } else {
+            Health::WGC_IDLE
+        });
+    }
+
+    fn on_capture_ready(&mut self) {
+        self.health.wgc_stage(Health::WGC_IDLE);
+    }
+
     fn new(ctx: Context<Self::Flags>) -> Result<Self> {
         Ok(Self {
             cfg: ctx.flags.0,
@@ -246,6 +294,8 @@ impl GraphicsCaptureApiHandler for Capture {
         }
         // Allocate one staging resource per session instead of one per presentation.
         // Release the mapped staging readback before any resize or YUV conversion.
+        self.health.wgc_stage(Health::WGC_COPY);
+        let _wgc_copy = WgcCopyGuard(&self.health);
         let context = frame.device_context();
         let target = self.staging.texture();
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -290,7 +340,10 @@ impl GraphicsCaptureApiHandler for Capture {
             );
             match mapped_result {
                 Ok(Some(())) => {}
-                Ok(None) => return Err(ReadbackError::Timeout.into()),
+                Ok(None) => {
+                    self.health.wgc_stage(Health::WGC_RECOVERY);
+                    return Err(ReadbackError::Timeout.into());
+                }
                 Err(error) => {
                     let removed = context.GetDevice().ok().and_then(|device| {
                         device
@@ -298,6 +351,9 @@ impl GraphicsCaptureApiHandler for Capture {
                             .err()
                             .map(|reason| reason.code())
                     });
+                    if recoverable_hresult(error.code()) {
+                        self.health.wgc_stage(Health::WGC_RECOVERY);
+                    }
                     return Err(ReadbackError::Map { error, removed }.into());
                 }
             }
@@ -307,7 +363,10 @@ impl GraphicsCaptureApiHandler for Capture {
             }
             let len = mapped.RowPitch as usize * fh as usize;
             if raw.len() != len {
-                resize_readback(&mut raw, len)?;
+                if let Err(error) = resize_readback(&mut raw, len) {
+                    self.health.wgc_stage(Health::WGC_RECOVERY);
+                    return Err(error.into());
+                }
             }
             let source = std::slice::from_raw_parts(mapped.pData.cast::<u8>(), len);
             raw.copy_from_slice(source);
@@ -673,6 +732,7 @@ fn main() -> Result<()> {
         match Capture::start(settings) {
             Ok(()) => return Ok(()),
             Err(error) if recoverable_capture_error(&error) => {
+                health.wgc_stage(Health::WGC_RECOVERY);
                 eprintln!(
                     "WGC/D3D11 capture interrupted by resource pressure; restarting capture only: {error:?}"
                 );

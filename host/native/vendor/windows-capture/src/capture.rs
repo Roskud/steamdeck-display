@@ -285,6 +285,15 @@ pub trait GraphicsCaptureApiHandler: Sized {
     /// [`CaptureControl`] and [`GraphicsCaptureApiHandler::start`] functions.
     type Error: Send + Sync;
 
+    /// Called on the capture thread immediately before frame-pool acquisition.
+    fn on_frame_acquisition_started(&mut self) {}
+
+    /// `failed` is true when acquisition returned an error and teardown begins.
+    fn on_frame_acquisition_finished(&mut self, _failed: bool) {}
+
+    /// Called after the capture session starts and its message loop is about to run.
+    fn on_capture_ready(&mut self) {}
+
     /// Starts the capture and takes control of the current thread.
     #[inline]
     fn start<T: TryInto<GraphicsCaptureItemType>>(
@@ -328,7 +337,7 @@ pub trait GraphicsCaptureApiHandler: Sized {
             d3d_device,
             d3d_device_context,
             item,
-            callback,
+            callback.clone(),
             settings.cursor_capture_settings,
             settings.draw_border_settings,
             settings.secondary_window_settings,
@@ -340,6 +349,7 @@ pub trait GraphicsCaptureApiHandler: Sized {
         )
         .map_err(GraphicsCaptureApiError::GraphicsCaptureApiError)?;
         capture.start_capture().map_err(GraphicsCaptureApiError::GraphicsCaptureApiError)?;
+        callback.lock().on_capture_ready();
 
         // Message loop
         run_message_loop()?;

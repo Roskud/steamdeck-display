@@ -243,6 +243,7 @@ impl GraphicsCaptureApi {
                     return Ok(());
                 };
 
+                callback_frame_pool.lock().on_frame_acquisition_started();
                 let acquire = (|| -> Result<Option<Frame>, windows::core::Error> {
                     let frame = frame_pool.TryGetNextFrame()?;
 
@@ -291,9 +292,16 @@ impl GraphicsCaptureApi {
                 })();
 
                 let mut frame = match acquire {
-                    Ok(Some(frame)) => frame,
-                    Ok(None) => return Ok(()),
+                    Ok(Some(frame)) => {
+                        callback_frame_pool.lock().on_frame_acquisition_finished(false);
+                        frame
+                    }
+                    Ok(None) => {
+                        callback_frame_pool.lock().on_frame_acquisition_finished(false);
+                        return Ok(());
+                    }
                     Err(err) => {
+                        callback_frame_pool.lock().on_frame_acquisition_finished(true);
                         eprintln!("WGC frame acquisition failed: {err:?}");
                         *api_error_frame_pool.lock() = Some(err);
                         halt_frame_pool.store(true, atomic::Ordering::Relaxed);
