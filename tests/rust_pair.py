@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from PIL import Image
 
-def main(folder, encoder_stall=False):
+def main(folder, encoder_stall=False, supply_stall=False):
     with tempfile.TemporaryDirectory() as work, socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = str(sock.getsockname()[1])
@@ -29,6 +29,8 @@ def main(folder, encoder_stall=False):
                          "--connect", "127.0.0.1:" + port]
             if encoder_stall:
                 host_args.append("--test-encoder-stall")
+            if supply_stall:
+                host_args.append("--test-supply-stall")
             host = subprocess.run(host_args, env=env, timeout=20)
             out, log = client.communicate(timeout=20)
             host_log = Path(work, "deckdisplay.log").read_text(encoding="utf-8")
@@ -40,6 +42,9 @@ def main(folder, encoder_stall=False):
                 assert "Media Foundation ProcessInput blocked" in host_log
                 assert host_log.count("Streaming 1280x800 at 60 fps") == 1
                 assert host_log.count("Capture helper recovery 1/3") == 1
+            if supply_stall:
+                assert "test-only frame supply stall at frame 90" in host_log
+                assert "frame supply stalled with idle Media Foundation" in host_log
             assert "rendered=360" in out and "queue=0" in out
             with Image.open(shot) as im:
                 assert im.size == (1280,800)
@@ -51,4 +56,5 @@ def main(folder, encoder_stall=False):
                 client.wait()
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(), "--encoder-stall" in sys.argv[2:])
+    args = sys.argv[2:]
+    main(Path(sys.argv[1]).resolve(), "--encoder-stall" in args, "--supply-stall" in args)

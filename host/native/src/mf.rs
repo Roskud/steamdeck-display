@@ -216,8 +216,25 @@ fn encode(
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(0)
             .min(30_000);
+        let supply_stall_after = if allow_test_stall {
+            std::env::var("DECKDISPLAY_TEST_SUPPLY_STALL_AFTER")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+        } else {
+            None
+        };
+        let supply_stall_ms = std::env::var("DECKDISPLAY_TEST_SUPPLY_STALL_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0)
+            .min(30_000);
         while let Some(ticks) = next_frame(&mut frame) {
             frame_index += 1;
+            if supply_stall_after == Some(frame_index) {
+                // Frame supply stops while MF and the heartbeat thread remain idle.
+                eprintln!("test-only frame supply stall at frame {frame_index}");
+                std::thread::sleep(std::time::Duration::from_millis(supply_stall_ms));
+            }
             let input = MFCreateSample()?;
             let src = MFCreateMemoryBuffer(frame.len() as u32)?;
             {

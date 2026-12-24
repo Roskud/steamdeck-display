@@ -739,6 +739,7 @@ fn run_link(
     let mut restarted = 0;
     let mut helper_recoveries = 0u32;
     let mut test_fault_pending = pattern && flag("--test-encoder-stall");
+    let mut test_supply_fault_pending = pattern && flag("--test-supply-stall");
     log(&format!(
         "Streaming {}x{} at {fps} fps from {:?} via {}",
         w,
@@ -789,6 +790,10 @@ fn run_link(
         if std::mem::take(&mut test_fault_pending) {
             command.env("DECKDISPLAY_TEST_STALL_AFTER", "90");
             command.env("DECKDISPLAY_TEST_STALL_MS", "30000");
+        }
+        if std::mem::take(&mut test_supply_fault_pending) {
+            command.env("DECKDISPLAY_TEST_SUPPLY_STALL_AFTER", "90");
+            command.env("DECKDISPLAY_TEST_SUPPLY_STALL_MS", "30000");
         }
         let mut worker = Encoder {
             child: Some(command.spawn()?),
