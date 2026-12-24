@@ -294,6 +294,9 @@ pub trait GraphicsCaptureApiHandler: Sized {
     /// Called after the capture session starts and its message loop is about to run.
     fn on_capture_ready(&mut self) {}
 
+    /// Called after the capture message loop exits and WinRT/D3D teardown begins.
+    fn on_capture_teardown_started(&mut self) {}
+
     /// Starts the capture and takes control of the current thread.
     #[inline]
     fn start<T: TryInto<GraphicsCaptureItemType>>(
@@ -353,6 +356,7 @@ pub trait GraphicsCaptureApiHandler: Sized {
 
         // Message loop
         run_message_loop()?;
+        callback.lock().on_capture_teardown_started();
 
         // Check any fatal WinRT error recorded by FrameArrived and stop capture BEFORE shutting down the queue.
         let api_error = capture.take_api_error();
@@ -453,10 +457,13 @@ pub trait GraphicsCaptureApiHandler: Sized {
             halt_sender.send(halt_handle).map_err(|_| GraphicsCaptureApiError::FailedToStartCaptureThread)?;
 
             // Send callback
-            callback_sender.send(callback).map_err(|_| GraphicsCaptureApiError::FailedToStartCaptureThread)?;
+            callback_sender
+                .send(callback.clone())
+                .map_err(|_| GraphicsCaptureApiError::FailedToStartCaptureThread)?;
 
             // Message loop
             run_message_loop()?;
+            callback.lock().on_capture_teardown_started();
 
             // Check any fatal WinRT error recorded by FrameArrived and stop capture BEFORE shutting down the queue.
             let api_error = capture.take_api_error();
