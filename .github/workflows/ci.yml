@@ -127,6 +127,9 @@ jobs:
             Write-Host "::error title=Packaged Windows smoke::$message"
             exit $code
           }
+      - name: Capture real EN/RU GUI frames for visual review
+        shell: pwsh
+        run: python -u tests/ui_screenshots.py host/dist/DeckDisplay/DeckDisplay.exe host/dist/ui-review.png
       - name: Recover mirror capture across a physical display mode change
         shell: pwsh
         run: |
@@ -179,7 +182,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: window-screenshot
-          path: host/dist/window.png
+          path: |
+            host/dist/window.png
+            host/dist/ui-review.png
           if-no-files-found: ignore
 
   deck-build:

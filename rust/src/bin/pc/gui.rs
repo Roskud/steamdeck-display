@@ -251,27 +251,112 @@ fn update(tx: Sender<Msg>) {
         let _ = tx.send(Msg::Update(ota::check()));
     });
 }
-fn button_sized(
+const C_BG: u32 = 0x0d1012;
+const C_CARD: u32 = 0x14181c;
+const C_FIELD: u32 = 0x1a2025;
+const C_BORDER: u32 = 0x293138;
+const C_TEXT: u32 = 0xf1f3ef;
+const C_MUTED: u32 = 0x9ba6ad;
+const C_ACCENT: u32 = 0xc7f36b;
+const C_ACCENT_HOVER: u32 = 0xd5f78c;
+const C_ACCENT_DARK: u32 = 0x25331c;
+const C_TEAL: u32 = 0x72c7c4;
+const C_MINT: u32 = 0x6fd1a0;
+const C_WARN: u32 = 0xf0b85c;
+const C_DANGER: u32 = 0xef7d6e;
+
+fn mix_color(a: u32, b: u32, t: f32) -> u32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |shift| {
+        let av = ((a >> shift) & 0xff) as f32;
+        let bv = ((b >> shift) & 0xff) as f32;
+        (av + (bv - av) * t).round() as u32
+    };
+    (mix(16) << 16) | (mix(8) << 8) | mix(0)
+}
+
+fn outline_panel(c: &mut sdl2::render::WindowCanvas, r: Rect, rad: i32, fill: u32, border: u32) {
+    panel(c, r, rad, border);
+    let inner = Rect::new(
+        r.x + 1,
+        r.y + 1,
+        r.width().saturating_sub(2),
+        r.height().saturating_sub(2),
+    );
+    panel(c, inner, (rad - 1).max(0), fill);
+}
+
+fn frame_button(
     c: &mut sdl2::render::WindowCanvas,
     f: &mut Font,
     r: Rect,
-    t: &str,
+    text: &str,
     size: i32,
-    col: u32,
+    fill: u32,
+    border: u32,
+    text_color: u32,
 ) {
-    panel(c, r, 13, col);
+    outline_panel(c, r, 12, fill, border);
     f.draw(
         c,
-        t,
+        text,
         r.center().x,
         r.center().y - size * 2 / 3,
         size,
-        WHITE,
+        text_color,
         true,
     );
 }
-fn button(c: &mut sdl2::render::WindowCanvas, f: &mut Font, r: Rect, t: &str, col: u32) {
-    button_sized(c, f, r, t, 18, col);
+
+fn switch_track(c: &mut sdl2::render::WindowCanvas, x: i32, y: i32, on: bool) {
+    let track = if on { C_ACCENT } else { C_FIELD };
+    panel(c, Rect::new(x, y, 46, 26), 13, track);
+    let tx = if on { x + 23 } else { x + 3 };
+    panel(
+        c,
+        Rect::new(tx, y + 3, 20, 20),
+        10,
+        if on { C_BG } else { C_MUTED },
+    );
+}
+
+fn brand_mark(c: &mut sdl2::render::WindowCanvas, x: i32, y: i32) {
+    outline_panel(c, Rect::new(x, y, 42, 42), 12, C_ACCENT_DARK, C_ACCENT);
+    outline_panel(c, Rect::new(x + 9, y + 9, 24, 17), 4, C_BG, C_ACCENT);
+    panel(c, Rect::new(x + 18, y + 28, 7, 3), 1, C_ACCENT);
+    panel(c, Rect::new(x + 13, y + 31, 17, 2), 1, C_ACCENT);
+    panel(c, Rect::new(x + 23, y + 14, 8, 6), 2, C_TEAL);
+}
+
+fn mode_icon(c: &mut sdl2::render::WindowCanvas, x: i32, y: i32, extend: bool, color: u32) {
+    if extend {
+        outline_panel(c, Rect::new(x, y, 27, 20), 4, C_CARD, color);
+        panel(c, Rect::new(x + 10, y + 22, 8, 2), 1, color);
+        outline_panel(c, Rect::new(x + 19, y + 6, 15, 22), 4, C_BG, C_ACCENT);
+        panel(c, Rect::new(x + 24, y + 25, 5, 1), 0, color);
+    } else {
+        outline_panel(c, Rect::new(x + 5, y + 5, 25, 18), 4, C_CARD, color);
+        outline_panel(c, Rect::new(x, y, 25, 18), 4, C_BG, color);
+        panel(c, Rect::new(x + 8, y + 20, 8, 2), 1, color);
+    }
+}
+
+fn settings_row_rect(index: usize) -> Rect {
+    Rect::new(32, 100 + index as i32 * 73, 696, 73)
+}
+
+fn draw_value(c: &mut sdl2::render::WindowCanvas, f: &mut Font, y: i32, text: &str, active: bool) {
+    let r = Rect::new(596, y + 22, 108, 32);
+    frame_button(
+        c,
+        f,
+        r,
+        text,
+        14,
+        if active { C_ACCENT_DARK } else { C_FIELD },
+        if active { C_ACCENT } else { C_BORDER },
+        if active { C_ACCENT } else { C_TEXT },
+    );
 }
 
 fn pointer_position(c: &sdl2::render::WindowCanvas, x: i32, y: i32) -> (i32, i32) {
@@ -342,6 +427,8 @@ pub fn run(mut cfg: Value) -> Result<()> {
         try_spawn_orphan_park(&park_in_flight, &tx, "startup");
     }
     let mut extend = cfg["virtual_display"] == true;
+    let mut mode_blend = if extend { 1.0f32 } else { 0.0f32 };
+    let mut previous_tick = us();
     let mut needs_mode = mode_required(&cfg, has_driver);
     let mut recovery_pending = cfg["capture_guard"] == true;
     let mut updater = 0;
@@ -372,13 +459,13 @@ pub fn run(mut cfg: Value) -> Result<()> {
         }
     }
     let mut hover = (0, 0);
-    let main = Rect::new(486, 143, 218, 58);
-    let copy = Rect::new(40, 290, 326, 54);
-    let mode = Rect::new(384, 290, 336, 54);
-    let settings = Rect::new(560, 30, 160, 44);
-    let check = Rect::new(444, 456, 276, 52);
-    let edit = Rect::new(40, 370, 326, 54);
-    let toggle = Rect::new(384, 370, 336, 54);
+    let main = Rect::new(532, 140, 168, 56);
+    let copy = Rect::new(36, 294, 334, 80);
+    let mode = Rect::new(390, 294, 334, 80);
+    let settings = Rect::new(612, 28, 116, 38);
+    let check = Rect::new(528, 486, 200, 40);
+    let edit = Rect::new(32, 396, 434, 54);
+    let toggle = Rect::new(482, 396, 246, 54);
     let rows = [
         "draw_cursor",
         "touch_mode",
@@ -390,6 +477,18 @@ pub fn run(mut cfg: Value) -> Result<()> {
     let mut deferred_connect: Option<SocketAddr> = None;
     loop {
         let now = us();
+        let dt = now.saturating_sub(previous_tick) as f32 / 1_000_000.0;
+        previous_tick = now;
+        let target_blend = if extend { 1.0f32 } else { 0.0f32 };
+        if (target_blend - mode_blend).abs() > 0.001 {
+            mode_blend += (target_blend - mode_blend) * (dt * 14.0).min(1.0);
+            if (target_blend - mode_blend).abs() < 0.002 {
+                mode_blend = target_blend;
+            }
+            dirty = true;
+        } else {
+            mode_blend = target_blend;
+        }
         if preview.is_none()
             && !close
             && !park_in_flight.load(Ordering::Acquire)
@@ -610,9 +709,8 @@ pub fn run(mut cfg: Value) -> Result<()> {
                 }
                 Event::Window { .. } => dirty = true,
                 Event::MouseMotion { x, y, .. } => {
-                    let old = main.contains_point(hover);
                     hover = pointer_position(&c, x, y);
-                    dirty |= old != main.contains_point(hover);
+                    dirty = true;
                 }
                 Event::TextInput { text, .. } if editing => {
                     push_manual_address(&mut ip, &text);
@@ -664,7 +762,7 @@ pub fn run(mut cfg: Value) -> Result<()> {
                         }
                     } else if advanced {
                         for (i, key) in rows.iter().enumerate() {
-                            if at(Rect::new(40, 106 + i as i32 * 66, 680, 56)) {
+                            if at(settings_row_rect(i)) {
                                 match *key {
                                     "language" => {
                                         ru = !ru;
@@ -968,42 +1066,42 @@ pub fn run(mut cfg: Value) -> Result<()> {
             sleep_ms(hidden_poll_sleep_ms(active.is_some(), searching, busy));
             continue;
         }
-        if !dirty
-            && now - painted
-                < if active.is_some() && !live && stage != Some(Stage::Quiet) {
-                    50000
-                } else {
-                    1000000
-                }
-        {
-            // Keep connection transitions responsive, but do not poll a stable
-            // live session at the same rate as an animated progress indicator.
-            sleep_ms(
-                if searching || busy || (active.is_some() && !live && stage != Some(Stage::Quiet)) {
-                    12
-                } else if active.is_some() {
-                    30
-                } else {
-                    50
-                },
-            );
+        let ui_animating =
+            searching || busy || (active.is_some() && !live && stage != Some(Stage::Quiet));
+        let frame_interval = if ui_animating {
+            33_333
+        } else if active.is_some() {
+            500_000
+        } else {
+            1_000_000
+        };
+        if !dirty && now.saturating_sub(painted) < frame_interval {
+            // Animations only run during connection or an explicit transition.
+            sleep_ms(if ui_animating { 16 } else { 50 });
             continue;
         }
         dirty = false;
         painted = now;
         let tr = |en, rus| if ru { rus } else { en };
-        let on = |v: bool| {
-            if v {
-                tr("On", "Вкл.")
-            } else {
-                tr("Off", "Выкл.")
-            }
-        };
-        c.set_draw_color(rgb(BG));
+        c.set_draw_color(rgb(C_BG));
         c.clear();
-        logo(&mut c, 40, 26);
-        f.draw(&mut c, "DeckDisplay", 108, 33, 30, WHITE, false);
-        button(
+
+        // Compact, quiet brand header.
+        brand_mark(&mut c, 32, 24);
+        f.draw(&mut c, "DeckDisplay", 88, 25, 26, C_TEXT, false);
+        f.draw(
+            &mut c,
+            tr(
+                "Desktop and games on your Steam Deck",
+                "Игры и рабочий стол на Steam Deck",
+            ),
+            88,
+            56,
+            13,
+            C_MUTED,
+            false,
+        );
+        frame_button(
             &mut c,
             &mut f,
             settings,
@@ -1012,251 +1110,461 @@ pub fn run(mut cfg: Value) -> Result<()> {
             } else {
                 tr("Settings", "Настройки")
             },
-            FIELD,
+            15,
+            C_FIELD,
+            if settings.contains_point(hover) {
+                C_MUTED
+            } else {
+                C_BORDER
+            },
+            C_TEXT,
         );
+
         if advanced {
+            // One coherent surface with dividers instead of five floating cards.
+            outline_panel(&mut c, Rect::new(32, 100, 696, 365), 16, C_CARD, C_BORDER);
             for (i, label) in [
                 tr("Show cursor", "Показывать курсор"),
-                tr("Touchscreen", "Касания"),
+                tr("Touchscreen", "Сенсорные касания"),
                 tr("Keyboard and mouse", "Клавиатура и мышь"),
-                tr("Check updates automatically", "Автопроверка обновлений"),
-                tr("Language", "Язык"),
+                tr("Automatic updates", "Автопроверка обновлений"),
+                tr("Language", "Язык интерфейса"),
             ]
             .iter()
             .enumerate()
             {
-                let y = 106 + i as i32 * 66;
-                panel(&mut c, Rect::new(40, y, 680, 56), 14, PANEL);
-                f.draw(&mut c, label, 62, y + 15, 19, WHITE, false);
-                let value = match i {
-                    1 => match cfg["touch_mode"].as_str() {
-                        Some("off") => on(false),
-                        Some("mouse") => tr("Mouse", "Мышь"),
-                        _ => "Windows",
-                    },
-                    3 if !installed => tr("Manual", "Вручную"),
-                    4 => tr("English", "Русский"),
-                    _ => on(cfg[rows[i]].as_bool().unwrap_or(true)),
+                let r = settings_row_rect(i);
+                if i > 0 {
+                    panel(&mut c, Rect::new(52, r.y, 656, 1), 0, C_BORDER);
+                }
+                let subtitle = match i {
+                    0 => tr(
+                        "Draw the Windows pointer in the video",
+                        "Рисовать курсор Windows в видеопотоке",
+                    ),
+                    1 => tr(
+                        "Send touch input to the captured screen",
+                        "Передавать касания с экрана Deck",
+                    ),
+                    2 => tr(
+                        "Keyboard and mouse input from the client",
+                        "Клавиатура и мышь с экрана клиента",
+                    ),
+                    3 if !installed => tr(
+                        "Available in the installed version",
+                        "Доступно в установленной версии",
+                    ),
+                    3 => tr(
+                        "Check for stable releases in the background",
+                        "Проверять стабильные релизы в фоне",
+                    ),
+                    _ => tr(
+                        "Interface and tray menu language",
+                        "Язык окна и меню значка в трее",
+                    ),
                 };
-                f.draw(&mut c, value, 632, y + 15, 19, CYAN, true);
+                f.draw(&mut c, label, 56, r.y + 12, 18, C_TEXT, false);
+                f.draw(&mut c, subtitle, 56, r.y + 39, 12, C_MUTED, false);
+
+                match i {
+                    0 | 2 => {
+                        let enabled = cfg[rows[i]].as_bool().unwrap_or(true);
+                        f.draw(
+                            &mut c,
+                            if enabled {
+                                tr("On", "Вкл.")
+                            } else {
+                                tr("Off", "Выкл.")
+                            },
+                            596,
+                            r.y + 26,
+                            14,
+                            if enabled { C_ACCENT } else { C_MUTED },
+                            false,
+                        );
+                        switch_track(&mut c, 658, r.y + 23, enabled);
+                    }
+                    3 if installed => {
+                        switch_track(&mut c, 658, r.y + 23, updates);
+                        f.draw(
+                            &mut c,
+                            if updates {
+                                tr("On", "Вкл.")
+                            } else {
+                                tr("Off", "Выкл.")
+                            },
+                            596,
+                            r.y + 26,
+                            14,
+                            if updates { C_ACCENT } else { C_MUTED },
+                            false,
+                        );
+                    }
+                    1 => {
+                        let (text, active) = match cfg["touch_mode"].as_str() {
+                            Some("off") => (tr("Off", "Выкл."), false),
+                            Some("mouse") => (tr("Mouse", "Мышь"), true),
+                            _ => ("Windows", true),
+                        };
+                        draw_value(&mut c, &mut f, r.y, text, active);
+                    }
+                    3 => draw_value(&mut c, &mut f, r.y, tr("Manual", "Вручную"), false),
+                    _ => draw_value(&mut c, &mut f, r.y, tr("English", "Русский"), false),
+                }
             }
         } else {
-            panel(&mut c, Rect::new(40, 106, 680, 132), 22, PANEL);
-            let color = if failure.is_some() || needs_mode || stage == Some(Stage::Quiet) {
-                WARN
+            // Hero connection surface: one dominant action and one honest status.
+            outline_panel(&mut c, Rect::new(32, 100, 696, 148), 18, C_CARD, C_BORDER);
+            let status_color = if failure.is_some() || needs_mode || stage == Some(Stage::Quiet) {
+                C_WARN
             } else if live {
-                MINT
+                C_MINT
+            } else if active.is_some() || searching {
+                C_ACCENT
             } else {
-                CYAN
+                C_TEAL
             };
-            let radius = if active.is_some() && !live && stage != Some(Stage::Quiet) {
-                9 + (now as f32 / 160000.).sin().mul_add(3., 0.) as i32
+            panel(&mut c, Rect::new(32, 118, 3, 110), 2, status_color);
+            let busy_status = active.is_some() && !live && stage != Some(Stage::Quiet) || searching;
+            let pulse = if busy_status {
+                1.0 + (now as f32 / 320_000.0).sin() * 0.18
             } else {
-                8
+                1.0
             };
+            let outer = (22.0 * pulse) as u32;
             panel(
                 &mut c,
                 Rect::new(
-                    71 - radius,
-                    153 - radius,
-                    2 * radius as u32,
-                    2 * radius as u32,
+                    51 - (outer as i32 / 2),
+                    149 - (outer as i32 / 2),
+                    outer,
+                    outer,
                 ),
-                radius,
-                color,
+                outer as i32 / 2,
+                C_ACCENT_DARK,
             );
+            panel(&mut c, Rect::new(56, 142, 10, 10), 5, status_color);
             f.draw(
                 &mut c,
-                if stopping {
-                    tr("Stopping", "Остановка")
-                } else if needs_mode {
-                    tr("Choose a screen mode", "Выбери режим экрана")
-                } else if failure.is_some() {
-                    tr("Connection failed", "Ошибка подключения")
-                } else if let Some(stage) = stage {
-                    match stage {
-                        Stage::Client => tr("Waiting for client", "Ожидание клиента"),
-                        Stage::Display => tr("Preparing display", "Подготовка дисплея"),
-                        Stage::FirstFrame => {
-                            tr("Waiting for first frame", "Ожидание первого кадра")
-                        }
-                        Stage::Live => tr("Connected", "Подключено"),
-                        Stage::Quiet => tr("No new frames", "Нет новых кадров"),
-                    }
-                } else if intent.blocked && device.is_none() {
-                    tr("Stopped", "Остановлено")
-                } else if device.is_some() {
-                    tr("Steam Deck found", "Steam Deck найден")
-                } else {
-                    tr("Looking for Deck", "Поиск Steam Deck")
-                },
-                95,
-                132,
-                24,
-                WHITE,
+                tr("CONNECTION", "СОЕДИНЕНИЕ"),
+                76,
+                113,
+                12,
+                status_color,
                 false,
             );
+            let status_title = if stopping {
+                tr("Stopping session", "Остановка сеанса")
+            } else if needs_mode {
+                tr("Choose how the screens work", "Выберите режим экрана")
+            } else if failure.is_some() {
+                tr("Connection interrupted", "Соединение прервано")
+            } else if let Some(stage) = stage {
+                match stage {
+                    Stage::Client => tr("Waiting for your Deck", "Ожидаем Steam Deck"),
+                    Stage::Display => tr("Preparing virtual display", "Подготовка дисплея"),
+                    Stage::FirstFrame => tr("Starting video", "Запуск видеопотока"),
+                    Stage::Live => tr("Streaming to your Deck", "Идёт трансляция"),
+                    Stage::Quiet => tr("Picture paused", "Картинка остановилась"),
+                }
+            } else if intent.blocked && device.is_none() {
+                tr("Ready when you are", "Готов к подключению")
+            } else if device.is_some() {
+                tr("Steam Deck is ready", "Steam Deck найден")
+            } else {
+                tr("Looking for Steam Deck", "Ищу Steam Deck")
+            };
+            f.draw(&mut c, status_title, 76, 133, 26, C_TEXT, false);
+
             let detail = if needs_mode && !has_driver && failure.is_none() {
                 tr(
-                    "VDD unavailable. Choose Mirror",
-                    "VDD недоступен. Выбери Дублировать",
+                    "Virtual display is unavailable. Mirror works now.",
+                    "Виртуальный монитор недоступен. Можно дублировать экран.",
                 )
                 .to_string()
             } else if let Some(reason) = failure {
                 match reason {
-                    Stage::Display => tr("Display unavailable", "Дисплей недоступен"),
-                    Stage::Client => tr("Client connection failed", "Нет связи с клиентом"),
-                    Stage::FirstFrame => {
-                        tr("No first frame from WGC", "WGC не передал первый кадр")
-                    }
-                    Stage::Live | Stage::Quiet => tr("Video stopped", "Видеопоток прерван"),
+                    Stage::Display => tr("Display is not available", "Дисплей недоступен"),
+                    Stage::Client => tr("Deck stopped responding", "Deck перестал отвечать"),
+                    Stage::FirstFrame => tr(
+                        "Windows did not deliver the first frame",
+                        "Windows не передала первый кадр",
+                    ),
+                    Stage::Live | Stage::Quiet => tr(
+                        "Video stream stopped. Reconnect is safe.",
+                        "Видеопоток прерван. Можно безопасно переподключиться",
+                    ),
                 }
                 .to_string()
             } else if recovery_pending {
-                tr("Previous session interrupted", "Прошлый сеанс прерван").to_string()
+                tr(
+                    "Choose a screen mode to resume safely",
+                    "Выберите режим, чтобы продолжить безопасно",
+                )
+                .to_string()
             } else if needs_mode {
                 tr(
-                    "1 - Mirror   /   2 - Extend",
-                    "1 - Дублировать   /   2 - Расширить",
+                    "Select Mirror or Extend below",
+                    "Выберите Дублировать или Расширить ниже",
                 )
                 .to_string()
             } else if let Some(d) = device {
                 let net = match link(d.ip()) {
                     "usb" => "USB",
-                    "local" => "Local",
+                    "local" => tr("Local link", "Локальный канал"),
                     _ => "Wi-Fi",
                 };
-                if let (Some(p), Some(state)) = (progress, active.as_ref())
-                    && matches!(stage, Some(Stage::Live | Stage::Quiet))
-                {
-                    let rate = if live {
-                        p.fps.map_or_else(|| "...".to_string(), |v| v.to_string())
-                    } else {
-                        "0".to_string()
-                    };
-                    let rtt = state.rtt.load(Ordering::Relaxed) / 1000;
-                    format!(
-                        "{}x{}   {rate} FPS   {net} TCP   {rtt} ms",
-                        p.size.0, p.size.1
-                    )
-                } else {
-                    format!("{net}   /   {}", d.ip())
-                }
+                format!("{net}  |  {}", d.ip())
             } else {
                 tr(
-                    "Open DeckDisplay on your Deck",
-                    "Открой DeckDisplay на Steam Deck",
+                    "Open DeckDisplay on the Deck, or enter its address below.",
+                    "Откройте DeckDisplay на Steam Deck или введите адрес ниже.",
                 )
                 .to_string()
             };
-            f.draw(&mut c, &detail, 95, 178, 17, MUTED, false);
-            button(
+            f.draw(&mut c, &detail, 76, 175, 14, C_MUTED, false);
+
+            if let (Some(p), Some(state)) = (progress, active.as_ref())
+                && matches!(stage, Some(Stage::Live | Stage::Quiet))
+            {
+                let rate = if live {
+                    p.fps.map_or_else(|| "-".to_string(), |v| v.to_string())
+                } else {
+                    "0".to_string()
+                };
+                let rtt = state.rtt.load(Ordering::Relaxed) / 1000;
+                f.draw(
+                    &mut c,
+                    &format!(
+                        "{}x{}   |   {} FPS   |   {} ms RTT",
+                        p.size.0, p.size.1, rate, rtt
+                    ),
+                    76,
+                    200,
+                    14,
+                    C_TEXT,
+                    false,
+                );
+            }
+
+            // Hairline activity track, animated only while a connection is starting.
+            panel(&mut c, Rect::new(56, 232, 424, 2), 1, C_FIELD);
+            if busy_status {
+                let phase = (now / 6_000_000) % 420;
+                let x = 56 + phase.min(356) as i32;
+                let width = (480 - x).clamp(1, 64) as u32;
+                panel(&mut c, Rect::new(x, 232, width, 2), 1, C_ACCENT);
+            }
+
+            let main_stop = active.is_some() || searching;
+            let main_fill = if needs_mode {
+                C_FIELD
+            } else if main_stop {
+                C_FIELD
+            } else if main.contains_point(hover) {
+                C_ACCENT_HOVER
+            } else {
+                C_ACCENT
+            };
+            let main_text = if needs_mode || main_stop {
+                C_TEXT
+            } else {
+                C_BG
+            };
+            let main_border = if main_stop && !needs_mode {
+                C_DANGER
+            } else {
+                main_fill
+            };
+            frame_button(
                 &mut c,
                 &mut f,
                 main,
-                if active.is_some() || searching {
+                if main_stop {
                     tr("Stop", "Стоп")
                 } else if needs_mode {
-                    tr("Select mode below", "Выбери режим")
+                    tr("Select mode", "Выберите режим")
                 } else if device.is_some() || !ip.is_empty() {
                     tr("Connect", "Подключить")
                 } else {
-                    tr("Search again", "Найти снова")
+                    tr("Find Deck", "Найти Deck")
                 },
-                if needs_mode {
-                    FIELD
-                } else if main.contains_point(hover) {
-                    0x397bf9
+                17,
+                main_fill,
+                main_border,
+                main_text,
+            );
+
+            // Two clear choices with sliding underline and cross-faded surfaces.
+            f.draw(
+                &mut c,
+                tr("SCREEN MODE", "РЕЖИМ ЭКРАНА"),
+                32,
+                263,
+                12,
+                C_MUTED,
+                false,
+            );
+            outline_panel(&mut c, Rect::new(32, 290, 696, 88), 15, C_BG, C_BORDER);
+            let mirror_title = tr("Mirror", "Дублировать");
+            let mirror_sub = tr(
+                "Same picture on both screens",
+                "Одна картинка на обоих экранах",
+            );
+            let extend_title = tr("Extend", "Расширить");
+            let extend_sub = if has_driver {
+                tr(
+                    "A separate display for your games",
+                    "Отдельный экран для игр и работы",
+                )
+            } else {
+                tr(
+                    "Requires virtual display driver",
+                    "Нужен драйвер виртуального дисплея",
+                )
+            };
+            for (r, is_extend, title, sub, weight) in [
+                (copy, false, mirror_title, mirror_sub, 1.0 - mode_blend),
+                (mode, true, extend_title, extend_sub, mode_blend),
+            ] {
+                let fill = mix_color(C_CARD, C_ACCENT_DARK, weight * 0.85);
+                let border = mix_color(C_BORDER, C_ACCENT, weight);
+                outline_panel(&mut c, r, 12, fill, border);
+                let icon_color = mix_color(C_MUTED, C_ACCENT, weight);
+                mode_icon(&mut c, r.x + 16, r.y + 23, is_extend, icon_color);
+                f.draw(
+                    &mut c,
+                    title,
+                    r.x + 60,
+                    r.y + 13,
+                    20,
+                    mix_color(C_MUTED, C_TEXT, weight),
+                    false,
+                );
+                f.draw(&mut c, sub, r.x + 60, r.y + 42, 12, C_MUTED, false);
+            }
+            let indicator_x = 36 + (mode_blend * 354.0).round() as i32;
+            panel(&mut c, Rect::new(indicator_x, 373, 334, 3), 2, C_ACCENT);
+
+            // Manual address and auto-connect: compact utility row.
+            f.draw(
+                &mut c,
+                tr("DIRECT CONNECTION", "ПРЯМОЕ ПОДКЛЮЧЕНИЕ"),
+                32,
+                377,
+                11,
+                C_MUTED,
+                false,
+            );
+            let edit_border = if editing && !manual_address_complete(&ip) {
+                C_WARN
+            } else if editing {
+                C_ACCENT
+            } else {
+                C_BORDER
+            };
+            outline_panel(&mut c, edit, 12, C_CARD, edit_border);
+            let field_text = if editing && !manual_address_complete(&ip) {
+                tr("Invalid IP or IP:port", "Неверный IP или IP:порт").to_string()
+            } else if ip.is_empty() {
+                tr("IP address, optional", "IP-адрес Deck (необязательно)").to_string()
+            } else {
+                ip.clone()
+            };
+            f.draw(
+                &mut c,
+                &field_text,
+                48,
+                416,
+                if field_text.len() > 30 { 13 } else { 16 },
+                if editing && !manual_address_complete(&ip) {
+                    C_WARN
+                } else if ip.is_empty() {
+                    C_MUTED
                 } else {
-                    BLUE
+                    C_TEXT
+                },
+                false,
+            );
+            if editing && (now / 500_000) % 2 == 0 {
+                panel(&mut c, Rect::new(50, 432, 2, 12), 1, C_ACCENT);
+            }
+
+            outline_panel(
+                &mut c,
+                toggle,
+                12,
+                C_CARD,
+                if toggle.contains_point(hover) {
+                    C_MUTED
+                } else {
+                    C_BORDER
                 },
             );
             f.draw(
                 &mut c,
-                tr("Screen mode", "Режим экрана"),
-                40,
-                253,
-                18,
-                MUTED,
+                tr("Auto-connect", "Автоподключение"),
+                498,
+                405,
+                15,
+                C_TEXT,
                 false,
             );
-            button(
+            f.draw(
                 &mut c,
-                &mut f,
-                mode,
-                if has_driver {
-                    tr("Extend", "Расширить")
-                } else {
-                    tr("Extend (VDD unavailable)", "Расширить (VDD недоступен)")
-                },
-                if extend && !needs_mode { BLUE } else { FIELD },
+                tr(
+                    "Start automatically when found",
+                    "Подключаться при обнаружении",
+                ),
+                498,
+                429,
+                11,
+                C_MUTED,
+                false,
             );
-            button(
-                &mut c,
-                &mut f,
-                copy,
-                tr("Mirror", "Дублировать"),
-                if !extend && !needs_mode { BLUE } else { FIELD },
-            );
-            button_sized(
-                &mut c,
-                &mut f,
-                edit,
-                if editing && !manual_address_complete(&ip) {
-                    tr("Invalid IP or IP:port", "Неверный IP или IP:порт")
-                } else if editing && ip.is_empty() {
-                    "|"
-                } else if ip.is_empty() {
-                    tr("Enter IP address", "Ввести IP вручную")
-                } else {
-                    &ip
-                },
-                if ip.len() > 30 { 12 } else { 18 },
-                if editing && !manual_address_complete(&ip) {
-                    WARN
-                } else if editing {
-                    BLUE
-                } else {
-                    PANEL
-                },
-            );
-            button(
-                &mut c,
-                &mut f,
-                toggle,
-                &format!("{}   {}", tr("Auto-connect", "Автоподключение"), on(auto)),
-                PANEL,
-            );
+            switch_track(&mut c, 668, 410, auto);
         }
+
+        // Quiet footer with version, report shortcut and update action.
+        panel(&mut c, Rect::new(32, 474, 696, 1), 0, C_BORDER);
         f.draw(
             &mut c,
             &match report_status {
-                Some((_, true)) => {
-                    tr("Saved diagnostics.json", "Сохранён diagnostics.json").to_string()
-                }
-                Some((_, false)) => tr("Report write failed", "Ошибка записи отчёта").to_string(),
-                None => format!("DeckDisplay {VERSION}   F8 - {}", tr("Report", "Отчёт")),
+                Some((_, true)) => tr(
+                    "Diagnostics saved to diagnostics.json",
+                    "Отчёт сохранён в diagnostics.json",
+                )
+                .to_string(),
+                Some((_, false)) => tr(
+                    "Could not write diagnostics report",
+                    "Не удалось сохранить отчёт",
+                )
+                .to_string(),
+                None => format!("{}   |   F8 {}", VERSION, tr("Diagnostics", "Диагностика")),
             },
-            40,
-            470,
-            18,
-            MUTED,
+            32,
+            497,
+            13,
+            C_MUTED,
             false,
         );
-        button(
+        frame_button(
             &mut c,
             &mut f,
             check,
             match updater {
-                _ if !installed => tr("Open releases", "Открыть релизы"),
+                _ if !installed => tr("Releases", "Релизы"),
                 1 => tr("Checking...", "Проверка..."),
                 2 => tr("Up to date", "Версия актуальна"),
-                3 if active.is_some() => tr("Ready to install", "Готово к установке"),
+                3 if active.is_some() => tr("Update ready", "Обновление готово"),
                 3 => tr("Install and exit", "Установить и выйти"),
                 4 => tr("Retry update", "Повторить проверку"),
-                _ => tr("Check for updates", "Проверить обновления"),
+                _ => tr("Updates", "Обновления"),
             },
-            FIELD,
+            14,
+            C_FIELD,
+            C_BORDER,
+            C_TEXT,
         );
         if let Some(path) = &preview {
             screenshot(&mut c, path)?;
@@ -1487,6 +1795,22 @@ mod capture_guard_tests {
         assert!(can_launch_stream(true, false));
         assert!(can_launch_stream(false, true));
         assert!(can_launch_stream(false, false));
+    }
+
+    #[test]
+    fn mode_palette_and_settings_hitboxes_stay_consistent() {
+        assert_eq!(mix_color(0x000000, 0xffffff, 0.0), 0x000000);
+        assert_eq!(mix_color(0x000000, 0xffffff, 1.0), 0xffffff);
+        assert_eq!(mix_color(0xff0000, 0x00ff00, 0.5), 0x808000);
+        for index in 0..5 {
+            let r = settings_row_rect(index);
+            assert_eq!(r.x, 32);
+            assert_eq!(r.width(), 696);
+            if index > 0 {
+                assert_eq!(r.y, settings_row_rect(index - 1).y + 73);
+            }
+        }
+        assert!(settings_row_rect(4).y + settings_row_rect(4).height() as i32 <= 465);
     }
 
     #[test]

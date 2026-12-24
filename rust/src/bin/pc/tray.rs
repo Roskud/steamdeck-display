@@ -216,15 +216,15 @@ fn render_icon_bgra(state: TrayState) -> Vec<u8> {
             }
         }
     };
-    // Blue rounded app badge matching ui.rs logo colors
-    fill_rounded(&mut px, 1, 1, 28, 28, 7, 0x2463dd);
-    // White screen border + blue inner screen
-    fill_rounded(&mut px, 5, 7, 20, 14, 3, 0xf2f7ff);
-    fill_rounded(&mut px, 7, 9, 16, 10, 1, 0x2463dd);
+    // Graphite badge with lime brand accent, matching the redesigned Windows GUI.
+    fill_rounded(&mut px, 1, 1, 28, 28, 7, 0x25331c);
+    // Lime screen border + dark inner screen
+    fill_rounded(&mut px, 5, 7, 20, 14, 3, 0xc7f36b);
+    fill_rounded(&mut px, 7, 9, 16, 10, 1, 0x14181c);
     // Stand bar
-    fill_rounded(&mut px, 10, 23, 10, 2, 1, 0xf2f7ff);
-    // Cyan secondary Deck screen overlap
-    fill_rounded(&mut px, 14, 13, 9, 5, 2, 0x64d6ff);
+    fill_rounded(&mut px, 10, 23, 10, 2, 1, 0xc7f36b);
+    // Teal secondary Deck screen overlap
+    fill_rounded(&mut px, 14, 13, 9, 5, 2, 0x72c7c4);
 
     // Status indicator dot (bottom-right) with dark outline for visibility on light/dark taskbars
     let dot_color = match state {

@@ -12,7 +12,7 @@ from functools import lru_cache
 from typing import Tuple
 
 # ---- colours ------------------------------------------------------------------------------------
-BG = "#0b0e16"              # the window
+BG = "#0d1012"              # the window
 CARD = "#141925"            # cards
 CARD_BORDER = "#262f42"
 FIELD = "#20283a"           # inputs, menus, inactive buttons
@@ -25,7 +25,7 @@ TEXT = "#f5f8ff"
 DIM = "#bcc9e1"
 FAINT = "#98a9c5"
 
-ACCENT = "#2463dd"          # primary action
+ACCENT = "#c7f36b"          # primary action
 ACCENT_HOVER = "#3374ec"
 ACCENT_SOFT = "#172745"     # the selected tab
 ACCENT_SOFT_BORDER = "#2a4674"

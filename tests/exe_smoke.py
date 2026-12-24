@@ -155,7 +155,7 @@ def window(exe, work, env, screenshot):
         logo_w = min(w, round(120 * width / 760))
         logo_h = min(height, round(100 * height / 550))
         accent = [pixel(x, y) for y in range(0, logo_h, 2) for x in range(0, logo_w, 2)]
-        check(any(near(p, rgb(theme.ACCENT), 24) for p in accent), "the blue application icon is in the header")
+        check(any(near(p, rgb(theme.ACCENT), 24) for p in accent), "the branded application icon is in the header")
     finally:
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
     text = read(os.path.join(env["DECKDISPLAY_CONFIG_DIR"], "deckdisplay.log"))
