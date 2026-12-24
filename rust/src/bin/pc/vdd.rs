@@ -969,20 +969,14 @@ pub(crate) fn park_if_orphaned(reason: &str) -> Result<bool> {
     let paths = match topology() {
         Ok((paths, _)) => paths,
         Err(error) => {
-            ORPHAN_PARK_PENDING.store(
-                should_retry_park_selection(reason),
-                Ordering::Release,
-            );
+            ORPHAN_PARK_PENDING.store(should_retry_park_selection(reason), Ordering::Release);
             return Err(error);
         }
     };
     let p = match selected(&paths) {
         Ok(p) => p,
         Err(error) => {
-            ORPHAN_PARK_PENDING.store(
-                should_retry_park_selection(reason),
-                Ordering::Release,
-            );
+            ORPHAN_PARK_PENDING.store(should_retry_park_selection(reason), Ordering::Release);
             return Err(error);
         }
     };

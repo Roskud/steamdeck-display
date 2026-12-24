@@ -512,9 +512,10 @@ pub fn run(mut cfg: Value) -> Result<()> {
                         + intent.end(
                             state.retryable.load(Ordering::Acquire),
                             state.no_retry.load(Ordering::Acquire),
-                            state.first_live_at.get().is_some_and(|at| {
-                                at.elapsed() >= Duration::from_secs(30)
-                            }),
+                            state
+                                .first_live_at
+                                .get()
+                                .is_some_and(|at| at.elapsed() >= Duration::from_secs(30)),
                         );
                 }
                 Msg::Update(result) => match result {
