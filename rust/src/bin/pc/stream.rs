@@ -21,6 +21,7 @@ const ENCODER_HEALTH_TIMEOUT: Duration = Duration::from_secs(4);
 const ENCODER_STAGE_TIMEOUT_MS: u32 = 4000;
 const WGC_STAGE_TIMEOUT_MS: u16 = 5000;
 const WGC_RECOVERY_TIMEOUT_MS: u16 = 10000;
+const WGC_TEARDOWN_TIMEOUT_MS: u16 = 5000;
 const ENCODER_MAX_RECOVERY: u32 = 3;
 const RESOURCE_EXIT_CODE: i32 = 41;
 const MODE_EXIT_CODE: i32 = 42;
@@ -192,6 +193,7 @@ fn wgc_stall_reason(health: EncoderHealth) -> Option<String> {
             "WGC/D3D11 recovery produced no new frame",
             WGC_RECOVERY_TIMEOUT_MS,
         ),
+        4 => ("WGC capture teardown", WGC_TEARDOWN_TIMEOUT_MS),
         _ => return None,
     };
     (health.wgc_stage_ms >= limit).then(|| {
@@ -222,7 +224,7 @@ fn resource_backoff_ms(count: u32) -> u64 {
     (250u64 << shift).min(4000)
 }
 
-fn recover_resource_helper(state: &Signals, count: &mut u32, reason: &str) {
+fn note_resource_recovery(state: &Signals, count: &mut u32, reason: &str) -> u64 {
     *count += 1;
     let delay = resource_backoff_ms(*count);
     state.retryable.store(true, Ordering::Release);
@@ -230,6 +232,11 @@ fn recover_resource_helper(state: &Signals, count: &mut u32, reason: &str) {
         "Capture resource recovery {}: {reason}; retrying in {delay} ms",
         *count
     ));
+    delay
+}
+
+fn recover_resource_helper(state: &Signals, count: &mut u32, reason: &str) {
+    let delay = note_resource_recovery(state, count, reason);
     thread::sleep(Duration::from_millis(delay));
 }
 
@@ -817,6 +824,11 @@ fn run_link(
     } else {
         0
     };
+    let mut test_stall_storm_remaining = if pattern && flag("--test-stall-storm") {
+        4
+    } else {
+        0
+    };
     log(&format!(
         "Streaming {}x{} at {fps} fps from {:?} via {}",
         w,
@@ -887,6 +899,11 @@ fn run_link(
             test_oom_remaining -= 1;
             command.env("DECKDISPLAY_TEST_OOM_AFTER", "60");
         }
+        if test_stall_storm_remaining > 0 {
+            test_stall_storm_remaining -= 1;
+            command.env("DECKDISPLAY_TEST_SUPPLY_STALL_AFTER", "30");
+            command.env("DECKDISPLAY_TEST_SUPPLY_STALL_MS", "30000");
+        }
         let mut worker = Encoder {
             child: Some(command.spawn()?),
             quarantine: encoder_slot,
@@ -937,7 +954,11 @@ fn run_link(
                 resource_recoveries = 0;
             }
             if health_at.elapsed() >= ENCODER_HEALTH_TIMEOUT {
-                recover_helper(state, &mut helper_recoveries, "encoder heartbeat timed out")?;
+                recover_resource_helper(
+                    state,
+                    &mut resource_recoveries,
+                    "encoder heartbeat timed out",
+                );
                 continue 'restart;
             }
             if !first_frame.sent
@@ -951,11 +972,11 @@ fn run_link(
                 s.set_write_timeout(Some(left.min(Duration::from_secs(2))))?;
             }
             if first_frame.expired(Instant::now()) {
-                recover_helper(
+                recover_resource_helper(
                     state,
-                    &mut helper_recoveries,
+                    &mut resource_recoveries,
                     "no first video frame within 8 seconds",
-                )?;
+                );
                 continue 'restart;
             }
             if let Some(driver) = display.as_mut()
@@ -999,8 +1020,11 @@ fn run_link(
                             &mut resource_recoveries,
                             "Media Foundation reported E_OUTOFMEMORY",
                         );
-                    } else if exit_code == Some(MODE_EXIT_CODE) && display.is_none() && !pattern {
-                        if let Some(next) = updated_mirror_screen(&capture_screen, &win::screens())
+                    } else if exit_code == Some(MODE_EXIT_CODE) {
+                        if display.is_none()
+                            && !pattern
+                            && let Some(next) =
+                                updated_mirror_screen(&capture_screen, &win::screens())
                         {
                             log(&format!(
                                 "Display mode changed from {}x{} to {}x{}; restarting capture with current geometry",
@@ -1009,11 +1033,11 @@ fn run_link(
                             capture_screen = next;
                             continue 'restart;
                         }
-                        recover_helper(
+                        recover_resource_helper(
                             state,
-                            &mut helper_recoveries,
-                            "capture size changed and current display geometry was not found",
-                        )?;
+                            &mut resource_recoveries,
+                            "capture geometry changed and is being re-measured",
+                        );
                     } else {
                         recover_helper(
                             state,
@@ -1029,7 +1053,7 @@ fn run_link(
                 health = encoder_health(&p)
                     .ok_or_else(|| io::Error::other("invalid encoder health packet"))?;
                 if let Some(reason) = wgc_stall_reason(health) {
-                    recover_helper(state, &mut helper_recoveries, &reason)?;
+                    recover_resource_helper(state, &mut resource_recoveries, &reason);
                     continue 'restart;
                 }
                 if (1..=3).contains(&health.stage) && health.stage_ms >= ENCODER_STAGE_TIMEOUT_MS {
@@ -1038,14 +1062,14 @@ fn run_link(
                         2 => "Media Foundation ProcessOutput",
                         _ => "encoder stdout write",
                     };
-                    recover_helper(
+                    recover_resource_helper(
                         state,
-                        &mut helper_recoveries,
+                        &mut resource_recoveries,
                         &format!(
                             "{name} blocked for {} ms (captured={}, converted={}, encoded={})",
                             health.stage_ms, health.captured, health.converted, health.encoded
                         ),
-                    )?;
+                    );
                     continue 'restart;
                 }
                 continue;
@@ -1529,6 +1553,33 @@ mod tests {
                 .unwrap()
                 .contains("produced no new frame")
         );
+        let mut teardown = EncoderHealth {
+            wgc_stage: 4,
+            wgc_stage_ms: WGC_TEARDOWN_TIMEOUT_MS - 1,
+            ..base
+        };
+        assert_eq!(wgc_stall_reason(teardown), None);
+        teardown.wgc_stage_ms = WGC_TEARDOWN_TIMEOUT_MS;
+        assert!(wgc_stall_reason(teardown).unwrap().contains("teardown"));
+    }
+
+    #[test]
+    fn resource_and_stall_recovery_never_disables_retry() {
+        let state = Signals::default();
+        let mut count = 0;
+        let mut last = 0;
+        for attempt in 1..=12 {
+            let delay = note_resource_recovery(&state, &mut count, "gpu memory pressure");
+            assert!(delay >= last && delay <= resource_backoff_ms(5));
+            assert_eq!(delay, resource_backoff_ms(attempt));
+            assert!(!state.no_retry.load(Ordering::Acquire));
+            assert!(state.retryable.load(Ordering::Acquire));
+            last = delay;
+        }
+        assert_eq!(count, 12);
+        assert_eq!(resource_backoff_ms(1), 250);
+        assert_eq!(resource_backoff_ms(5), 4000);
+        assert_eq!(resource_backoff_ms(12), 4000);
     }
 
     #[test]

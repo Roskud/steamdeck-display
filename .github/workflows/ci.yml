@@ -95,7 +95,7 @@ jobs:
       - name: Build DeckDisplay.exe and the installer
         run: python host/build_windows.py --installer
       - name: Rust host and receiver over loopback
-        timeout-minutes: 5
+        timeout-minutes: 8
         shell: pwsh
         run: |
           $env:CMAKE_POLICY_VERSION_MINIMUM = "3.5"
@@ -116,6 +116,8 @@ jobs:
           python -u tests/rust_pair.py rust/target/release --supply-stall
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -u tests/rust_pair.py rust/target/release --oom-recovery
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -u tests/rust_pair.py rust/target/release --stall-storm
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Smoke-test the packaged program (diagnostics, streaming, window)
         shell: pwsh
