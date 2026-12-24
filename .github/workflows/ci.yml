@@ -81,7 +81,16 @@ jobs:
       - name: Set up Rust
         run: rustup default stable
       - name: Rust capture unit tests
-        run: cargo test --manifest-path host/native/Cargo.toml --release --locked --bin deckdisplay-video
+        shell: pwsh
+        run: |
+          $output = @(cargo test --manifest-path host/native/Cargo.toml --release --locked --bin deckdisplay-video 2>&1 | ForEach-Object { Write-Host $_; $_ } | Out-String)
+          if ($LASTEXITCODE -ne 0) {
+            $trimmed = $output.Trim()
+            $tail = if ($trimmed.Length -gt 3700) { $trimmed.Substring($trimmed.Length - 3700) } else { $trimmed }
+            $message = ($tail -replace '%', '%25' -replace "`r?`n", ' | ')
+            Write-Host "::error title=Native capture unit tests::$message"
+            exit $LASTEXITCODE
+          }
       - name: Rust host reconnection tests
         shell: pwsh
         run: |
