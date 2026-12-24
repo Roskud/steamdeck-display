@@ -186,6 +186,47 @@ pub(super) fn any_device() -> Result<bool> {
     }
     Ok(false)
 }
+const DETACH_SETTLE_MS: u64 = 2000;
+
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn settle_delay_ms(last_detach_ms: u64, now_ms: u64, min_gap_ms: u64) -> u64 {
+    if last_detach_ms == 0 || now_ms < last_detach_ms || now_ms - last_detach_ms >= min_gap_ms {
+        0
+    } else {
+        min_gap_ms - (now_ms - last_detach_ms)
+    }
+}
+
+fn note_virtual_detach_time() {
+    if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey(r"SOFTWARE\DeckDisplay")
+        .map(|(k, _)| k)
+    {
+        let _ = key.set_value("LastVddDetachUnixMs", &unix_ms());
+    }
+}
+
+fn settle_after_virtual_detach() {
+    let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(r"SOFTWARE\DeckDisplay") else {
+        return;
+    };
+    if let Ok(last) = key.get_value::<u64, _>("LastVddDetachUnixMs") {
+        let delay = settle_delay_ms(last, unix_ms(), DETACH_SETTLE_MS);
+        if delay > 0 {
+            log(&format!(
+                "VDD layout: waiting {delay} ms after recent virtual display detach before re-attaching"
+            ));
+            sleep_ms(delay as u32);
+        }
+    }
+}
+
 fn apply(paths: &[PathInfo], modes: &[Mode], stage: &str) -> Result<()> {
     if paths.is_empty() {
         return Err("VDD: refusing to remove last screen".into());
@@ -371,6 +412,9 @@ fn ccd_active_physical_rects(
         .collect()
 }
 fn activate() -> Result<Activation> {
+    // Never re-attach the virtual monitor immediately on top of a recent detach (including
+    // orphan parking by another process). Give CCD/dxgkrnl a short settle window.
+    settle_after_virtual_detach();
     let (mut paths, modes) = topology()?;
     let (template, target_identity) = selected_with_identity(&paths)?;
     let recorded_owner = display_prefs::recorded_owner_instance();
@@ -487,6 +531,7 @@ fn detach(owned: &PathInfo) -> Result<()> {
     screen(&current)?;
     let kept = detach_paths(&paths, target(owned));
     apply(&kept, &modes, "cleanup")?;
+    note_virtual_detach_time();
     if active(&selected(&topology()?.0)?) {
         return Err("VDD cleanup: still active".into());
     }
@@ -1190,6 +1235,17 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn virtual_detach_settle_gap_handles_normal_and_clock_jump_cases() {
+        assert_eq!(settle_delay_ms(0, 10_000, 2000), 0);
+        assert_eq!(settle_delay_ms(1000, 1000, 2000), 2000);
+        assert_eq!(settle_delay_ms(1000, 1999, 2000), 1001);
+        assert_eq!(settle_delay_ms(1000, 3000, 2000), 0);
+        assert_eq!(settle_delay_ms(1000, 3500, 2000), 0);
+        // Wall clock jumped backwards (NTP correction) must never produce a long sleep.
+        assert_eq!(settle_delay_ms(5000, 1000, 2000), 0);
+    }
+
     fn detach_paths_preserves_physical_virtual_mode_flags_and_mode_index() {
         let mut phys = PathInfo::default();
         phys.flags = DISPLAYCONFIG_PATH_ACTIVE | DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE;
