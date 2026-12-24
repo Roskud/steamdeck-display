@@ -100,7 +100,7 @@ Remove the PC app from Windows Installed Apps. Uninstall removes only the MttVDD
 - If a virtual display session ended unsafely, a protective guard may ask you to choose a mode (button “Select mode”). Simply click **Mirror** or **Extend** (or press `1` / `2`) — this clears the guard flag and prepares the chosen mode cleanly. `Esc` or **Stop** cancel discovery and connection.
 - Pressing **Stop** or **Quit** detaches (parks) the virtual monitor from the Windows desktop, while keeping its saved position and mode settings. **Mirror** never uses a virtual monitor.
 - If the whole Windows desktop freezes, do not keep retrying with the virtual display. Report the time, GPU model and screen mode in an [issue](https://github.com/Roskud/steamdeck-display/issues).
-- Logs are at `%APPDATA%\DeckDisplay\deckdisplay.log` (driver setup log: `virtual-display.log` in the program folder) and `~/.local/state/deckdisplay/client.log` on Deck. Share only the error text. Remove device names, IP addresses, secrets and input history.
+- Logs are at `%APPDATA%\DeckDisplay\deckdisplay.log` (each line starts with local PC time `YYYY-MM-DD HH:MM:SS.mmm`; driver setup log: `virtual-display.log` in the program folder) and `~/.local/state/deckdisplay/client.log` on Deck. Share only the error text. Remove device names, IP addresses, secrets and input history.
 
 ## Inside 3.0
 
