@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "deckdisplay"
-version = "3.0.14"
+version = "3.0.15"
 dependencies = [
  "flate2",
  "fontdue",
