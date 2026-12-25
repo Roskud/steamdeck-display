@@ -315,7 +315,7 @@ jobs:
 
   quality:
     name: Native 3.0.0 comparison and acceptance
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[release-quality]')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && contains(github.event.head_commit.message, '[release-quality]')
     needs: [linux, windows, windows-build, deck-build, usb-link]
     permissions:
       actions: read
