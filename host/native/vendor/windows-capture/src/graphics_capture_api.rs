@@ -177,8 +177,8 @@ impl GraphicsCaptureApi {
 
         let pixel_format = DirectXPixelFormat(color_format as i32);
 
-        // Create frame pool (double-buffered to avoid dropping frames at 60 Hz)
-        let frame_pool = Direct3D11CaptureFramePool::Create(&direct3d_device, pixel_format, 2, item.Size()?)?;
+        // Three buffers keep a spare surface for DWM while one frame is copied/mapped
+        let frame_pool = Direct3D11CaptureFramePool::Create(&direct3d_device, pixel_format, 3, item.Size()?)?;
         let frame_pool = Arc::new(frame_pool);
 
         // Create capture session
@@ -259,7 +259,7 @@ impl GraphicsCaptureApi {
                         drop(frame);
 
                         let direct3d_device_recreate = &direct3d_device_recreate;
-                        frame_pool_recreate.Recreate(&direct3d_device_recreate.0, pixel_format, 2, frame_content_size)?;
+                        frame_pool_recreate.Recreate(&direct3d_device_recreate.0, pixel_format, 3, frame_content_size)?;
 
                         last_size.0.store(frame_content_size.Width, atomic::Ordering::Relaxed);
                         last_size.1.store(frame_content_size.Height, atomic::Ordering::Relaxed);

@@ -163,6 +163,14 @@ impl SoftwarePacer {
 }
 const READBACK_TIMEOUT: Duration = Duration::from_millis(200);
 const READBACK_POLL: Duration = Duration::from_millis(1);
+// A single Map can stay busy for 200 ms while the GPU is saturated (game launch
+// or a local model upload). Skipping that frame keeps the WGC session alive;
+// only an uninterrupted stall of at least MAP_BUSY_STALL_LIMIT restarts capture.
+// Keep it below screen_probe's ~8 s STARVED trigger and the host's 10 s timeout.
+const MAP_BUSY_STALL_LIMIT: Duration = Duration::from_secs(5);
+// Brief pause after skipping a busy frame so a saturated GPU and DWM are not
+// hit with back-to-back CopyResource submissions for frames nobody will see.
+const MAP_BUSY_SKIP_BACKOFF: Duration = Duration::from_millis(50);
 
 #[derive(Debug)]
 enum ReadbackError {
@@ -176,7 +184,10 @@ enum ReadbackError {
 impl std::fmt::Display for ReadbackError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Timeout => write!(f, "WGC staging Map remained busy for {READBACK_TIMEOUT:?}"),
+            Self::Timeout => write!(
+                f,
+                "WGC staging Map stayed continuously busy for at least {MAP_BUSY_STALL_LIMIT:?}"
+            ),
             Self::Map { error, removed } => {
                 write!(f, "WGC staging Map failed: {error:?} (removed={removed:?})")
             }
@@ -222,6 +233,29 @@ fn map_with_timeout<T, E>(
     }
 }
 
+// Counts consecutive bounded Map timeouts. busy_for sums only time actually
+// spent polling Map (never inter-frame waits or sleeps), so reaching
+// MAP_BUSY_STALL_LIMIT proves at least that much real continuous GPU busyness.
+#[derive(Default)]
+struct MapBusyTracker {
+    busy_for: Duration,
+    skipped: u64,
+}
+impl MapBusyTracker {
+    // Returns true only when the session must fail for capture-only recovery;
+    // false means skip just this frame and keep the WGC session alive.
+    fn on_busy_timeout(&mut self) -> bool {
+        self.busy_for = self.busy_for.saturating_add(READBACK_TIMEOUT);
+        self.skipped = self.skipped.saturating_add(1);
+        self.busy_for >= MAP_BUSY_STALL_LIMIT
+    }
+
+    fn on_mapped(&mut self) -> u64 {
+        self.busy_for = Duration::ZERO;
+        std::mem::take(&mut self.skipped)
+    }
+}
+
 fn resize_readback(buffer: &mut Vec<u8>, len: usize) -> Result<()> {
     if len > buffer.len() {
         buffer
@@ -250,6 +284,7 @@ struct Capture {
     pacer: Option<SoftwarePacer>,
     start: Instant,
     health: Arc<Health>,
+    map_busy: MapBusyTracker,
 }
 impl GraphicsCaptureApiHandler for Capture {
     type Flags = (
@@ -296,6 +331,7 @@ impl GraphicsCaptureApiHandler for Capture {
             pacer: ctx.flags.4.then(|| SoftwarePacer::new(ctx.flags.0.fps)),
             start: Instant::now(),
             health: ctx.flags.5,
+            map_busy: MapBusyTracker::default(),
         })
     }
     fn on_frame_arrived(&mut self, frame: &mut Frame, _: InternalCaptureControl) -> Result<()> {
@@ -344,7 +380,7 @@ impl GraphicsCaptureApiHandler for Capture {
             context.CopyResource(target, raw_tex);
             // A blocking Map with flags=0 can leave the WGC callback forever in
             // driver I/O under GPU/memory pressure. Poll only the documented
-            // nonblocking form and fail this capture session after a hard bound.
+            // nonblocking form; a short busy timeout skips just this frame.
             let mapped_result = map_with_timeout(
                 READBACK_TIMEOUT,
                 || {
@@ -361,8 +397,23 @@ impl GraphicsCaptureApiHandler for Capture {
                 thread::sleep,
             );
             match mapped_result {
-                Ok(Some(())) => {}
+                Ok(Some(())) => {
+                    let skipped = self.map_busy.on_mapped();
+                    if skipped > 0 {
+                        eprintln!("WGC readback resumed after skipping {skipped} busy frames");
+                    }
+                }
                 Ok(None) => {
+                    *self.recycle.lock().unwrap() = raw;
+                    if !self.map_busy.on_busy_timeout() {
+                        // Keep the WGC session, D3D11 device and frame pool
+                        // alive. Returning Ok(()) never halts the vendor loop;
+                        // `frame` drops normally and its surface returns to the
+                        // pool, guard Drop restores WGC_IDLE, and the encoder
+                        // keeps waiting on its blocking channel for fresh data.
+                        thread::sleep(MAP_BUSY_SKIP_BACKOFF);
+                        return Ok(());
+                    }
                     self.health.wgc_stage(Health::WGC_RECOVERY);
                     return Err(ReadbackError::Timeout.into());
                 }
@@ -1020,6 +1071,34 @@ mod tests {
         );
         assert_eq!(fatal.unwrap_err(), "fatal");
         assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn busy_map_skips_short_gpu_spikes_and_fails_only_sustained_stalls() {
+        let mut tracker = MapBusyTracker::default();
+        let mut skips = 0u64;
+        while !tracker.on_busy_timeout() {
+            skips += 1;
+        }
+        // 5 s at 200 ms per bounded attempt: 24 skips fit under the limit, the
+        // 25th timeout reaches 5 s and fails the session for recovery.
+        assert_eq!(skips, 24);
+        assert_eq!(MAP_BUSY_STALL_LIMIT, Duration::from_secs(5));
+
+        // A sub-5 s burst only skips frames, and a single successful Map resets
+        // the run so an unrelated later burst cannot inherit old busy time.
+        let mut tracker = MapBusyTracker::default();
+        for expected_skipped in 1..=10 {
+            assert!(!tracker.on_busy_timeout());
+            assert_eq!(tracker.skipped, expected_skipped);
+        }
+        assert_eq!(tracker.on_mapped(), 10);
+        assert_eq!(tracker.busy_for, Duration::ZERO);
+        assert_eq!(tracker.skipped, 0);
+        for _ in 0..24 {
+            assert!(!tracker.on_busy_timeout());
+        }
+        assert!(tracker.on_busy_timeout());
     }
 
     #[test]

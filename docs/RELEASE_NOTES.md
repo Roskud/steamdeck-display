@@ -1,3 +1,31 @@
+## DeckDisplay 3.0.15
+
+- Исправлена причина, при которой на основном мониторе замирала картинка, хотя курсор продолжал двигаться (а звук иногда оставался живым):
+  - раньше любая пауза чтения кадра `Map` дольше 200 мс (`DXGI_ERROR_WAS_STILL_DRAWING`, обычная ситуация при входе в игру или запуске локальной нейросети, когда видеокарта занята) считалась ошибкой сессии: helper закрывал сессию Windows Graphics Capture, разрушал D3D11-устройство и пул кадров, а затем во внутреннем цикле без верхнего предела создавал их заново с паузой до 2 с. Постоянное пересоздание сессий захвата нагружает композитор рабочего стола (`dwm.exe`), и под нагрузкой на видеокарту вывод кадров останавливается на всех мониторах сразу, пока аппаратный курсор продолжает рисоваться отдельно;
+  - теперь короткий таймаут `Map` просто пропускает текущий кадр внутри одной живой сессии WGC: устройство, пул кадров и подписка `FrameArrived` не пересоздаются, буфер поверхности сразу возвращается в пул, кодировщик спокойно ждёт следующий свежий кадр, а после восстановления чтения в лог пишется одна строка с числом пропущенных кадров;
+  - после пропущенного кадра добавлена короткая пауза 50 мс, чтобы не забрасывать и без того загруженную видеокарту новыми копированиями кадров подряд;
+  - перезапуск захвата из-за занятого `Map` выполняется только если чтение не удаётся непрерывно в течение 5 секунд (сумма таймаутов ожидания Map без единого успешного кадра между ними). Это ниже порога детектора «тихого» голодания WGC (~8 с) и таймаута стадии восстановления у хоста (10 с), поэтому сначала helper честно пробует восстановиться сам внутри процесса;
+  - пул кадров WGC увеличен с 2 до 3 буферов (при создании и при изменении размера экрана), чтобы у композитора Windows всегда оставался свободный буфер поверхности, пока мы копируем и читаем предыдущий кадр;
+  - настоящие ошибки драйвера, отключение устройства (`DEVICE_REMOVED` / `DEVICE_RESET`), смена разрешения и нехватка памяти обрабатываются по-прежнему: мгновенная классификация и восстановление или перезапуск с правильным кодом выхода, без маскировки под «занятый GPU».
+- Вся защита и интерфейс 3.0.14 сохранены без изменений: типографика TrueType (`fontdue`, Segoe UI / Noto Sans), честные метрики и кнопка «Переподключить», восстановление потока в одной сетевой сессии при скачках VRAM/RAM, детектор голодания WGC, контроль стадии завершения захвата, защита топологии виртуального монитора MttVDD от наложения на физический и временные метки в логе. Parsec не используется.
+- **Windows 10 (2004+) / Windows 11, x64:** `DeckDisplay-Setup-x64.exe` или `DeckDisplay-Windows-x64.zip`.
+- **Steam Deck:** распакуйте `DeckDisplay-SteamDeck.tar.gz` в режиме рабочего стола и запустите `./install.sh` (или `./install.sh --no-usb` для подключения только по сети).
+- Аппаратные проверки на RX 9070 XT и реальном Steam Deck, а также двухчасовой непрерывный стрим на вашем оборудовании в этой среде не проводились: CI работает на hosted-машинах. Если зависание повторится, пришлите время и копию `%APPDATA%\DeckDisplay\deckdisplay.log`, снятую до перезагрузки (IP-адреса и личные данные предварительно уберите). 90 Гц и HDR не квалифицированы.
+
+### English
+
+- Fixed the cause of freezes where the main monitor picture stops while the cursor keeps moving (and audio sometimes stays alive):
+  - previously any staging `Map` timeout longer than 200 ms (`DXGI_ERROR_WAS_STILL_DRAWING`, normal when launching a game or a local model saturates the GPU) failed the WGC session: the helper closed Windows Graphics Capture, destroyed the D3D11 device and frame pool, and recreated them in an unbounded internal retry loop with up to 2 s sleeps. Repeatedly tearing down and recreating capture sessions stresses the desktop compositor (`dwm.exe`) until frame output stalls on every monitor, while the hardware cursor keeps moving on its own plane;
+  - now a short `Map` timeout skips only that frame inside one live WGC session: the device, frame pool and `FrameArrived` subscription stay intact, the surface buffer returns to the pool immediately, the encoder simply waits for the next fresh frame on its blocking channel, and one line with the skipped frame count is logged once readback resumes;
+  - added a 50 ms pause after a skipped frame so an already saturated GPU and DWM are not hit with back-to-back frame copies;
+  - capture restart due to a busy `Map` happens only after 5 s of accumulated Map timeout time with no successful readback in between. That sits below the WGC starvation detector (~8 s) and the host recovery-stage timeout (10 s), so the helper first self-heals inside its own process;
+  - enlarged the WGC frame pool from 2 to 3 buffers (both on creation and size-change `Recreate`) so DWM always keeps a spare surface while a frame is being copied and mapped;
+  - real driver errors, device removal/reset, display size changes and out-of-memory failures keep their existing handling and exit-code classification.
+- All 3.0.14 safeguards and UI changes remain in place (TrueType `fontdue` typography, honest metrics and Reconnect button, single-session recovery under VRAM/RAM pressure, WGC starvation detector, teardown watchdog, non-overlapping MttVDD topology and log timestamps). Parsec is not used.
+- On **Windows 10 (2004+) / Windows 11, x64**, run `DeckDisplay-Setup-x64.exe` or extract `DeckDisplay-Windows-x64.zip`.
+- On **Steam Deck**, extract `DeckDisplay-SteamDeck.tar.gz` in Desktop Mode and run `./install.sh` (or `./install.sh --no-usb` for network-only setup).
+- Hardware testing on RX 9070 XT and physical Steam Deck hardware, as well as a two-hour soak stream on your machine, was not performed here: CI runs on hosted VMs. If a freeze recurs, copy `%APPDATA%\DeckDisplay\deckdisplay.log` before rebooting and report the time (remove IP addresses and personal data first). 90 Hz and HDR are not qualified.
+
 ## DeckDisplay 3.0.14
 
 - Полностью переработана типографика интерфейса: вместо битмап-атласа шрифта используется настоящий рендер TrueType через `fontdue` с кэшем глифов и кернингом. На Windows загружается системный Segoe UI (Semibold для заголовков и кнопок), на Steam Deck и в качестве резервного шрифта встроен Noto Sans Regular/SemiBold (лицензия SIL Open Font License 1.1, текст лицензии входит в пакет).
